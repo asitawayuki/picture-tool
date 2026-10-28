@@ -12,6 +12,13 @@ use alloc::vec::Vec;
 #[cfg(feature = "std")]
 use std::io::BufWriter;
 
+// 上流には無い。表を最適化する経路を帯ごとのシンボル列で作る。`Encoder` の非公開の
+// フィールドと関数を使うため、子モジュールにする（ファイルは `src/optimized.rs`）
+#[path = "optimized.rs"]
+mod optimized;
+
+pub use optimized::EncodeReport;
+
 #[cfg(feature = "std")]
 use std::fs::File;
 
@@ -501,13 +508,22 @@ impl<W: JfifWrite> Encoder<W> {
 
     /// Encode an image
     pub fn encode_image<I: ImageBuffer>(self, image: I) -> Result<(), EncodingError> {
+        self.encode_image_with_report(image)?;
+        Ok(())
+    }
+
+    /// [encode_image](Encoder::encode_image) と同じく書き、経過を報告する（上流には無い）
+    pub fn encode_image_with_report<I: ImageBuffer>(
+        self,
+        image: I,
+    ) -> Result<EncodeReport, EncodingError> {
         self.encode_image_internal::<_, DefaultOperations>(image)
     }
 
     fn encode_image_internal<I: ImageBuffer, OP: Operations>(
         mut self,
         image: I,
-    ) -> Result<(), EncodingError> {
+    ) -> Result<EncodeReport, EncodingError> {
         if image.width() == 0 || image.height() == 0 {
             return Err(EncodingError::ZeroImageDimensions {
                 width: image.width(),
@@ -543,8 +559,17 @@ impl<W: JfifWrite> Encoder<W> {
             self.writer.write_segment(Marker::APP(*nr), data)?;
         }
 
+        let mut report = EncodeReport::default();
+
         if let Some(scans) = self.progressive_scans {
             self.encode_image_progressive::<_, OP>(image, scans, &q_tables)?;
+        } else if self.optimize_huffman_table
+            && jpeg_color_type == JpegColorType::Ycbcr
+            && self.restart_interval.is_none()
+        {
+            // 上流から変えた点。リスタートありは上流の経路のまま（上流は頻度を
+            // リスタートでの DC のリセット抜きで数えており、その挙動までは写さない）
+            report = self.encode_image_optimized::<_, OP>(&image, &q_tables)?;
         } else if self.optimize_huffman_table || !self.sampling_factor.supports_interleaved() {
             self.encode_image_sequential::<_, OP>(image, &q_tables)?;
         } else {
@@ -553,7 +578,7 @@ impl<W: JfifWrite> Encoder<W> {
 
         self.writer.write_marker(Marker::EOI)?;
 
-        Ok(())
+        Ok(report)
     }
 
     fn init_components(&mut self, color: JpegColorType) {

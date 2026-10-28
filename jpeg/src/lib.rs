@@ -7,6 +7,11 @@
 //! - `avx2` モジュールと `simd`・`benchmark` feature を削った（`simd` は有効にしない）
 //! - `RgbImage` を常に公開した（上流では `benchmark` feature の下）
 //! - `lib.rs` の `jpeg_decoder` を使う単体テストを削った（出力の比較は `jpeg/tests/matches_upstream.rs`）
+//! - 表を最適化する非プログレッシブ・YCbCr・リスタートなしの経路を、帯ごとにシンボル列を作る
+//!   `optimized.rs` に替えた（`encode_image_internal` の分岐。出力は同じで、全画像の行バッファと
+//!   係数ブロックを持たない）
+//! - 経過を返す `Encoder::encode_image_with_report` と `EncodeReport` を足した（`encode_image` はこれを呼ぶ）
+//! - `impl ImageBuffer for &T` を足した
 //!
 //! 以下は上流のドキュメント。
 //!
@@ -52,7 +57,9 @@ mod marker;
 mod quantization;
 mod writer;
 
-pub use encoder::{ChromaSubsamplingMethod, ColorType, Encoder, JpegColorType, SamplingFactor};
+pub use encoder::{
+    ChromaSubsamplingMethod, ColorType, EncodeReport, Encoder, JpegColorType, SamplingFactor,
+};
 pub use error::EncodingError;
 pub use image_buffer::{ImageBuffer, RgbImage, cmyk_to_ycck, rgb_to_ycbcr};
 pub use quantization::QuantizationTableType;

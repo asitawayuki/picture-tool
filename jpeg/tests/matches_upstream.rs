@@ -299,3 +299,91 @@ fn app_segments_match_upstream() {
         ..Case::new(33, 17)
     });
 }
+
+/// 表を最適化する経路のシンボル列は固定の大きさ（数 KiB）の塊に分けて持つ。
+/// 継ぎ目を何度もまたぐ大きさ（成分ごとに数十個の塊）でも比べる
+#[test]
+fn image_spanning_many_symbol_chunks_matches_upstream() {
+    for sampling in ["F_1_1", "F_2_2"] {
+        let case = Case {
+            content: Content::Noise,
+            quality: 100,
+            sampling,
+            ..Case::new(401, 303)
+        };
+        // 前提: シンボル列が多くの塊にまたがること（塊の大きさが 64KiB でも 4 つを超える）
+        let report = report_for(&case);
+        assert!(
+            report.symbol_bytes > 4 * 65_536,
+            "塊の継ぎ目を通っていない: {report:?}"
+        );
+        assert_same(&case);
+    }
+}
+
+/// `Case` の画素・品質・サンプリングで、取り込み版の報告を得る（RGB・最適化の有無だけを見る）
+fn report_for(case: &Case) -> picture_tool_jpeg::EncodeReport {
+    use picture_tool_jpeg::{Encoder, RgbImage, SamplingFactor};
+    assert!(matches!(case.color, Color::Rgb), "RGB だけを扱う");
+    let mut bytes = Vec::new();
+    let mut e = Encoder::new(&mut bytes, case.quality);
+    e.set_sampling_factor(match case.sampling {
+        "F_1_1" => SamplingFactor::F_1_1,
+        "F_2_2" => SamplingFactor::F_2_2,
+        other => panic!("unknown sampling {other}"),
+    });
+    e.set_optimized_huffman_tables(case.optimize);
+    let px = pixels(case);
+    let image = RgbImage(&px, case.width, case.height);
+    // `&T` も `ImageBuffer` として渡せる（core が同じ画像を何度も書くため）
+    e.encode_image_with_report(&image).expect("encode")
+}
+
+#[test]
+fn optimized_path_reports_its_symbols() {
+    let report = report_for(&Case {
+        content: Content::Noise,
+        sampling: "F_1_1",
+        ..Case::new(64, 48)
+    });
+    assert!(!report.two_pass, "{report:?}");
+    assert!(report.symbol_bytes > 0, "{report:?}");
+}
+
+#[test]
+fn fallback_path_reports_no_symbols() {
+    let case = Case {
+        content: Content::Noise,
+        sampling: "F_1_1",
+        ..Case::new(64, 48)
+    };
+    // 前提: 同じ画像を最適化ありで書けばシンボル列を持つ（0 なのが経路の違いによること）
+    assert!(report_for(&case).symbol_bytes > 0);
+    let report = report_for(&Case {
+        optimize: false,
+        ..case
+    });
+    assert_eq!(report.symbol_bytes, 0, "{report:?}");
+    assert!(!report.two_pass, "{report:?}");
+}
+
+/// シンボル列は係数ブロックを丸ごと持つのではなく、0 でない係数の数で増減する
+#[test]
+fn symbol_bytes_track_detail() {
+    let base = Case {
+        sampling: "F_1_1",
+        ..Case::new(64, 48)
+    };
+    let gradient = report_for(&Case {
+        content: Content::Gradient,
+        ..base.clone()
+    });
+    let noise = report_for(&Case {
+        content: Content::Noise,
+        ..base
+    });
+    assert!(
+        gradient.symbol_bytes < noise.symbol_bytes,
+        "gradient={gradient:?} noise={noise:?}"
+    );
+}

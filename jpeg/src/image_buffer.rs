@@ -97,6 +97,25 @@ pub trait ImageBuffer {
     fn fill_buffers(&self, y: u16, buffers: &mut [Vec<u8>; 4]);
 }
 
+// 上流には無い。同じ画像を何度もエンコードできるよう、借用でも渡せるようにする
+impl<T: ImageBuffer + ?Sized> ImageBuffer for &T {
+    fn get_jpeg_color_type(&self) -> JpegColorType {
+        (**self).get_jpeg_color_type()
+    }
+
+    fn width(&self) -> u16 {
+        (**self).width()
+    }
+
+    fn height(&self) -> u16 {
+        (**self).height()
+    }
+
+    fn fill_buffers(&self, y: u16, buffers: &mut [Vec<u8>; 4]) {
+        (**self).fill_buffers(y, buffers)
+    }
+}
+
 pub(crate) struct GrayImage<'a>(pub &'a [u8], pub u16, pub u16);
 
 impl<'a> ImageBuffer for GrayImage<'a> {

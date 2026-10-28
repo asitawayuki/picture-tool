@@ -501,10 +501,28 @@ spec「完了の確かめ方」1・2・4。**結果はすべて実施メモに�
 ### Task 1
 
 - 上流 `jpeg-encoder` 0.7.1 から `avx2`・`simd`・`benchmark` を除いて `jpeg/` へ取り込み、`RgbImage` を常に公開した。`core` の `use` を切り替えた
-- 比較のテスト `jpeg/tests/matches_upstream.rs`（5 件）は上流の出力とバイト一致で通る。前提の確認として `optimize_huffman_table` の `dc_freq[256] = 1` を `0` にすると
-  `optimized_rgb_matches_upstream` は FAIL（huffman.rs:189 の assert で panic）し、戻すと PASS
+- 比較のテスト `jpeg/tests/matches_upstream.rs`（5 件）は上流の出力とバイト一致で通る。前提の確認（比較がバイトの食い違いを検出できること）:
+  - `optimize_huffman_table` の `dc_freq[256] = 1` を `0` にすると `optimized_rgb_matches_upstream` は huffman.rs:189 の assert で panic する。
+    panic なので、**これはバイトの食い違いを検出できることの裏付けにならない**
+  - `jpeg/src/quantization.rs` の `quantize` を一時的に `(abs_value + corrections + 1) * reciprocal` に変えると、`optimized_rgb_matches_upstream` は
+    `assert_eq` の不一致で FAIL（ケース 7x9・`Noise`・品質 49・`F_2_1`）し、戻すと PASS。こちらが検出の裏付け
 - **上流は「最適化あり＋リスタート間隔」で panic する**（debug ビルドの `debug_assert!(res.0 > 0, "Got zero size code ...")`。上流の 0.7.1 単体で再現を確認した。
   DC の頻度をリセット抜きで数えるため、表にない符号を引く）。したがってリスタート間隔 4 の比較は最適化なしだけにした（D-2 のとおり、新しい経路はリスタートがあれば上流の経路を使う）
 - clippy で足した対応: `needless_range_loop`（`quantize_block`）と `chunks_exact_to_as_chunks`（`fill_buffers` の 4 件）は上流のコードを保つため lint ごとに関数単位で `allow`。
   `clone_on_copy`（`fdct.rs` のテスト 2 箇所）は `.clone()` を外した
 - CI の clippy は固定されていない stable: `cargo +stable clippy --version` → `clippy 0.1.99 (58cf8f9c35 2026-10-13)`。この版でも `--workspace --all-targets -D warnings` は通った
+
+### Task 2
+
+- 新しい経路は `jpeg/src/optimized.rs`。`Encoder` の非公開のフィールドと関数（`write_frame_header`・`init_rows`・`get_block` など）を使うため、
+  `encoder.rs` に `#[path = "optimized.rs"] mod optimized;` で**子モジュール**として置いた（上流のフィールドを `pub(crate)` にして回る変更を避けた）
+- 分岐は D-2 のとおり `optimize_huffman_table && jpeg_color_type == Ycbcr && restart_interval.is_none()`（プログレッシブは先に分かれる）。
+  `set_restart_interval(0)` は上流で `None` になるので、0 は新しい経路に入る
+- シンボルは `[シンボル, 付加ビット下位, 上位]` の 3B。書き出しでは、DC 1 個の後に AC を「EOB で終わるか 63 個を使い切るまで」読んでブロックの区切りを復元する
+  （区切りを別に持たない）。ZRL・EOB は上流と同じく `huffman_encode`、他は `huffman_encode_value(symbol & 0x0F, ...)`
+- **塊の大きさは 1,365 シンボル（4,095B）にした（目安の 64KiB ではない）**。brief の `symbol_bytes_track_detail`（64×48 で Gradient < Noise）は、
+  64KiB の塊だと両方が成分ごとに塊 1 つ（3 × 65,535B）で等しくなり FAIL した。64×48・品質 90・`F_1_1` の実測は Gradient 12,285B・Noise 28,665B。
+  塊を小さくすると最後の塊の空きが小さく、確保した容量が実際の量に近い（Task 3 の上限の精度にも効く）。j33 の pad（約 31MB）で塊は約 8 千個
+- 塊の継ぎ目の確認: 継ぎ目ごとに 1 シンボル落とす欠陥を入れると 9 件中 8 件が FAIL（比較 5 件と報告 3 件。4KiB では小さな画像も継ぎ目をまたぐ）。最後の帯で `rows` を超える行を作る欠陥を入れると比較 5 件すべてが FAIL（新しい経路を実際に通っていることの裏付けも兼ねる）。
+  401×303・Noise・品質 100 の `symbol_bytes` は `F_1_1` で 1,093,365B、`F_2_2` で 552,825B
+- 書き出しでは成分のシンボル列を順に消費して手放す（ピークは変わらない。全成分の列が揃ってから表を作るため）
