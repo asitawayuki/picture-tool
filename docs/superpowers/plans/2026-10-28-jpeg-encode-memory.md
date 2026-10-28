@@ -562,3 +562,295 @@ spec「完了の確かめ方」1・2・4。**結果はすべて実施メモに�
 - 実行（j33 = `20260328-DSC05024.jpg`、`cargo build --release -p picture-tool-core --example encode_probe`、既定: crop・品質 90・本番の上限）:
   `j33.jpg 3738x4672 file=5718119 symbols=10999188 per_pixel=0.630 output=1632594 passes=1`
   （パスのディレクトリはスクラッチの `j33.jpg`。シンボル 0.630B/画素は仮の 1.5B/画素に収まり 1 パス）
+
+### Task 5
+
+実行は `core/examples/encode_probe`（release、`cargo build --release -p picture-tool-core --example encode_probe`）。入力は `$SCRATCH/inputs/`
+（j33 = `j33.jpg`、x66 = `x66.jxl`＝ごみ箱の `20261010-DSC05534.jxl` のコピー、写真 10 枚は `photos/`）。出力の `photos/` 以下は写真のファイル名。
+
+#### Step 1: 入力（ファイル名に `DSC` を含む JPEG 727 枚のうち、`bytes ÷ (幅 × 高さ)` の大きい順に 10 枚）
+
+| ファイル名 | 寸法（元） | ファイルの大きさ（B） | B/画素 |
+|---|---|---|---|
+| 20260505-DSC06657.jpg | 4672x7008 | 29,323,445 | 0.8956 |
+| 20250112-DSC05674.jpg | 4672x7008 | 28,619,064 | 0.8741 |
+| _DSC1686-Enhanced-NR-1.jpg | 7008x4672 | 26,213,782 | 0.8006 |
+| 20250813-DSC09939.jpg | 6849x4566 | 23,272,508 | 0.7442 |
+| 20260411-DSC05818.jpg | 7008x4672 | 23,508,670 | 0.7180 |
+| 20260112-DSC02710.jpg | 7008x4672 | 23,426,955 | 0.7155 |
+| 20260404-DSC05527.jpg | 4672x7008 | 23,175,925 | 0.7078 |
+| 20260505-DSC06571.jpg | 4672x7008 | 22,652,599 | 0.6919 |
+| 20260207-DSC03232.jpg | 7008x4672 | 22,485,232 | 0.6868 |
+| 20251129-DSC01781.jpg | 7008x4672 | 21,644,270 | 0.6611 |
+
+- ノイズの画像: 計画どおりの `magick -size 2000x2500 xc:gray +noise Random -depth 8 noise.png` は **R=G=B のグレー値**になる
+  （`identify` は `Grayscale`、先頭画素は `(55, 55, 55)`。`PIL` では `mode=RGB`）。spec の「約 2.9B/画素」は再現せず（下の Step 4: 1.06B/画素）、`encode_probe` でも 2 パスに入らない（Step 7）。
+  そこで色成分が独立のノイズ `magick -size 2000x2500 xc: +noise Random -separate -combine -depth 8 PNG24:noise-rgb.png`
+  （先頭画素 `(249, 85, 202)`）を作り、**以降の「ノイズの画像」はこちら**（`noise-rgb.png`）。グレーの `noise.png` は参考として併記する
+
+#### Step 2: シンボル列（`--unlimited --quality 90`、`--mode crop` の 12 行、続けて `--mode quality` の 12 行。24 行）
+
+```
+j33.jpg 3738x4672 file=5718119 symbols=10999188 per_pixel=0.630 output=1632594 passes=1
+x66.jxl 6656x8320 file=5330921 symbols=37600362 per_pixel=0.679 output=4907012 passes=1
+photos/20250112-DSC05674.jpg 4672x5840 file=28619064 symbols=106916547 per_pixel=3.919 output=19265593 passes=1
+photos/20250813-DSC09939.jpg 3653x4566 file=23272508 symbols=42133527 per_pixel=2.526 output=9569621 passes=1
+photos/20251129-DSC01781.jpg 3738x4672 file=21644270 symbols=35053272 per_pixel=2.007 output=7950106 passes=1
+photos/20260112-DSC02710.jpg 3738x4672 file=23426955 symbols=42473412 per_pixel=2.432 output=9557930 passes=1
+photos/20260207-DSC03232.jpg 3738x4672 file=22485232 symbols=42858366 per_pixel=2.454 output=9918124 passes=1
+photos/20260404-DSC05527.jpg 4672x5840 file=23175925 symbols=72088524 per_pixel=2.642 output=16419633 passes=1
+photos/20260411-DSC05818.jpg 3738x4672 file=23508670 symbols=37645407 per_pixel=2.156 output=8710200 passes=1
+photos/20260505-DSC06571.jpg 4672x5840 file=22652599 symbols=68423499 per_pixel=2.508 output=15295603 passes=1
+photos/20260505-DSC06657.jpg 4672x5840 file=29323445 symbols=91011567 per_pixel=3.336 output=19805993 passes=1
+photos/_DSC1686-Enhanced-NR-1.jpg 3738x4672 file=26213782 symbols=21678966 per_pixel=1.241 output=3919667 passes=1
+j33.jpg 7008x4672 file=5718119 symbols=24733860 per_pixel=0.755 output=3635163 passes=1
+x66.jxl 6656x9984 file=5330921 symbols=44135982 per_pixel=0.664 output=5703847 passes=1
+photos/20250112-DSC05674.jpg 4672x7008 file=28619064 symbols=124537380 per_pixel=3.804 output=22434010 passes=1
+photos/20250813-DSC09939.jpg 6849x4566 file=23272508 symbols=85757658 per_pixel=2.742 output=18740635 passes=1
+photos/20251129-DSC01781.jpg 7008x4672 file=21644270 symbols=76801869 per_pixel=2.346 output=17241878 passes=1
+photos/20260112-DSC02710.jpg 7008x4672 file=23426955 symbols=85827249 per_pixel=2.621 output=18821374 passes=1
+photos/20260207-DSC03232.jpg 7008x4672 file=22485232 symbols=80385042 per_pixel=2.455 output=17934229 passes=1
+photos/20260404-DSC05527.jpg 4672x7008 file=23175925 symbols=82280979 per_pixel=2.513 output=18694163 passes=1
+photos/20260411-DSC05818.jpg 7008x4672 file=23508670 symbols=82362903 per_pixel=2.516 output=18662659 passes=1
+photos/20260505-DSC06571.jpg 4672x7008 file=22652599 symbols=80622528 per_pixel=2.462 output=18034776 passes=1
+photos/20260505-DSC06657.jpg 4672x7008 file=29323445 symbols=109672530 per_pixel=3.350 output=23831784 passes=1
+photos/_DSC1686-Enhanced-NR-1.jpg 7008x4672 file=26213782 symbols=42846057 per_pixel=1.309 output=7860633 passes=1
+```
+
+#### Step 3: `c`
+
+- `per_pixel` の最大は `photos/20250112-DSC05674.jpg`（crop）の **3.919**（quality モードの最大は同じ写真の 3.804）
+- 3.919 × 1.25 = 4.89875 B/画素 = 489.875 B/100 画素 → 100 画素あたりで切り上げて **`SYMBOL_BYTES_PER_100_PIXELS` = 490**
+
+#### Step 4: 出力の最悪（main = `ad1455f` の CLI、`-m quality -q <q> --max-size 1024`、2000×2500 = 5,000,000 画素）
+
+| 入力 | 品質 | 出力（B） | B/画素 |
+|---|---|---|---|
+| noise-rgb.png | 100 | 14,611,713 | 2.9223 |
+| noise-rgb.png | 90 | 8,768,274 | 1.7537 |
+| noise.png（グレー、参考） | 100 | 5,316,458 | 1.0633 |
+| noise.png（グレー、参考） | 90 | 3,616,547 | 0.7233 |
+
+- 2.9223 × 1.25 = 3.6529 B/画素 = 365.29 B/100 画素 → 切り上げて **`OUTPUT_BYTES_PER_100_PIXELS` = 366**（定数は Task 8 が足す。このタスクでは足さない）
+- 実際の写真の出力はこれより小さい（Step 7 の品質 100 で最大 `photos/20250112-DSC05674.jpg` の 44,167,651 ÷ (4672×5840) = 1.619B/画素）
+
+#### Step 5: 関門
+
+- 490 + 366 = **856 <= 1200**（`ENCODER_PER_PIXEL` 12）。通過
+
+#### Step 6: 本番の上限（490）で Step 2 と同じ 24 件（`--quality 90`、crop 12 行・quality 12 行）
+
+- 24 行すべて `passes=1`（`grep -c passes=1` = 24）。`symbols` の値は Step 2 の 24 行と同一（上限なしと同じ経路）。全行:
+
+```
+j33.jpg 3738x4672 file=5718119 symbols=10999188 per_pixel=0.630 output=1632594 passes=1
+x66.jxl 6656x8320 file=5330921 symbols=37600362 per_pixel=0.679 output=4907012 passes=1
+photos/20250112-DSC05674.jpg 4672x5840 file=28619064 symbols=106916547 per_pixel=3.919 output=19265593 passes=1
+photos/20250813-DSC09939.jpg 3653x4566 file=23272508 symbols=42133527 per_pixel=2.526 output=9569621 passes=1
+photos/20251129-DSC01781.jpg 3738x4672 file=21644270 symbols=35053272 per_pixel=2.007 output=7950106 passes=1
+photos/20260112-DSC02710.jpg 3738x4672 file=23426955 symbols=42473412 per_pixel=2.432 output=9557930 passes=1
+photos/20260207-DSC03232.jpg 3738x4672 file=22485232 symbols=42858366 per_pixel=2.454 output=9918124 passes=1
+photos/20260404-DSC05527.jpg 4672x5840 file=23175925 symbols=72088524 per_pixel=2.642 output=16419633 passes=1
+photos/20260411-DSC05818.jpg 3738x4672 file=23508670 symbols=37645407 per_pixel=2.156 output=8710200 passes=1
+photos/20260505-DSC06571.jpg 4672x5840 file=22652599 symbols=68423499 per_pixel=2.508 output=15295603 passes=1
+photos/20260505-DSC06657.jpg 4672x5840 file=29323445 symbols=91011567 per_pixel=3.336 output=19805993 passes=1
+photos/_DSC1686-Enhanced-NR-1.jpg 3738x4672 file=26213782 symbols=21678966 per_pixel=1.241 output=3919667 passes=1
+j33.jpg 7008x4672 file=5718119 symbols=24733860 per_pixel=0.755 output=3635163 passes=1
+x66.jxl 6656x9984 file=5330921 symbols=44135982 per_pixel=0.664 output=5703847 passes=1
+photos/20250112-DSC05674.jpg 4672x7008 file=28619064 symbols=124537380 per_pixel=3.804 output=22434010 passes=1
+photos/20250813-DSC09939.jpg 6849x4566 file=23272508 symbols=85757658 per_pixel=2.742 output=18740635 passes=1
+photos/20251129-DSC01781.jpg 7008x4672 file=21644270 symbols=76801869 per_pixel=2.346 output=17241878 passes=1
+photos/20260112-DSC02710.jpg 7008x4672 file=23426955 symbols=85827249 per_pixel=2.621 output=18821374 passes=1
+photos/20260207-DSC03232.jpg 7008x4672 file=22485232 symbols=80385042 per_pixel=2.455 output=17934229 passes=1
+photos/20260404-DSC05527.jpg 4672x7008 file=23175925 symbols=82280979 per_pixel=2.513 output=18694163 passes=1
+photos/20260411-DSC05818.jpg 7008x4672 file=23508670 symbols=82362903 per_pixel=2.516 output=18662659 passes=1
+photos/20260505-DSC06571.jpg 4672x7008 file=22652599 symbols=80622528 per_pixel=2.462 output=18034776 passes=1
+photos/20260505-DSC06657.jpg 4672x7008 file=29323445 symbols=109672530 per_pixel=3.350 output=23831784 passes=1
+photos/_DSC1686-Enhanced-NR-1.jpg 7008x4672 file=26213782 symbols=42846057 per_pixel=1.309 output=7860633 passes=1
+```
+
+#### Step 7: 2 パスに入る写真（本番の上限 490、`--mode crop`）
+
+先頭の 12 行が `--quality 95`（すべて `passes=1`）、続く 12 行が `--quality 100`:
+
+```
+j33.jpg 3738x4672 file=5718119 symbols=17338266 per_pixel=0.993 output=2986275 passes=1
+x66.jxl 6656x8320 file=5330921 symbols=55737165 per_pixel=1.006 output=8822300 passes=1
+photos/20250112-DSC05674.jpg 4672x5840 file=28619064 symbols=124946880 per_pixel=4.579 output=24697788 passes=1
+photos/20250813-DSC09939.jpg 3653x4566 file=23272508 symbols=50544669 per_pixel=3.030 output=12367422 passes=1
+photos/20251129-DSC01781.jpg 3738x4672 file=21644270 symbols=43873926 per_pixel=2.512 output=10640668 passes=1
+photos/20260112-DSC02710.jpg 3738x4672 file=23426955 symbols=50708505 per_pixel=2.904 output=12342402 passes=1
+photos/20260207-DSC03232.jpg 3738x4672 file=22485232 symbols=52641321 per_pixel=3.014 output=12956571 passes=1
+photos/20260404-DSC05527.jpg 4672x5840 file=23175925 symbols=80651169 per_pixel=2.956 output=20147422 passes=1
+photos/20260411-DSC05818.jpg 3738x4672 file=23508670 symbols=47166306 per_pixel=2.701 output=11639692 passes=1
+photos/20260505-DSC06571.jpg 4672x5840 file=22652599 symbols=78120483 per_pixel=2.863 output=19139140 passes=1
+photos/20260505-DSC06657.jpg 4672x5840 file=29323445 symbols=101502957 per_pixel=3.720 output=24224121 passes=1
+photos/_DSC1686-Enhanced-NR-1.jpg 3738x4672 file=26213782 symbols=32940252 per_pixel=1.886 output=6445900 passes=1
+j33.jpg 3738x4672 file=5718119 symbols=36613467 per_pixel=2.097 output=6998872 passes=1
+x66.jxl 6656x8320 file=5330921 symbols=146904318 per_pixel=2.653 output=26646806 passes=1
+photos/20250112-DSC05674.jpg 4672x5840 file=28619064 symbols=133693950 per_pixel=4.900 output=44167651 passes=2
+photos/20250813-DSC09939.jpg 3653x4566 file=23272508 symbols=81730029 per_pixel=4.900 output=23850672 passes=2
+photos/20251129-DSC01781.jpg 3738x4672 file=21644270 symbols=85573284 per_pixel=4.900 output=21877765 passes=2
+photos/20260112-DSC02710.jpg 3738x4672 file=23426955 symbols=85573284 per_pixel=4.900 output=23562689 passes=2
+photos/20260207-DSC03232.jpg 3738x4672 file=22485232 symbols=85573284 per_pixel=4.900 output=26024825 passes=2
+photos/20260404-DSC05527.jpg 4672x5840 file=23175925 symbols=104934567 per_pixel=3.846 output=31410537 passes=1
+photos/20260411-DSC05818.jpg 3738x4672 file=23508670 symbols=85573284 per_pixel=4.900 output=24274204 passes=2
+photos/20260505-DSC06571.jpg 4672x5840 file=22652599 symbols=100552917 per_pixel=3.685 output=30414478 passes=1
+photos/20260505-DSC06657.jpg 4672x5840 file=29323445 symbols=126204093 per_pixel=4.625 output=38659776 passes=1
+photos/_DSC1686-Enhanced-NR-1.jpg 3738x4672 file=26213782 symbols=85573284 per_pixel=4.900 output=19755393 passes=2
+```
+
+`passes=2` は **品質 100 の 7 枚**: `20250112-DSC05674.jpg`・`20250813-DSC09939.jpg`・`20251129-DSC01781.jpg`・`20260112-DSC02710.jpg`・`20260207-DSC03232.jpg`・`20260411-DSC05818.jpg`・`_DSC1686-Enhanced-NR-1.jpg`。
+品質 95 は 12 枚とも 1 パス。j33・x66 は品質 100 でも 1 パス。上限は 2000×2500 の画像で 24,500,000B（4.900 B/画素）、`symbols=24499998` は上限に達して切り替えた印。
+
+ノイズの画像（`--mode crop`。品質 90 の 2 行、続けて品質 100 の 2 行。各 `noise.png`＝グレー、`noise-rgb.png`）:
+
+```
+noise.png 2000x2500 file=12777276 symbols=15366513 per_pixel=3.073 output=3615917 passes=1
+noise-rgb.png 2000x2500 file=15019733 symbols=24499998 per_pixel=4.900 output=8767644 passes=2
+noise.png 2000x2500 file=12777276 symbols=16005333 per_pixel=3.201 output=5315828 passes=1
+noise-rgb.png 2000x2500 file=15019733 symbols=24499998 per_pixel=4.900 output=14611083 passes=2
+```
+
+- `noise-rgb.png` は品質 90・100 のどちらも `passes=2`（前提を満たす）。グレーの `noise.png` はどちらも `passes=1` で、2 パスの時間の記録には使えない
+
+#### Step 8: 2 パスの速さ（新 = `cargo build --release -p picture-tool`、旧 = main `ad1455f`）
+
+- 新旧の見分け（Task 9 Step 1 の方法）: `strings <bin> | grep -c 'jpeg-encoder-0.7.1'` は **旧 = 4、新 = 0**
+- 1 枚だけのフォルダーで `-m crop --max-size 1024 -q 100`（ノイズは `-q 90`・`-q 100`）。旧→新を交互に、慣らし 1 回ずつ（記録しない）の後 5 回ずつ。`/usr/bin/time -f "%M %e"`（RSS は KB、経過は秒）
+- 開始時（最初の測定の直前）と終了時（最後の測定の直後）の `free -g`（終了時のほうは測定全体の後）:
+
+```
+               total        used        free      shared  buff/cache   available
+Mem:              62          15          25           5          26          46
+Swap:              7           6           1
+               total        used        free      shared  buff/cache   available
+Mem:              62          15          25           5          26          46
+Swap:              7           6           1
+```
+
+- 中央値（経過は秒、5 回の中央値）:
+
+| 写真 | 品質 | 旧 経過 | 新 経過 | 新 / 旧 | 旧 RSS(KB) | 新 RSS(KB) |
+|---|---|---|---|---|---|---|
+| 20250112-DSC05674.jpg | 100 | 1.72 | 1.80 | +4.7% | 341908 | 217092 |
+| 20250813-DSC09939.jpg | 100 | 1.04 | 1.10 | +5.8% | 201536 | 169436 |
+| 20251129-DSC01781.jpg | 100 | 1.01 | 1.11 | +9.9% | 210704 | 174616 |
+| 20260112-DSC02710.jpg | 100 | 1.07 | 1.15 | +7.5% | 210740 | 176232 |
+| 20260207-DSC03232.jpg | 100 | 1.08 | 1.14 | +5.6% | 210728 | 175396 |
+| 20260411-DSC05818.jpg | 100 | 1.11 | 1.18 | +6.3% | 210796 | 176516 |
+| _DSC1686-Enhanced-NR-1.jpg | 100 | 1.11 | 1.21 | +9.0% | 210796 | 178992 |
+| noise-rgb.png | 90 | 0.27 | 0.27 | +0.0% | 64296 | 44384 |
+| noise-rgb.png | 100 | 0.30 | 0.26 | -13.3% | 66664 | 44408 |
+
+- 全回分（`<ファイル> q<品質> <old|new> <ピーク RSS KB> <経過 秒>` の 90 行。写真 7 枚 × 10 ＋ ノイズ 2 品質 × 10）:
+
+```
+20250112-DSC05674.jpg q100 old 341776 1.73
+20250112-DSC05674.jpg q100 new 217252 1.80
+20250112-DSC05674.jpg q100 old 341908 1.72
+20250112-DSC05674.jpg q100 new 217200 1.79
+20250112-DSC05674.jpg q100 old 342116 1.72
+20250112-DSC05674.jpg q100 new 216928 1.79
+20250112-DSC05674.jpg q100 old 341876 1.72
+20250112-DSC05674.jpg q100 new 217092 1.80
+20250112-DSC05674.jpg q100 old 342464 1.72
+20250112-DSC05674.jpg q100 new 217088 1.80
+20250813-DSC09939.jpg q100 old 201536 1.03
+20250813-DSC09939.jpg q100 new 169576 1.10
+20250813-DSC09939.jpg q100 old 201420 1.04
+20250813-DSC09939.jpg q100 new 169436 1.10
+20250813-DSC09939.jpg q100 old 201512 1.04
+20250813-DSC09939.jpg q100 new 169104 1.10
+20250813-DSC09939.jpg q100 old 201972 1.04
+20250813-DSC09939.jpg q100 new 169200 1.10
+20250813-DSC09939.jpg q100 old 201544 1.03
+20250813-DSC09939.jpg q100 new 169500 1.10
+20251129-DSC01781.jpg q100 old 210264 1.01
+20251129-DSC01781.jpg q100 new 174820 1.11
+20251129-DSC01781.jpg q100 old 210704 1.02
+20251129-DSC01781.jpg q100 new 174700 1.11
+20251129-DSC01781.jpg q100 old 210848 1.01
+20251129-DSC01781.jpg q100 new 174616 1.11
+20251129-DSC01781.jpg q100 old 210784 1.01
+20251129-DSC01781.jpg q100 new 174316 1.11
+20251129-DSC01781.jpg q100 old 210596 1.02
+20251129-DSC01781.jpg q100 new 174544 1.11
+20260112-DSC02710.jpg q100 old 210740 1.07
+20260112-DSC02710.jpg q100 new 176428 1.15
+20260112-DSC02710.jpg q100 old 210792 1.08
+20260112-DSC02710.jpg q100 new 175912 1.15
+20260112-DSC02710.jpg q100 old 210540 1.07
+20260112-DSC02710.jpg q100 new 175844 1.15
+20260112-DSC02710.jpg q100 old 210620 1.07
+20260112-DSC02710.jpg q100 new 176232 1.15
+20260112-DSC02710.jpg q100 old 211168 1.07
+20260112-DSC02710.jpg q100 new 176336 1.14
+20260207-DSC03232.jpg q100 old 210708 1.08
+20260207-DSC03232.jpg q100 new 175248 1.14
+20260207-DSC03232.jpg q100 old 210560 1.08
+20260207-DSC03232.jpg q100 new 175588 1.14
+20260207-DSC03232.jpg q100 old 210892 1.09
+20260207-DSC03232.jpg q100 new 175396 1.14
+20260207-DSC03232.jpg q100 old 210728 1.08
+20260207-DSC03232.jpg q100 new 175356 1.14
+20260207-DSC03232.jpg q100 old 210768 1.08
+20260207-DSC03232.jpg q100 new 175548 1.14
+20260411-DSC05818.jpg q100 old 210788 1.11
+20260411-DSC05818.jpg q100 new 176516 1.18
+20260411-DSC05818.jpg q100 old 210720 1.11
+20260411-DSC05818.jpg q100 new 176380 1.18
+20260411-DSC05818.jpg q100 old 211000 1.11
+20260411-DSC05818.jpg q100 new 176708 1.18
+20260411-DSC05818.jpg q100 old 210796 1.12
+20260411-DSC05818.jpg q100 new 176952 1.18
+20260411-DSC05818.jpg q100 old 210952 1.11
+20260411-DSC05818.jpg q100 new 176352 1.18
+_DSC1686-Enhanced-NR-1.jpg q100 old 211320 1.11
+_DSC1686-Enhanced-NR-1.jpg q100 new 178780 1.21
+_DSC1686-Enhanced-NR-1.jpg q100 old 210568 1.11
+_DSC1686-Enhanced-NR-1.jpg q100 new 179060 1.21
+_DSC1686-Enhanced-NR-1.jpg q100 old 210928 1.11
+_DSC1686-Enhanced-NR-1.jpg q100 new 178992 1.21
+_DSC1686-Enhanced-NR-1.jpg q100 old 210796 1.11
+_DSC1686-Enhanced-NR-1.jpg q100 new 179260 1.21
+_DSC1686-Enhanced-NR-1.jpg q100 old 210592 1.12
+_DSC1686-Enhanced-NR-1.jpg q100 new 178560 1.21
+noise-rgb.png q90 old 64668 0.27
+noise-rgb.png q90 new 44384 0.27
+noise-rgb.png q90 old 64492 0.27
+noise-rgb.png q90 new 44544 0.27
+noise-rgb.png q90 old 63968 0.27
+noise-rgb.png q90 new 44164 0.27
+noise-rgb.png q90 old 64296 0.27
+noise-rgb.png q90 new 44448 0.27
+noise-rgb.png q90 old 64268 0.27
+noise-rgb.png q90 new 44292 0.26
+noise-rgb.png q100 old 66664 0.30
+noise-rgb.png q100 new 44416 0.26
+noise-rgb.png q100 old 66432 0.30
+noise-rgb.png q100 new 44456 0.25
+noise-rgb.png q100 old 66948 0.30
+noise-rgb.png q100 new 44408 0.25
+noise-rgb.png q100 old 66820 0.30
+noise-rgb.png q100 new 44300 0.26
+noise-rgb.png q100 old 66648 0.30
+noise-rgb.png q100 new 44404 0.26
+```
+
+- 新旧の出力の差（各組 1 回ずつ書き出して `cmp -l`）。差は 1 バイトのみ（先頭から 74 バイト目、`5`↔`6`）。旧どうしでも同じ 1 バイトが変わる（書き出し時刻とみられる）。ノイズは 0:
+
+```
+20250112-DSC05674.jpg q100 differing_bytes_old_vs_new=1 size_old=44169220 size_new=44169220
+20250813-DSC09939.jpg q100 differing_bytes_old_vs_new=1 size_old=23852234 size_new=23852234
+20251129-DSC01781.jpg q100 differing_bytes_old_vs_new=1 size_old=21879329 size_new=21879329
+20260112-DSC02710.jpg q100 differing_bytes_old_vs_new=1 size_old=23564256 size_new=23564256
+20260207-DSC03232.jpg q100 differing_bytes_old_vs_new=1 size_old=26026389 size_new=26026389
+20260411-DSC05818.jpg q100 differing_bytes_old_vs_new=1 size_old=24275768 size_new=24275768
+_DSC1686-Enhanced-NR-1.jpg q100 differing_bytes_old_vs_new=1 size_old=19756931 size_new=19756931
+noise-rgb.png q90 differing_bytes_old_vs_new=0 size_old=8768274 size_new=8768274
+noise-rgb.png q100 differing_bytes_old_vs_new=0 size_old=14611713 size_new=14611713
+```
+
+- 2 パスと確かめた全 7 枚が +20% 以内（最大は `20251129-DSC01781.jpg` の +9.9% と `_DSC1686-Enhanced-NR-1.jpg` の +9.0%）。`c` は動かさない
+- ノイズ（`noise-rgb.png`）は記録のみ: 品質 90 は 0.27s 対 0.27s、品質 100 は 0.30s 対 0.26s（経過秒の分解能は 0.01s、実行は 0.3s 未満）
