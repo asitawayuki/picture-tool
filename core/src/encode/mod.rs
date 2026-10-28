@@ -10,7 +10,7 @@ mod bytes;
 mod padded;
 mod quant;
 
-pub(crate) use bytes::JpegBytes;
+pub(crate) use bytes::{JpegBytes, OUTPUT_CHUNK};
 pub(crate) use padded::PaddedRgb;
 
 use anyhow::{Context, Result, anyhow};
@@ -38,8 +38,16 @@ impl Embed<'static> {
 ///
 /// 超えたら 2 パスで書く（出力は変わらない）。値は実際の写真でシンボル列が最も大きかった
 /// 3.919B/画素に 1.25 を掛けて切り上げたもの（計画の実施メモ Task 5 の計測）。
-/// シンボル列と出力の 1 画素あたりの合計は `ENCODER_PER_PIXEL` の 12 を超えない。
+/// [`OUTPUT_BYTES_PER_100_PIXELS`] との合計（8.56B/画素）は、置き換えた見積もりの係数
+/// （`ENCODER_PER_PIXEL` の 12B/画素）を超えない。
 pub(crate) const SYMBOL_BYTES_PER_100_PIXELS: u64 = 490;
+
+/// 書いている回の出力の最悪。100 画素あたりのバイト数（見積もりが使う）
+///
+/// 色成分が独立のノイズの画像（`noise-rgb.png`、2000×2500）を品質 100 で書き出した
+/// 14,611,713B ÷ 5,000,000 画素 = 2.9223B/画素に 1.25 を掛けて切り上げたもの
+/// （計画の実施メモ Task 5 の計測）。理論上の上限ではない（細工した入力ならもっと大きくなりうる）
+pub(crate) const OUTPUT_BYTES_PER_100_PIXELS: u64 = 366;
 
 /// `pixels` 画素の画像のシンボル列の上限（バイト。切り捨て、`usize` に飽和）
 pub(crate) fn symbol_limit(pixels: u64) -> usize {

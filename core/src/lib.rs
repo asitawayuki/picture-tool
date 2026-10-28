@@ -440,7 +440,13 @@ fn convert_work(
         exif_frame: exif_frame_config.is_some()
             && assets.is_some()
             && config.mode == ConversionMode::Pad,
+        max_bytes: max_bytes(config),
     }
+}
+
+/// 採用候補の大きさの上限（`max_size_mb` をバイトに）。見積もりの採用候補の項を押さえる
+fn max_bytes(config: &ProcessingConfig) -> u64 {
+    (config.max_size_mb as u64).saturating_mul(1024 * 1024)
 }
 
 /// [`process_image`] の借りない版
@@ -772,6 +778,7 @@ pub fn estimate_conversion(
         mode: config.mode,
         max_width: config.max_width,
         exif_frame: exif_frame && config.mode == ConversionMode::Pad,
+        max_bytes: max_bytes(config),
     };
     Ok(estimate(&decode::probe(path)?, &work))
 }
