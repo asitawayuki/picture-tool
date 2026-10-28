@@ -7,9 +7,11 @@
 //! `Nearest`・Annex K のテーブル・標準ハフマン表）には頼らず、毎回すべて明示する。
 
 mod bytes;
+mod padded;
 mod quant;
 
 pub(crate) use bytes::JpegBytes;
+pub(crate) use padded::PaddedRgb;
 
 use anyhow::{Context, Result, anyhow};
 use picture_tool_jpeg::{
@@ -45,39 +47,63 @@ pub(crate) fn symbol_limit(pixels: u64) -> usize {
     usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
-/// RGB の画素を品質 `quality`（1..=100）の JPEG にする
-pub(crate) fn encode_jpeg(rgb: &image::RgbImage, quality: u8, embed: &Embed) -> Result<JpegBytes> {
-    encode_jpeg_with_report(rgb, quality, embed).map(|(bytes, _)| bytes)
+/// エンコードする画素
+#[derive(Clone, Copy)]
+pub(crate) enum Pixels<'a> {
+    /// 画素として持っている RGB
+    Rgb(&'a image::RgbImage),
+    /// pad のキャンバス。行をエンコーダが求めるたびに作る
+    Padded(&'a PaddedRgb),
+}
+
+impl<'a> From<&'a image::RgbImage> for Pixels<'a> {
+    fn from(rgb: &'a image::RgbImage) -> Self {
+        Pixels::Rgb(rgb)
+    }
+}
+
+impl Pixels<'_> {
+    fn dimensions(self) -> (u32, u32) {
+        match self {
+            Pixels::Rgb(rgb) => rgb.dimensions(),
+            Pixels::Padded(p) => (p.width(), p.height()),
+        }
+    }
+}
+
+/// 画素を品質 `quality`（1..=100）の JPEG にする
+pub(crate) fn encode_jpeg(pixels: Pixels<'_>, quality: u8, embed: &Embed) -> Result<JpegBytes> {
+    encode_jpeg_with_report(pixels, quality, embed).map(|(bytes, _)| bytes)
 }
 
 /// [`encode_jpeg`] に、2 パスに入ったかとシンボル列の大きさを添えて返す
 pub(crate) fn encode_jpeg_with_report(
-    rgb: &image::RgbImage,
+    pixels: Pixels<'_>,
     quality: u8,
     embed: &Embed,
 ) -> Result<(JpegBytes, EncodeReport)> {
-    let (width, height) = rgb.dimensions();
+    let (width, height) = pixels.dimensions();
     let limit = symbol_limit(u64::from(width) * u64::from(height));
-    encode_with_limit(rgb, quality, embed, limit)
+    encode_with_limit(pixels, quality, embed, limit)
 }
 
 /// 上限なしで書く（計測用。`measure_encode` の `unlimited`）
 pub(crate) fn encode_jpeg_with_report_unlimited(
-    rgb: &image::RgbImage,
+    pixels: Pixels<'_>,
     quality: u8,
     embed: &Embed,
 ) -> Result<(JpegBytes, EncodeReport)> {
-    encode_with_limit(rgb, quality, embed, usize::MAX)
+    encode_with_limit(pixels, quality, embed, usize::MAX)
 }
 
 /// シンボル列の上限 `limit`（バイト）を指定して書く。テストが上限を変えるために分けてある
 fn encode_with_limit(
-    rgb: &image::RgbImage,
+    pixels: Pixels<'_>,
     quality: u8,
     embed: &Embed,
     limit: usize,
 ) -> Result<(JpegBytes, EncodeReport)> {
-    let (width, height) = rgb.dimensions();
+    let (width, height) = pixels.dimensions();
     let too_large = || anyhow!("Image of {width}x{height} is too large to encode as JPEG");
     let w = u16::try_from(width).map_err(|_| too_large())?;
     let h = u16::try_from(height).map_err(|_| too_large())?;
@@ -103,9 +129,12 @@ fn encode_with_limit(
             .add_exif_metadata(exif)
             .context("Failed to embed EXIF")?;
     }
-    let report = encoder
-        .encode_with_report(rgb.as_raw(), w, h, ColorType::Rgb)
-        .context("Failed to encode JPEG")?;
+    let report = match pixels {
+        Pixels::Rgb(rgb) => encoder.encode_with_report(rgb.as_raw(), w, h, ColorType::Rgb),
+        // 寸法は上で u16 に収まると確かめてある（`PaddedRgb` の `ImageBuffer` はそれを前提にする）
+        Pixels::Padded(p) => encoder.encode_image_with_report(p),
+    }
+    .context("Failed to encode JPEG")?;
     Ok((bytes, report))
 }
 
@@ -137,13 +166,13 @@ pub(crate) const MIN_QUALITY: u8 = 28;
 /// ディスクへの書き出しは確定した1回分だけを呼び出し元が行う。
 /// 試行のたびに書いて消す方式は往復の I/O を生み、一時ファイル名の衝突源でもあった。
 pub(crate) fn encode_within_size_limit(
-    rgb: &image::RgbImage,
+    pixels: Pixels<'_>,
     initial: u8,
     max_bytes: usize,
     embed: &Embed,
 ) -> Result<EncodedJpeg> {
     search_quality(initial, MIN_QUALITY, max_bytes, |q| {
-        encode_jpeg(rgb, q, embed)
+        encode_jpeg(pixels, q, embed)
     })
 }
 
@@ -405,7 +434,7 @@ mod tests {
             let img = test_image(w, h, false);
             for q in [20, 49, 50, 90, 100] {
                 for embed in [&Embed::NONE, &with] {
-                    let got = encode_jpeg(&img, q, embed).unwrap().into_vec();
+                    let got = encode_jpeg((&img).into(), q, embed).unwrap().into_vec();
                     assert!(
                         got == upstream(&img, q, embed),
                         "{w}x{h} q{q} icc={}",
@@ -420,12 +449,12 @@ mod tests {
     fn large_photo_like_image_stays_in_one_pass() {
         let img = test_image(640, 427, true);
         let pixels = u64::from(img.width()) * u64::from(img.height());
-        let (bytes, report) = encode_jpeg_with_report(&img, 90, &Embed::NONE).unwrap();
+        let (bytes, report) = encode_jpeg_with_report((&img).into(), 90, &Embed::NONE).unwrap();
         // 前提: 本番の上限では 1 パスに収まる
         assert!(!report.two_pass, "symbol_bytes={}", report.symbol_bytes);
         assert!(symbol_limit(pixels) >= report.symbol_bytes);
         // 上限 0 では 2 パスになり、出力は上流と同じ
-        let (limited, report0) = encode_with_limit(&img, 90, &Embed::NONE, 0).unwrap();
+        let (limited, report0) = encode_with_limit((&img).into(), 90, &Embed::NONE, 0).unwrap();
         assert!(report0.two_pass);
         let limited = limited.into_vec();
         assert!(limited == upstream(&img, 90, &Embed::NONE));

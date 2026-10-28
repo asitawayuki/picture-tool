@@ -540,3 +540,54 @@ fn fill_buffer_matches_fill_buffers() {
         assert_eq!(&one, expected, "component={component}");
     }
 }
+
+/// 2 パスの書き出すパスは、`&T` で渡しても `T` の `fill_buffer` を使う（出力は既定の実装でも同じで、
+/// 違いは 3 成分を作って 1 つを捨てる遅さだけなので、呼ばれた回数で確かめる）
+#[test]
+fn two_pass_reaches_fill_buffer_through_a_reference() {
+    use picture_tool_jpeg::{Encoder, ImageBuffer, JpegColorType, RgbImage};
+    use std::cell::Cell;
+
+    /// `RgbImage` に任せ、`fill_buffer` が呼ばれた回数を数える
+    struct Counting<'a> {
+        inner: RgbImage<'a>,
+        fill_buffer_calls: Cell<usize>,
+    }
+
+    impl ImageBuffer for Counting<'_> {
+        fn get_jpeg_color_type(&self) -> JpegColorType {
+            self.inner.get_jpeg_color_type()
+        }
+        fn width(&self) -> u16 {
+            self.inner.width()
+        }
+        fn height(&self) -> u16 {
+            self.inner.height()
+        }
+        fn fill_buffers(&self, y: u16, buffers: &mut [Vec<u8>; 4]) {
+            self.inner.fill_buffers(y, buffers)
+        }
+        fn fill_buffer(&self, y: u16, component: usize, buffer: &mut Vec<u8>) {
+            self.fill_buffer_calls.set(self.fill_buffer_calls.get() + 1);
+            self.inner.fill_buffer(y, component, buffer)
+        }
+    }
+
+    let case = Case {
+        content: Content::Noise,
+        ..Case::new(37, 21)
+    };
+    let px = pixels(&case);
+    let image = Counting {
+        inner: RgbImage(&px, case.width, case.height),
+        fill_buffer_calls: Cell::new(0),
+    };
+    let mut bytes = Vec::new();
+    let mut e = Encoder::new(&mut bytes, case.quality);
+    e.set_optimized_huffman_tables(true);
+    e.set_symbol_limit(0);
+    let report = e.encode_image_with_report(&image).expect("encode");
+    // 前提: 2 パスの書き出すパス（成分ごとに行を作る）を通っている
+    assert!(report.two_pass, "{report:?}");
+    assert!(image.fill_buffer_calls.get() > 0);
+}

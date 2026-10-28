@@ -370,7 +370,7 @@ mod tests {
         let encode = |len: usize| {
             let tiff = vec![0u8; len];
             crate::encode::encode_jpeg(
-                &rgb,
+                (&rgb).into(),
                 90,
                 &crate::encode::Embed {
                     icc: None,

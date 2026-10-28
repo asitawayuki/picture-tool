@@ -863,3 +863,14 @@ noise-rgb.png q100 differing_bytes_old_vs_new=0 size_old=14611713 size_new=14611
 - TDD の RED（修正前）: `search_never_holds_more_than_the_candidate_while_encoding` が `品質 72 の開始時に生きている数が 2: [(90, 0), (54, 1), (72, 2), (81, 2), (76, 2), (74, 2), (73, 2)]` で落ちた（コンパイルエラーではない）。修正後は PASS
 - `into_vec()` は塊の分を一時的に二重に持つ（サムネイル・プレビューは小さい。base64 の前にだけ使う）
 - ファイルへは `write_all_and_flush` が塊ごとに `BufWriter` へ書く。`make check` exit 0
+
+### Task 7
+
+- `core/src/encode/padded.rs` に `PaddedRgb`（写真 RGB8・位置・背景色）を足した。`ImageBuffer` の `fill_buffers` / `fill_buffer` は、余白の行は背景色の YCbCr（`new` で 1 回だけ `rgb_to_ycbcr`）を幅ぶん並べ、写真の行は左右の余白の間で写真を取り込んだエンコーダの `RgbImage(写真, w, h)` に任せる。色変換が `RgbImage` を直接渡すときと同じ関数（16 画素ずつの塊も同じ）を通るので、出力は同じ
+- `encode_jpeg` / `encode_jpeg_with_report(_unlimited)` / `encode_with_limit` / `encode_within_size_limit` は `Pixels<'_>`（`Rgb` / `Padded`）を取る。寸法の `u16` 検査は両方に共通で、文言は今と同じ。`Rgb` は今と同じ `encode_with_report(raw, .., ColorType::Rgb)`、`Padded` は `encode_image_with_report(&PaddedRgb)`（`&T` の転送を通る）
+- `lib.rs` の `Converted { Image, Padded }`。`convert_aspect_ratio_pad` は厳密な 4:5 なら `Image(img)` のまま、余白があれば `img.into_rgb8()` を `PaddedRgb` に渡す。最終縮小が効くときは `into_image()`（`Padded` は `into_rgb_image()` で今と同じキャンバスを作る）で縮める。エンコードは `with_pixels`（`Image` は `into_rgb8()` して `Pixels::Rgb`）。`measure_encode` も同じ経路
+- Exif フレームの描画に失敗したフォールバックは `convert_aspect_ratio_pad` をそのまま呼ぶので、余白があれば `Converted::Padded` になる（`core/src/lib.rs` の `Err(e) =>` の腕）。フレーム成功は `Converted::Image(framed.image)` で今と同じ
+- テスト: `into_rgb_image_matches_the_current_canvas`、`encoding_padded_matches_encoding_the_canvas`（比較の基準は今の方法で作ったキャンバスを `Pixels::Rgb` で書いたもの。これは Task 1〜4 のテストで上流に結び付いている。上限 0 では `two_pass` を前提として assert）、`too_large_canvas_is_rejected_with_the_same_message`、`padded_is_not_built_for_an_exact_4_5_photo`
+- 前の review の残り: `jpeg/tests/matches_upstream.rs` の `two_pass_reaches_fill_buffer_through_a_reference`（`&T` で渡した 2 パスの書き出すパスが `T` の `fill_buffer` に届く。`fill_buffer` の転送を消すと `fill_buffer_calls > 0` で落ちるのを確かめて戻した）
+- 欠陥を戻して落ちることを確かめた: 厳密な 4:5 の早道を消す → `padded_is_not_built_for_an_exact_4_5_photo` が 2 つ目の assert で落ちる（前提の 400×499 → `Padded` は通る）／`fill_buffer` の背景色を Y 成分に固定 → `encoding_padded_matches_encoding_the_canvas` が落ちる（エンコーダ内の Huffman 表の検査で panic）／写真を左寄せ（x = 0）→ `into_rgb_image_*` と `encoding_padded_*` が落ちる
+- 見積もり（`estimate.rs`）は変えていない（spec §3 は別タスク）。`make check` exit 0
