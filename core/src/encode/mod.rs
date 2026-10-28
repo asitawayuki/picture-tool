@@ -6,7 +6,10 @@
 //! `jpeg-encoder` の `Encoder::new` の既定（品質 90 未満で 4:2:0・色差の間引きは左上 1 画素の
 //! `Nearest`・Annex K のテーブル・標準ハフマン表）には頼らず、毎回すべて明示する。
 
+mod bytes;
 mod quant;
+
+pub(crate) use bytes::JpegBytes;
 
 use anyhow::{Context, Result, anyhow};
 use picture_tool_jpeg::{
@@ -43,7 +46,7 @@ pub(crate) fn symbol_limit(pixels: u64) -> usize {
 }
 
 /// RGB の画素を品質 `quality`（1..=100）の JPEG にする
-pub(crate) fn encode_jpeg(rgb: &image::RgbImage, quality: u8, embed: &Embed) -> Result<Vec<u8>> {
+pub(crate) fn encode_jpeg(rgb: &image::RgbImage, quality: u8, embed: &Embed) -> Result<JpegBytes> {
     encode_jpeg_with_report(rgb, quality, embed).map(|(bytes, _)| bytes)
 }
 
@@ -52,7 +55,7 @@ pub(crate) fn encode_jpeg_with_report(
     rgb: &image::RgbImage,
     quality: u8,
     embed: &Embed,
-) -> Result<(Vec<u8>, EncodeReport)> {
+) -> Result<(JpegBytes, EncodeReport)> {
     let (width, height) = rgb.dimensions();
     let limit = symbol_limit(u64::from(width) * u64::from(height));
     encode_with_limit(rgb, quality, embed, limit)
@@ -63,7 +66,7 @@ pub(crate) fn encode_jpeg_with_report_unlimited(
     rgb: &image::RgbImage,
     quality: u8,
     embed: &Embed,
-) -> Result<(Vec<u8>, EncodeReport)> {
+) -> Result<(JpegBytes, EncodeReport)> {
     encode_with_limit(rgb, quality, embed, usize::MAX)
 }
 
@@ -73,14 +76,14 @@ fn encode_with_limit(
     quality: u8,
     embed: &Embed,
     limit: usize,
-) -> Result<(Vec<u8>, EncodeReport)> {
+) -> Result<(JpegBytes, EncodeReport)> {
     let (width, height) = rgb.dimensions();
     let too_large = || anyhow!("Image of {width}x{height} is too large to encode as JPEG");
     let w = u16::try_from(width).map_err(|_| too_large())?;
     let h = u16::try_from(height).map_err(|_| too_large())?;
 
     let tables = quant::quant_tables(quality);
-    let mut bytes = Vec::new();
+    let mut bytes = JpegBytes::new();
     let mut encoder = Encoder::new(&mut bytes, quality);
     encoder.set_quantization_tables(
         QuantizationTableType::Custom(Box::new(tables.luma)),
@@ -107,12 +110,23 @@ fn encode_with_limit(
 }
 
 /// サイズ制限を満たす JPEG バイト列
-pub(crate) struct EncodedJpeg {
-    pub bytes: Vec<u8>,
+pub(crate) struct EncodedJpeg<B = JpegBytes> {
+    pub bytes: B,
     /// 実際に採用した品質
     pub quality: u8,
     /// `max_bytes` を満たせたか（false なら下限品質でも超過している）
     pub within_limit: bool,
+}
+
+/// 探索が出力の大きさを知るための trait（テストが偽の出力を使えるように）
+pub(crate) trait ByteLen {
+    fn byte_len(&self) -> usize;
+}
+
+impl ByteLen for JpegBytes {
+    fn byte_len(&self) -> usize {
+        self.len()
+    }
 }
 
 /// 品質の下限。Task 3 で決めた値（これより低いとブロック歪みが目立つ）
@@ -135,7 +149,8 @@ pub(crate) fn encode_within_size_limit(
 
 /// `max_bytes` 以下に収まる最大の品質を探す
 ///
-/// 初期品質を 1 回試し、超えたら `[floor, initial - 1]` を二分探索する。
+/// 初期品質を 1 回試し、超えたら初回の出力を手放して `[floor, initial - 1]` を二分探索する。
+/// 探索中に同時に生きる出力は、採用候補と今エンコード中の 1 本の 2 本まで。
 /// エンコード回数は最悪でも `1 + ceil(log2(initial - floor + 1))`（収まる品質が
 /// `initial - floor` 通りと「どれも収まらない」の計 `initial - floor + 1` 通りを区別するため）。
 /// 初期品質が下限以下のときは初期品質を 1 回だけ試す。
@@ -143,14 +158,14 @@ pub(crate) fn encode_within_size_limit(
 /// サイズが品質に対して単調でないと「最大」とは限らないが、
 /// `within_limit == true` の結果が `max_bytes` 以下であることは常に守る。
 /// どれも収まらなければ下限の結果を `within_limit == false` で返す。
-pub(crate) fn search_quality(
+pub(crate) fn search_quality<B: ByteLen>(
     initial: u8,
     floor: u8,
     max_bytes: usize,
-    mut encode: impl FnMut(u8) -> Result<Vec<u8>>,
-) -> Result<EncodedJpeg> {
+    mut encode: impl FnMut(u8) -> Result<B>,
+) -> Result<EncodedJpeg<B>> {
     let bytes = encode(initial)?;
-    if bytes.len() <= max_bytes {
+    if bytes.byte_len() <= max_bytes {
         return Ok(EncodedJpeg {
             bytes,
             quality: initial,
@@ -164,20 +179,23 @@ pub(crate) fn search_quality(
             within_limit: false,
         });
     }
+    // 初回は収まらなかったので、二分探索の前に手放す（探索の間に生きる出力を 2 本に限る）。
+    // 結果として返しうるのは下限の出力か、収まった候補だけ
+    drop(bytes);
 
-    let mut best: Option<(u8, Vec<u8>)> = None;
+    let mut best: Option<(u8, B)> = None;
     // どれも収まらないとき、最後に試すのは必ず下限（hi が lo を下回るのは mid == lo を試した後）
-    let mut floor_bytes = Vec::new();
+    let mut floor_bytes: Option<B> = None;
     let (mut lo, mut hi) = (floor, initial - 1);
     while lo <= hi {
         let mid = lo + (hi - lo) / 2;
         let bytes = encode(mid)?;
-        if bytes.len() <= max_bytes {
+        if bytes.byte_len() <= max_bytes {
             best = Some((mid, bytes));
             lo = mid + 1;
         } else {
             if mid == floor {
-                floor_bytes = bytes;
+                floor_bytes = Some(bytes);
             }
             hi = mid - 1;
         }
@@ -190,7 +208,7 @@ pub(crate) fn search_quality(
             within_limit: true,
         },
         None => EncodedJpeg {
-            bytes: floor_bytes,
+            bytes: floor_bytes.ok_or_else(|| anyhow!("下限品質のエンコードが行われなかった"))?,
             quality: floor,
             within_limit: false,
         },
@@ -200,6 +218,36 @@ pub(crate) fn search_quality(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// 大きさだけを持つ偽の出力。生きている数を数える
+    struct Fake {
+        len: usize,
+        alive: Rc<Cell<usize>>,
+    }
+
+    impl Fake {
+        fn new(len: usize, alive: &Rc<Cell<usize>>) -> Self {
+            alive.set(alive.get() + 1);
+            Fake {
+                len,
+                alive: Rc::clone(alive),
+            }
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            self.alive.set(self.alive.get() - 1);
+        }
+    }
+
+    impl ByteLen for Fake {
+        fn byte_len(&self) -> usize {
+            self.len
+        }
+    }
 
     /// 品質 q で `size(q)` バイトを返す偽のエンコーダで探索し、呼ばれた品質も返す
     fn run(
@@ -207,11 +255,12 @@ mod tests {
         floor: u8,
         max: usize,
         size: impl Fn(u8) -> usize,
-    ) -> (EncodedJpeg, Vec<u8>) {
+    ) -> (EncodedJpeg<Fake>, Vec<u8>) {
         let mut calls = Vec::new();
+        let alive = Rc::new(Cell::new(0));
         let r = search_quality(initial, floor, max, |q| {
             calls.push(q);
-            Ok(vec![0u8; size(q)])
+            Ok(Fake::new(size(q), &alive))
         })
         .unwrap();
         (r, calls)
@@ -232,7 +281,7 @@ mod tests {
     fn picks_the_highest_quality_that_fits() {
         let (r, _) = run(90, 20, 73_500, linear);
         assert_eq!((r.quality, r.within_limit), (73, true));
-        assert_eq!(r.bytes.len(), 73_000);
+        assert_eq!(r.bytes.byte_len(), 73_000);
     }
 
     #[test]
@@ -260,7 +309,7 @@ mod tests {
     fn floor_result_is_written_when_nothing_fits() {
         let (r, _) = run(90, 20, 1, linear);
         assert_eq!((r.quality, r.within_limit), (20, false));
-        assert_eq!(r.bytes.len(), 20_000);
+        assert_eq!(r.bytes.byte_len(), 20_000);
     }
 
     #[test]
@@ -277,8 +326,27 @@ mod tests {
         for max in [1, 20_000, 49_500, 60_000, 73_500, 89_000] {
             let (r, _) = run(90, 20, max, size);
             if r.within_limit {
-                assert!(r.bytes.len() <= max, "max {max}");
+                assert!(r.bytes.byte_len() <= max, "max {max}");
             }
+        }
+    }
+
+    #[test]
+    fn search_never_holds_more_than_the_candidate_while_encoding() {
+        let alive = Rc::new(Cell::new(0usize));
+        let mut starts = Vec::new();
+        // 初回(90)は上限を超え、その後に収まる回と超える回が続く
+        let r = search_quality(90, 20, 73_500, |q| {
+            starts.push((q, alive.get()));
+            Ok(Fake::new(linear(q), &alive))
+        })
+        .unwrap();
+        // 前提: 3 回以上呼ばれ、収まる結果に落ち着く（収まる回と超える回の両方を通った）
+        assert!(starts.len() >= 3, "{starts:?}");
+        assert!(r.within_limit);
+        // 各回の開始時点で生きているのは採用候補だけ（0 か 1）
+        for (q, n) in &starts {
+            assert!(*n <= 1, "品質 {q} の開始時に生きている数が {n}: {starts:?}");
         }
     }
 
@@ -337,7 +405,7 @@ mod tests {
             let img = test_image(w, h, false);
             for q in [20, 49, 50, 90, 100] {
                 for embed in [&Embed::NONE, &with] {
-                    let got = encode_jpeg(&img, q, embed).unwrap();
+                    let got = encode_jpeg(&img, q, embed).unwrap().into_vec();
                     assert!(
                         got == upstream(&img, q, embed),
                         "{w}x{h} q{q} icc={}",
@@ -359,8 +427,9 @@ mod tests {
         // 上限 0 では 2 パスになり、出力は上流と同じ
         let (limited, report0) = encode_with_limit(&img, 90, &Embed::NONE, 0).unwrap();
         assert!(report0.two_pass);
+        let limited = limited.into_vec();
         assert!(limited == upstream(&img, 90, &Embed::NONE));
-        assert!(bytes == limited);
+        assert!(bytes.into_vec() == limited);
     }
 
     #[test]

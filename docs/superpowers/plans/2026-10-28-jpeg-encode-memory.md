@@ -854,3 +854,12 @@ noise-rgb.png q100 differing_bytes_old_vs_new=0 size_old=14611713 size_new=14611
 
 - 2 パスと確かめた全 7 枚が +20% 以内（最大は `20251129-DSC01781.jpg` の +9.9% と `_DSC1686-Enhanced-NR-1.jpg` の +9.0%）。`c` は動かさない
 - ノイズ（`noise-rgb.png`）は記録のみ: 品質 90 は 0.27s 対 0.27s、品質 100 は 0.30s 対 0.26s（経過秒の分解能は 0.01s、実行は 0.3s 未満）
+
+### Task 6
+
+- `core/src/encode/bytes.rs` に `JpegBytes`（1MiB の塊の列、`std::io::Write`）を足した。塊は書き始めるときに `OUTPUT_CHUNK` で確保し、満たしたら次を足す。容量は `長さ + OUTPUT_CHUNK` 以下
+- `capacity()` は不変条件の検査（テスト）にしか使わないので `#[cfg(test)]`。本番に置くと dead_code で `make check` が落ちる
+- `search_quality` は `B: ByteLen` に一般化し、初回が収まらなければ二分探索の前に `drop` する。下限の出力は `Option<B>` で持ち、`Default` を要求しない（取り出せないときは `Err`。下限は必ず試されるので到達しない）
+- TDD の RED（修正前）: `search_never_holds_more_than_the_candidate_while_encoding` が `品質 72 の開始時に生きている数が 2: [(90, 0), (54, 1), (72, 2), (81, 2), (76, 2), (74, 2), (73, 2)]` で落ちた（コンパイルエラーではない）。修正後は PASS
+- `into_vec()` は塊の分を一時的に二重に持つ（サムネイル・プレビューは小さい。base64 の前にだけ使う）
+- ファイルへは `write_all_and_flush` が塊ごとに `BufWriter` へ書く。`make check` exit 0

@@ -876,7 +876,7 @@ pub fn generate_thumbnail_base64(path: &Path, max_dimension: u32) -> Result<Stri
         encode::encode_jpeg(&thumbnail.into_rgb8(), 75, &encode::Embed::NONE)
     })?;
 
-    Ok(base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes))
+    Ok(base64::engine::general_purpose::STANDARD.encode(jpeg_bytes.into_vec()))
 }
 
 /// `generate_exif_frame_preview_base64` の結果
@@ -944,7 +944,7 @@ pub fn generate_exif_frame_preview_base64(
     let jpeg_bytes = encode::encode_jpeg(&framed.image.into_rgb8(), 85, &encode::Embed::NONE)?;
 
     Ok(ExifFramePreview {
-        base64: base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes),
+        base64: base64::engine::general_purpose::STANDARD.encode(jpeg_bytes.into_vec()),
         warnings: framed.warnings,
     })
 }
@@ -987,7 +987,7 @@ pub fn generate_full_image_base64(path: &Path, max_width: u32, max_height: u32) 
         encode::encode_jpeg(&resized.to_rgb8(), 90, &encode::Embed::NONE)
     })?;
 
-    Ok(base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes))
+    Ok(base64::engine::general_purpose::STANDARD.encode(jpeg_bytes.into_vec()))
 }
 
 // --- プライベートヘルパー ---
@@ -1064,7 +1064,11 @@ fn convert_aspect_ratio_pad(img: DynamicImage, bg_color: BackgroundColor) -> Dyn
 /// `sub1/photo.jpg` と `sub2/photo.jpg` を処理する2スレッドが同じ `photo_processed.jpg` を
 /// 掴んで片方を破壊しうる。`create_new(true)` は「作成」と「不在の確認」を OS 側で
 /// 不可分に行うため、勝者が1スレッドに定まる。
-fn write_new_output_file(input_path: &Path, output_folder: &Path, bytes: &[u8]) -> Result<PathBuf> {
+fn write_new_output_file(
+    input_path: &Path,
+    output_folder: &Path,
+    bytes: &encode::JpegBytes,
+) -> Result<PathBuf> {
     // to_string_lossy は非UTF-8名を U+FFFD に丸め、異なる元ファイルを同じ stem に潰す。
     // OsString のまま組み立てて元の名前を保つ。
     let stem = input_path
@@ -1105,9 +1109,11 @@ fn write_new_output_file(input_path: &Path, output_folder: &Path, bytes: &[u8]) 
     }
 }
 
-fn write_all_and_flush(file: File, bytes: &[u8]) -> std::io::Result<()> {
+fn write_all_and_flush(file: File, bytes: &encode::JpegBytes) -> std::io::Result<()> {
     let mut writer = BufWriter::new(file);
-    writer.write_all(bytes)?;
+    for chunk in bytes.chunks() {
+        writer.write_all(chunk)?;
+    }
     writer.flush()
 }
 
