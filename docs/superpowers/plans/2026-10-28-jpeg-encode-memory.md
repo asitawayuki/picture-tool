@@ -1,0 +1,476 @@
+# JPEG 書き出しのメモリ削減 実装計画
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 書き出す JPEG をバイト単位で変えずに、エンコーダが 1 枚あたりに持つメモリを 1/10 以下にし、pad では 4:5 のキャンバスを画素として作らない。
+
+**Architecture:** `jpeg-encoder` 0.7.1 を名前を変えたワークスペースのクレート `picture-tool-jpeg`（`jpeg/`）として取り込み、
+表を最適化する経路だけを「帯ごとに係数を作る → シンボル列に積みながら頻度を数える → 表を作る → シンボル列を書き出す」に替える。
+シンボル列が上限 `c × 画素数` を超えたら 2 パス（頻度だけ数える → 成分ごとに作り直して書く）に切り替える。
+`core` は出力を固定の大きさの塊で持ち、pad は写真と背景色から行を都度作る `ImageBuffer` をエンコーダへ渡し、見積もりをこれに合わせて直す。
+
+**Tech Stack:** Rust（edition 2024）、`jpeg-encoder` 0.7.1（取り込み元。比較用の dev-dependency としても残す）、`image` 0.25、
+valgrind massif、ImageMagick（計測用の入力の生成）、`/usr/bin/time`
+
+**Spec:** [`docs/superpowers/specs/2026-10-28-jpeg-encode-memory-design.md`](../specs/2026-10-28-jpeg-encode-memory-design.md)
+
+## Global Constraints
+
+- **出力はバイト単位で今の main（`ad1455f`）と同じ。** 1 バイトでも変わったら失敗（spec 反目標）。Huffman 表の最適化を外す・品質やサンプリングを変える・`simd` feature を有効にする、はしない
+- **見積もりは実際のピーク RSS を上から押さえたまま。** 下回る組み合わせが 1 つでもあれば失敗（spec 反目標）
+- **速さ**: 「完了の確かめ方」の 5 件で中央値の悪化 **5% 以内**。2 パスに入ったと確かめた写真は 1 枚の所要時間が main の **+20% 以内**
+- **`c`（シンボル列の上限、1 画素あたり）は Task 5 の計測で決める。** シンボル列と出力の 1 画素あたりの合計は **今の `ENCODER_PER_PIXEL` の 12 を超えない**
+- **利用者の写真フォルダーの場所を計画・実施メモ・コミットに書かない。** 場所は利用者に聞くか、手元の memory（`user-photo-folder-for-measurement`）を見る。ファイル名は実施メモに書いてよい。フォルダーは読むだけ
+- **x66 は `~/.local/share/Trash/files/20261010-DSC05534.jxl`、j33 は `docs/tmp/20260328-DSC05024.jpg`。** 読み取り専用でスクラッチへコピーして使う。x66 が消えていたら作業を止めて利用者に代わりを求める
+- **検証は `make check`**（`fmt --check`・`clippy --workspace --all-targets -D warnings`・`cargo test --workspace`・frontend）。各タスクの終わりで exit 0
+- 取り込んだコードの lint を黙らせるときは **lint ごとの `#[allow(clippy::xxx)]`** で、クレート全体の `allow` にしない
+- **CLI は `cargo build --release -p picture-tool` で作る**（`--example` と混ぜない）。example は別の `cargo build` で作る。計測の前に `strings` で新旧を見分ける（Task 9 Step 1）
+- **比較元の main は `git worktree add $SCRATCH/base ad1455f` を `--target-dir $SCRATCH/base-target` でビルドする**（`target/` を共有しない。並行ビルドもしない）。計測後に worktree を消す
+- **計測は release。値は全回分を実施メモに貼る**（要約しない。貼った後に件数を数えて照合する）。ピーク RSS と経過秒は `/usr/bin/time -f "%M %e"`
+- **テストを書く・直す前に `test-integrity` スキルを起動する。** 出力の同一性の基準は**上流の `jpeg-encoder` 0.7.1 の出力**で、期待値を自分で計算しない
+- **否定形の検査（「キャンバスを作らない」「2 回目まで生きない」）には前提条件の assert を添え、欠陥を戻して落ちることを確かめる**
+- **この環境の `cargo test` は出力が要約される。** 出力が要るときはテストバイナリを直接実行してスクラッチへリダイレクトする。長いコマンドはフォアグラウンドで走らせる
+- `core` も取り込んだクレートも `eprintln!` しない（出力は example 側で行う）
+- **コミットは `commit-message` スキルに従う。** `<対応の概要>` は spec のコミット（`c5a7c9c`）から逐語継承して **`JPEG 書き出しのメモリ削減`**。footer は `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
+- **push・PR は利用者の確認を取ってから**
+- `$SCRATCH` は実行するセッションのスクラッチパッド
+
+## Review Focus
+
+1. **横長のパノラマの pad**（写真よりキャンバスがずっと大きい）: デコードの区間が小さく、エンコードの区間が最大になる。新しいエンコーダの項が実測を下回ると
+   ここで最初に表に出る → Task 8 の計測と `estimates_cover_the_measured_peaks` に pano を足す
+2. **`--max-size 1024`**: 採用候補の項を `max_bytes` だけで押さえると、どの画像にも 1GiB が乗る → 候補の項は `min(max_bytes, 出力の最悪)`（Task 8 `max_size_does_not_inflate_the_estimate_beyond_the_worst_output`）
+3. **4:2:0 で `ceil(高さ/8)` が奇数**（最後の帯に輝度のブロック行が 1 本しかない）・**幅や高さが 8/16 の倍数でない**・**1×1** → Task 2 の比較の寸法に入れる
+4. **2 パスへの切り替えが成分や帯の途中で起きる**・**上限が塊 1 つより小さい**（小さな画像では毎回 2 パスになる）→ Task 3 の上限 0・1・途中の値
+5. **pad の入力が既に厳密に 4:5**（余白なし）と、**Exif フレームの描画に失敗した pad へのフォールバック** → Task 7 `padded_is_not_built_for_an_exact_4_5_photo` と、フォールバックが行を都度作る経路を通ることのコードレビュー
+
+## spec を実装者の目で読んで決めたこと
+
+- **D-1 置き場所**: ディレクトリ `jpeg/`、クレート名 `picture-tool-jpeg`（lib 名 `picture_tool_jpeg`）。`avx2` モジュールと `simd`・`benchmark` feature は削る
+  （spec が `simd` を有効にしないと決めていて、使わない）。interleaved・プログレッシブ・他の色型・既存の sequential 経路は**手を入れずに残す**
+  （上流との差分を小さく保つ。比較の対象からは外れない）。上流の `[profile.dev]` はメンバーでは無視され警告になるので持ち込まない
+- **D-2 新しい経路に入る条件**: 表を最適化し、プログレッシブでなく、色型が YCbCr（3 成分）で、リスタート間隔が無いとき。
+  それ以外は上流の `encode_image_sequential` をそのまま使う（上流は最適化の頻度をリスタートでの DC のリセット抜きで数えており、
+  その挙動まで写すと範囲が広がる。本番はリスタートを使わない）
+- **D-3 2 パスへの切り替え**: 上限を超えた時点でシンボル列を捨て、**頻度はそこから数え続けて**画像の終わりまで進む（ここまでの頻度は数え済みなので、
+  最初からやり直すのと同じ表になる）。表を作った後、成分ごとに帯を作り直して書く。spec の「統計を取るパス」を、捨てた位置から続けるもの
+- **D-4 上限は確保した容量で数える**: シンボル列は固定の大きさの塊で持ち、**塊の容量の合計**が上限を超えないようにする（新しい塊は `min(塊の大きさ, 残り)` で確保し、
+  残りが 0 なら切り替える）。上限は `encode_jpeg` で `canvas の画素数 × c` から作る
+- **D-5 `c` の表し方**: `core/src/encode/mod.rs` の `pub(crate) const SYMBOL_BYTES_PER_100_PIXELS: u64`（100 画素あたりのバイト数）。見積もりも同じ定数を使う
+- **D-6 出力の持ち方**: `core` の `JpegBytes`（1MiB の塊の列、`std::io::Write` を実装）に書く。容量は常に `長さ + 1MiB` 以下。
+  ファイルへは塊ごとに書く。サムネイル・プレビューは借用を返した後で `into_vec()` して base64 にする（今も base64 は借用の外）
+- **D-7 採用候補の項**: spec は「候補の項を `max_bytes` で押さえる」。候補は出力でもあるので**出力の最悪（`OUTPUT_BYTES_PER_100_PIXELS × 画素数`）でも押さえられる**。
+  小さいほうを取る（`--max-size 1024` で見積もりに 1GiB が乗らないように。どちらで押さえても上界である）
+- **D-8 `into_rgb8` の一時は式に足さない**: 今は `ENCODER_PER_PIXEL`（12）が「キャンバス → RGB8」の一時（16bit で 9B/画素、フレームの RGBA で 7B/画素）も覆っていた。
+  新しい式では、16bit はデコードの区間（`DECODER_PER_PIXEL` 9 ＋ 出力 6 ＝ 15B/画素以上。JPEG XL・AVIF はさらに大きい）が、フレームは
+  `canvas × 3 + encoder(canvas)`（出力の最悪だけで 3.6B/画素以上）が覆う。見積もりの値に現れないのでテストも置かない（下の「外したこと」）
+- **D-9 計測の入口**: `core` に `#[doc(hidden)] pub fn measure_encode` を足し、`core/examples/encode_probe.rs` から使う。予算は借りない（計測用、1 枚ずつ）
+
+## ファイル構成
+
+### 新規
+
+| ファイル | 責務 |
+|---|---|
+| `jpeg/`（`Cargo.toml`・`LICENSE-*`・`src/`） | 取り込んだエンコーダ。上流の `src/` から `avx2*` を除いたもの |
+| `jpeg/src/optimized.rs` | 新しい経路: 帯ごとの係数 → シンボル列 → 表 → 書き出し、2 パス |
+| `jpeg/tests/matches_upstream.rs` | 上流 0.7.1 との出力のバイト比較・上限の検査 |
+| `core/src/encode/bytes.rs` | `JpegBytes`（塊で持つ出力） |
+| `core/src/encode/padded.rs` | `PaddedRgb`（写真と背景色から行を都度作る） |
+| `core/examples/encode_probe.rs` | 1 パス／2 パスとシンボル列の大きさを出す計測用 example |
+
+### 変更
+
+`Cargo.toml`（ワークスペース）、`core/Cargo.toml`、`core/src/encode/mod.rs`、`core/src/lib.rs`、`core/src/output_exif.rs`（テストの型）、
+`core/src/budget/estimate.rs`、`README.md`、`docs/README.md`、`docs/superpowers/specs/2026-10-28-memory-budget-design.md`、本 spec
+
+---
+
+## Task 1: `jpeg-encoder` 0.7.1 をそのまま取り込み、core を切り替える
+
+**Files:**
+- Create: `jpeg/Cargo.toml`、`jpeg/LICENSE-APACHE`・`LICENSE-IJG`・`LICENSE-MIT`、`jpeg/src/*`（上流から）、`jpeg/tests/matches_upstream.rs`
+- Modify: `Cargo.toml`、`core/Cargo.toml`、`core/src/encode/mod.rs`、`core/src/encode/quant.rs`（`use` だけ）
+
+**Interfaces:**
+- Produces: クレート `picture_tool_jpeg`。公開 API は上流と同じ（`Encoder`・`ColorType`・`SamplingFactor`・`ChromaSubsamplingMethod`・`QuantizationTableType`・`ImageBuffer`・`JfifWrite`・`rgb_to_ycbcr` など）に加え、
+  上流では `benchmark` feature の下だった **`RgbImage`（`pub struct RgbImage<'a>(pub &'a [u8], pub u16, pub u16)`）を常に公開**する
+- Produces（テスト用の土台）: `jpeg/tests/matches_upstream.rs` の `fn assert_same(case: &Case)`。`Case` は寸法・内容（`Gradient` / `Noise`）・品質・`SamplingFactor`・
+  `ChromaSubsamplingMethod`・量子化テーブル（既定 / `Custom`）・最適化の有無・プログレッシブの有無・リスタート間隔・色型を持ち、
+  両方のクレートで同じ設定の `Encoder` に `encode(...)` させて `assert_eq!(ours, upstream, "{case:?}")` する
+
+- [ ] **Step 1: 上流のソースを写す**
+
+`~/.cargo/registry/src/*/jpeg-encoder-0.7.1/` から `src/`（`avx2.rs`・`avx2/` を除く）と `LICENSE-*` を `jpeg/` へ。
+`lib.rs` の `avx2`・`benchmark`・`simd` の `cfg` を外し、`#[cfg(test)] mod tests`（`jpeg_decoder` を使う）を削る。`encoder.rs` の単体テスト（`get_block_averaged` など）は残す。
+`lib.rs` 冒頭に**取り込み元（vstroebel/jpeg-encoder 0.7.1、crates.io）と、上流から変えた点の一覧**を書く（この時点では「`avx2`・`benchmark`・`simd` を削った」「`RgbImage` を公開した」）。
+
+`jpeg/Cargo.toml`: `name = "picture-tool-jpeg"`、`version = "0.1.0"`、`edition = "2024"`、**`license = "(MIT OR Apache-2.0) AND IJG"`（`license.workspace` にしない）**、
+features は `default = ["std"]`・`std = []`。`[dev-dependencies] jpeg-encoder = "=0.7.1"`。
+
+ルートの `Cargo.toml`: `members` に `"jpeg"`。`[profile.dev.package.picture-tool-jpeg] opt-level = 3` を、
+`[profile.dev.package."*"]` のコメントに「ワークスペースのメンバーには効かないので、取り込んだエンコーダは個別に指定する」を添えて足す。
+
+`core/Cargo.toml`: `picture-tool-jpeg = { path = "../jpeg" }`（コメントは今の `jpeg-encoder` のものを引き継ぎ、取り込んだ理由と spec へのリンクを足す）。
+`jpeg-encoder = "=0.7.1"` は `[dev-dependencies]` へ移し、「取り込んだエンコーダの出力と比べるため」と書く。
+`core/src/encode/` の `use jpeg_encoder::` を `use picture_tool_jpeg::` に替える。
+
+- [ ] **Step 2: 比較のテストを書く**（`jpeg/tests/matches_upstream.rs`）
+
+内容は決定的に作る（`Gradient`: 位置から作る滑らかな値、`Noise`: 固定の種の LCG）。テスト:
+
+- `optimized_rgb_matches_upstream`: 寸法 `1×1, 7×9, 8×8, 16×16, 17×33, 33×17, 100×75, 64×48` × 内容 2 種 × 品質 `{20, 49, 50, 90, 100}` ×
+  `SamplingFactor` の 8 通り（`F_1_1, F_2_1, F_1_2, F_2_2, F_4_1, F_4_2, F_1_4, F_2_4`）× `ChromaSubsamplingMethod` 2 通り、最適化あり、既定のテーブル
+- `optimized_rgb_with_custom_tables_matches_upstream`: `Custom` テーブル（任意の固定の 64 要素）で `F_1_1` と `F_2_2`
+- `fallback_paths_match_upstream`: 最適化なし（interleaved に入る `F_2_2` と入らない `F_4_2`）、プログレッシブ、リスタート間隔 4、色型 `Luma`・`Rgba`・`Cmyk`（どれも最適化あり／なし）
+- `app_segments_match_upstream`: `add_icc_profile`（70,000B、分割される）と `add_exif_metadata` を付けたとき
+
+- [ ] **Step 3: 通ることを確かめる** — `cargo test -p picture-tool-jpeg` が全件 PASS（この時点ではコードが上流と同じなので通るのが正しい）。
+  前提の確認として、`jpeg/src/encoder.rs` の `optimize_huffman_table` の `dc_freq[256] = 1` を一時的に `0` にして `optimized_rgb_matches_upstream` が **FAIL** することを確かめ、戻す
+
+- [ ] **Step 4: `make check` exit 0**（取り込んだコードの fmt・clippy を直す。直さず `allow` する lint は lint ごとに書く）。
+  `cargo test -p picture-tool-core` で既存の出力品質のテスト（`core/tests/output_quality.rs`）が通ること
+
+- [ ] **Step 5: Commit** — `feat(jpeg): JPEG 書き出しのメモリ削減: jpeg-encoder 0.7.1 をワークスペースに取り込む`
+
+---
+
+## Task 2: 帯ごとにシンボル列を作る 1 パスの経路
+
+**Files:**
+- Create: `jpeg/src/optimized.rs`
+- Modify: `jpeg/src/encoder.rs`（`encode_image_internal` の分岐と、報告を返す入口）、`jpeg/src/lib.rs`（公開と冒頭の変更点）、`jpeg/tests/matches_upstream.rs`
+
+**Interfaces:**
+- Consumes: Task 1 の `assert_same`
+- Produces:
+  - `pub struct EncodeReport { pub two_pass: bool, pub symbol_bytes: usize }` — `symbol_bytes` は**シンボル列に確保した容量の合計の最大**（バイト）。新しい経路を通らないときは `two_pass: false, symbol_bytes: 0`
+  - `impl<W: JfifWrite> Encoder<W> { pub fn encode_image_with_report<I: ImageBuffer>(self, image: I) -> Result<EncodeReport, EncodingError> }`。
+    `encode_image` はこれを呼んで報告を捨てる。`encode` も同じ入口を通す
+  - `impl<T: ImageBuffer + ?Sized> ImageBuffer for &T`（core が同じ画像を何度もエンコードするため）
+
+- [ ] **Step 1: 失敗するテストを書く**
+  - `optimized_path_reports_its_symbols`: 64×48 の `Noise`・品質 90・`F_1_1` を `encode_image_with_report(RgbImage(..))` で書くと `two_pass == false` かつ `symbol_bytes > 0`
+  - `fallback_path_reports_no_symbols`: 同じ画像を最適化なしで書くと `symbol_bytes == 0`（前提: 上の テストが `> 0` を確かめている）
+  - `symbol_bytes_track_detail`: 同じ寸法で `Gradient` の `symbol_bytes` < `Noise` の `symbol_bytes`（シンボル列が係数ブロックの丸ごとではなく、内容で増減することの確認）
+
+- [ ] **Step 2: 走らせて FAIL を確かめる** — `cargo test -p picture-tool-jpeg` がコンパイルエラー（`encode_image_with_report` が無い）
+
+- [ ] **Step 3: `optimized.rs` を実装する**
+
+処理の形は spec 設計 1「処理の形」をそのまま実装する。要点だけ:
+- 帯の高さは `最大の垂直サンプリング × 8`。帯の行バッファは 3 成分 × MCU の倍数に広げた幅 × 帯の高さ。行の端の複製と、画像の下端での最終行の繰り返しは `encode_blocks` と同じ
+- 成分ごとのブロック数は `encode_blocks` の `cols`・`rows`（輝度は `ceil(幅/8) × ceil(高さ/8)`）。**最後の帯では、その成分の `rows` を超えるブロック行を作らない**
+- 係数は `get_block` / `get_block_averaged` → `OP::fdct` → `OP::quantize_block`（上流の関数をそのまま呼ぶ）
+- シンボルは成分ごとに積む: DC はシンボル `size` と付加ビット、AC は `(zero_run << 4) | size` と付加ビット、ZRL `0xF0`、EOB `0x00`。付加ビットは `writer::get_code` の値
+- 頻度の規則は `optimize_huffman_table` の非プログレッシブ部分と同じ（`freq[256] = 1`、表は `component.dc_huffman_table` / `ac_huffman_table` ごと）。表は `HuffmanTable::new_optimized`
+- 書き出しは `write_frame_header` の後、成分ごとに `write_scan_header(&[component], None)` → シンボルを `huffman_encode_value(size, symbol, value, table)`（ZRL・EOB は `huffman_encode`）→ `finalize_bit_buffer`
+- シンボル列は固定の大きさの塊（実装者が決める。目安 64KiB）で持つ。報告の `symbol_bytes` は確保した塊の容量の合計
+
+`encode_image_internal` の分岐: プログレッシブ → 今のまま／D-2 の条件 → `optimized`／それ以外で最適化あり、または interleaved 非対応 → `encode_image_sequential`／それ以外 → interleaved。
+
+- [ ] **Step 4: 走らせて PASS** — `cargo test -p picture-tool-jpeg` 全件（Task 1 の比較が新しい経路で通ること）
+
+- [ ] **Step 5: `make check` exit 0、Commit** — `feat(jpeg): JPEG 書き出しのメモリ削減: 表を最適化する経路を帯ごとのシンボル列に替える`
+
+---
+
+## Task 3: シンボル列の上限と 2 パス
+
+**Files:**
+- Modify: `jpeg/src/optimized.rs`、`jpeg/src/encoder.rs`、`jpeg/src/image_buffer.rs`、`jpeg/src/lib.rs`（冒頭の変更点）、`jpeg/tests/matches_upstream.rs`
+
+**Interfaces:**
+- Consumes: Task 2 の `EncodeReport`・`encode_image_with_report`
+- Produces:
+  - `impl<W> Encoder<W> { pub fn set_symbol_limit(&mut self, bytes: usize) }` — 既定は `usize::MAX`（上限なし）
+  - `ImageBuffer` に既定の実装つきのメソッド `fn fill_buffer(&self, y: u16, component: usize, buffer: &mut Vec<u8>)`
+    （既定は `fill_buffers` で 4 成分を作って `component` だけを足す）。`RgbImage` では `rgb_to_ycbcr` の該当の成分だけを足すよう上書きする
+
+- [ ] **Step 1: 失敗するテストを書く**
+  - `two_pass_matches_upstream`: Task 1 の `optimized_rgb_matches_upstream` と同じ組み合わせを `set_symbol_limit(0)` で書き、上流と同じで、`two_pass == true`
+  - `switching_midway_matches_upstream`: 100×75 の `Noise`・品質 90・`F_1_1` と `F_2_2` を、まず上限なしで書いて `symbol_bytes` を得る（前提: `> 0`）。
+    上限をその `1/3` と `1` にして書き、上流と同じで、`two_pass == true`
+  - `symbol_bytes_never_exceed_the_limit`: 上限 `{0, 1, 1000, 上限なしの値の 1/3, 上限なしの値}` のそれぞれで `report.symbol_bytes <= limit`。上限なしの値ちょうどでは `two_pass == false`
+  - `fill_buffer_matches_fill_buffers`: `RgbImage` の 1 行について、成分 0・1・2 の `fill_buffer` が `fill_buffers` の同じ成分と同じ
+
+- [ ] **Step 2: 走らせて FAIL**（`set_symbol_limit` が無い）
+
+- [ ] **Step 3: 実装する** — D-3・D-4 のとおり。書き出すパスは成分ごとに帯を作り直し、その成分の行バッファだけを `fill_buffer` で埋めて、作ったブロックをすぐ書く
+  （DC の差分は成分の頭で 0 から）。帯の行バッファは 1 本ぶんだけ持つ
+
+- [ ] **Step 4: 走らせて PASS**
+
+- [ ] **Step 5: 欠陥を戻して落ちることを確かめる** — 書き出すパスで DC の前の値を成分の頭で 0 に戻さないようにすると `two_pass_matches_upstream` が FAIL すること、
+  新しい塊を残りに関係なく確保すると `symbol_bytes_never_exceed_the_limit` が FAIL すること。確かめたら戻す
+
+- [ ] **Step 6: `make check` exit 0、Commit** — `feat(jpeg): JPEG 書き出しのメモリ削減: シンボル列に上限を設け、超えたら 2 パスにする`
+
+---
+
+## Task 4: core から上限を渡し、計測の入口を足す
+
+**Files:**
+- Modify: `core/src/encode/mod.rs`、`core/src/lib.rs`
+- Create: `core/examples/encode_probe.rs`
+
+**Interfaces:**
+- Consumes: `set_symbol_limit`・`encode_image_with_report`・`RgbImage`
+- Produces:
+  - `pub(crate) const SYMBOL_BYTES_PER_100_PIXELS: u64` — **この Task では仮に `150`**。Task 5 で決める（コメントに「Task 5 の計測で決める」）
+  - `pub(crate) fn symbol_limit(pixels: u64) -> usize` — `pixels × SYMBOL_BYTES_PER_100_PIXELS / 100`（切り捨て、`usize` に飽和）
+  - `pub(crate) fn encode_jpeg_with_report(rgb: &image::RgbImage, quality: u8, embed: &Embed) -> Result<(Vec<u8>, EncodeReport)>`。`encode_jpeg` はこれを呼ぶ
+    （出力の型は Task 6 で `JpegBytes` に、画素の型は Task 7 で `Pixels` に替わる）
+  - `#[doc(hidden)] pub struct EncodeMeasure { pub width: u32, pub height: u32, pub two_pass: bool, pub symbol_bytes: usize, pub output_bytes: usize }`（寸法はエンコードした画像のもの）
+  - `#[doc(hidden)] pub fn measure_encode(path: &Path, mode: ConversionMode, quality: u8, unlimited: bool) -> Result<EncodeMeasure>`。
+    doc に「計測用（`core/examples/encode_probe.rs`）。CLI・GUI からは使わない。予算を借りない」。処理は `process_image_unbudgeted` と同じ順
+    （`decode::probe` → 開いて向きを適用 → 背景を白として `flatten_alpha` → モードの変換）で、`Embed::NONE` で書く。`unlimited` なら上限なし
+
+- [ ] **Step 1: 失敗するテストを書く**（`core/src/encode/mod.rs` の `tests`。比較の相手は dev-dependency の `jpeg_encoder` で、
+  `encode_jpeg` と同じ設定（本番の量子化テーブル・`quant::sampling`・`Average`・最適化あり・ICC・Exif）を組んだテスト内の関数 `upstream(rgb, quality, embed) -> Vec<u8>`）
+  - `production_settings_match_upstream`: 寸法 `{1×1, 17×33, 640×427}` × 品質 `{20, 49, 50, 90, 100}`、`Embed::NONE` と ICC＋Exif 付き
+  - `large_photo_like_image_stays_in_one_pass`: 640×427 の滑らかな画像・品質 90 で `two_pass == false`（前提）。同じ画像を `symbol_limit(0)` 相当で書くと 2 パスで、出力は上流と同じ
+    （テストから上限を変えるため、`encode_jpeg_with_report` の内部を `fn encode_with_limit(.., limit: usize)` に分けてよい）
+
+- [ ] **Step 2: FAIL を確かめ、実装し、PASS を確かめる**
+
+- [ ] **Step 3: `encode_probe` を書く**
+
+```text
+encode_probe [--mode crop|quality|pad] [--quality N] [--unlimited] <file>...
+```
+
+1 ファイル 1 行: `<path> <w>x<h> file=<bytes> symbols=<bytes> per_pixel=<symbols ÷ (w×h)、小数 3 桁> output=<bytes> passes=<1|2>`。
+既定は crop・品質 90・本番の上限。冒頭のコメントに「`c` の計測と、2 パスに入ったかの確認に使う。結果は `docs/superpowers/plans/2026-10-28-jpeg-encode-memory.md` の実施メモ」。
+
+- [ ] **Step 4: 動くことを確かめる** — `cargo build --release -p picture-tool-core --example encode_probe` を j33 で 1 回。`make check` exit 0
+
+- [ ] **Step 5: Commit** — `feat(core): JPEG 書き出しのメモリ削減: 取り込んだエンコーダに上限を渡し、計測用の example を足す`
+
+---
+
+## Task 5: `c` と出力の最悪を決める計測
+
+spec 設計 1「メモリの上限」。**成果物は実施メモの表と、`SYMBOL_BYTES_PER_100_PIXELS`・`OUTPUT_BYTES_PER_100_PIXELS`（Task 8 で使う）の値。**
+
+**Files:**
+- Modify: `core/src/encode/mod.rs`（定数の値とコメント）、本計画の実施メモ
+
+- [ ] **Step 1: 入力をそろえる**（`$SCRATCH/inputs/`）
+  - j33・x66（Global Constraints のパスからコピー）
+  - 写真フォルダーから、ファイル名に `DSC` を含む JPEG を選び、`bytes ÷ (幅 × 高さ)` の大きい順に **10 枚**。寸法は `magick identify -ping -format "%w %h"`。
+    実施メモには**ファイル名・寸法・ファイルの大きさ・1 画素あたりのファイルの大きさ**を 10 行書く（フォルダーの場所は書かない）
+  - ノイズの画像: `magick -size 2000x2500 xc:gray +noise Random -depth 8 noise.png`（RGB であることを `identify` で確かめる）
+
+- [ ] **Step 2: シンボル列を測る** — `encode_probe --unlimited --quality 90` を `--mode crop` と `--mode quality` で、j33・x66・10 枚に。出力を全行実施メモに貼る（24 行）
+
+- [ ] **Step 3: `c` を決める** — Step 2 の `per_pixel` の最大 × 1.25 を **100 画素あたりのバイトで切り上げ**て `SYMBOL_BYTES_PER_100_PIXELS` にする。計算を実施メモに書く
+
+- [ ] **Step 4: 出力の最悪を測る** — main の CLI（Global Constraints の worktree でビルド）で、ノイズの画像を `-m quality -q 100 --max-size 1024` で書き出した大きさ。
+  `出力 ÷ 画素数` × 1.25 を 100 画素あたりで切り上げて `OUTPUT_BYTES_PER_100_PIXELS` とする（spec の実測は約 2.9B/画素）。品質 90 の大きさも記録する
+
+- [ ] **Step 5: 関門** — `SYMBOL_BYTES_PER_100_PIXELS + OUTPUT_BYTES_PER_100_PIXELS <= 1200`（今の `ENCODER_PER_PIXEL` 12）。超えたら作業を止めて利用者に報告する
+
+- [ ] **Step 6: 上限の内側に収まることを確かめる** — 本番の上限（Step 3 の値を入れたビルド）で、Step 2 と同じ 24 件が **すべて `passes=1`** であること
+
+- [ ] **Step 7: Commit** — 2 つに分ける: `feat(core): JPEG 書き出しのメモリ削減: シンボル列の上限を計測から決める`（定数）と
+  `docs(docs): JPEG 書き出しのメモリ削減: 上限を決めた計測を実施メモに残す`
+
+---
+
+## Task 6: 出力を塊で持ち、品質の探索で同時に生きる出力を 2 本に限る
+
+**Files:**
+- Create: `core/src/encode/bytes.rs`
+- Modify: `core/src/encode/mod.rs`、`core/src/lib.rs`（`write_new_output_file`・`write_all_and_flush`・サムネイル・プレビュー）、`core/src/output_exif.rs`（テスト）
+
+**Interfaces:**
+- Produces:
+  - `pub(crate) const OUTPUT_CHUNK: usize = 1 << 20;`
+  - `pub(crate) struct JpegBytes` — `impl std::io::Write`、`fn len(&self) -> usize`、`fn capacity(&self) -> usize`（塊の容量の合計）、
+    `fn chunks(&self) -> impl Iterator<Item = &[u8]>`、`fn into_vec(self) -> Vec<u8>`。不変条件: **`capacity() <= len() + OUTPUT_CHUNK`**
+  - `encode_jpeg(...) -> Result<JpegBytes>`、`encode_jpeg_with_report(...) -> Result<(JpegBytes, EncodeReport)>`、`EncodedJpeg { bytes: JpegBytes, .. }`
+  - `pub(crate) fn search_quality<B: ByteLen>(initial, floor, max_bytes, encode: impl FnMut(u8) -> Result<B>) -> Result<EncodedJpeg<B>>`、
+    `pub(crate) trait ByteLen { fn byte_len(&self) -> usize; }`（`JpegBytes` と、テストの型に実装）。`EncodedJpeg<B = JpegBytes>`
+  - `write_new_output_file(input_path, output_folder, bytes: &JpegBytes)`
+
+- [ ] **Step 1: 失敗するテストを書く**
+  - `bytes.rs`: `capacity_stays_within_one_chunk_of_length` — 書き込みの大きさ `{1, 1000, OUTPUT_CHUNK - 1, OUTPUT_CHUNK, OUTPUT_CHUNK + 1, 3 × OUTPUT_CHUNK + 7}` を
+    1 回で、また 1 バイトずつ書いて、毎回 `capacity() <= len() + OUTPUT_CHUNK`。`into_vec()` と `chunks()` を連結したものが書いた列と同じ
+  - `mod.rs`: `search_never_holds_more_than_the_candidate_while_encoding` — `ByteLen` を実装した、生きている数を `Rc<Cell<usize>>` で数える型を返す偽のエンコーダで探索し、
+    **各回のエンコードの開始時点で生きている数が 1 以下**（＝採用候補だけ）。初回が上限を超え、その後に収まる回と超える回が続く大きさにする（前提: 呼ばれた回数が 3 以上で、結果が `within_limit`）
+  - 既存の `search_quality` のテスト 7 件は、偽のエンコーダの型を合わせるだけで中身を変えない
+
+- [ ] **Step 2: FAIL を確かめる**（2 件目は今のコードで「初回の出力が生きている」ために落ちること）
+
+- [ ] **Step 3: 実装する** — `search_quality` は初回が収まらなければ二分探索の前に初回を手放す。`encode_jpeg` は `JpegBytes` に書く
+
+- [ ] **Step 4: PASS、`make check` exit 0**
+
+- [ ] **Step 5: Commit** — `feat(core): JPEG 書き出しのメモリ削減: 出力を塊で持ち、探索で初回の出力を手放す`
+
+---
+
+## Task 7: pad のキャンバスを画素として作らない
+
+**Files:**
+- Create: `core/src/encode/padded.rs`
+- Modify: `core/src/encode/mod.rs`、`core/src/lib.rs`（`process_image_unbudgeted`・`convert_aspect_ratio_pad`・`measure_encode`）
+
+**Interfaces:**
+- Produces:
+  - `pub(crate) struct PaddedRgb`、`fn new(photo: image::RgbImage, width: u32, height: u32, bg: [u8; 3]) -> Self`（写真の位置は今の `convert_aspect_ratio_pad` と同じ中央寄せ）、
+    `fn width()`・`fn height()`、`fn into_rgb_image(self) -> image::RgbImage`（今の `convert_aspect_ratio_pad` と同じ画素を作る）
+  - `#[derive(Clone, Copy)] pub(crate) enum Pixels<'a> { Rgb(&'a image::RgbImage), Padded(&'a PaddedRgb) }`、`impl<'a> From<&'a image::RgbImage> for Pixels<'a>`
+  - `encode_jpeg(pixels: Pixels<'_>, quality, embed)`・`encode_within_size_limit(pixels: Pixels<'_>, ..)`。寸法が `u16` に収まらないときの `Err` は今と同じ文言
+  - `lib.rs` の内部: `enum Converted { Image(DynamicImage), Padded(PaddedRgb) }`。`convert_aspect_ratio_pad(img, bg) -> Converted`（厳密な 4:5 なら `Image(img)` のまま）
+
+- [ ] **Step 1: 失敗するテストを書く**（`padded.rs`）
+  - `into_rgb_image_matches_the_current_canvas`: 写真 `{37×20, 20×37, 9×9, 1×3}` × 背景 `{白, 黒, (12,200,77)}` で、`fit_to_4_5` の寸法の `PaddedRgb` の `into_rgb_image()` が、
+    テスト内で今の方法（`RgbImage::from_pixel` ＋ `imageops::replace`）で作ったキャンバスと同じ
+  - `encoding_padded_matches_encoding_the_canvas`: 上の組み合わせと、写真 640×427 の滑らかな画像について、品質 `{20, 90}` で
+    `encode_jpeg(Pixels::Padded(&p))` と `encode_jpeg(Pixels::Rgb(&canvas))` が同じバイト列。上限 0（2 パス）でも同じ
+  - `lib.rs`: `padded_is_not_built_for_an_exact_4_5_photo` — 400×500 の写真で `convert_aspect_ratio_pad` が `Converted::Image` を返す（前提: 400×499 では `Converted::Padded`）
+
+- [ ] **Step 2: FAIL を確かめ、実装する**
+
+`process_image_unbudgeted` の変換の `match` は `Converted` を返す: crop・quality・Exif フレーム成功は `Image`、pad とフレーム失敗のフォールバックは `convert_aspect_ratio_pad`。
+写真は `into_rgb8()` してから `PaddedRgb` に渡す（16bit も今の `into_rgb8` と同じ変換）。最終縮小が効くときは `Padded` を `into_rgb_image()` で `DynamicImage::ImageRgb8` にしてから今と同じく縮める。
+エンコードは `Image(img)` なら `img.into_rgb8()` を `Pixels::Rgb`、`Padded(p)` なら `Pixels::Padded`。`PaddedRgb` の `ImageBuffer` は `fill_buffers` と `fill_buffer` の両方を実装し、
+色変換は `picture_tool_jpeg::rgb_to_ycbcr` を通す（背景色の YCbCr は 1 回だけ求めてよい）。
+
+- [ ] **Step 3: PASS、`make check` exit 0**
+
+- [ ] **Step 4: Commit** — `feat(core): JPEG 書き出しのメモリ削減: pad のキャンバスを作らず、行を都度作ってエンコーダへ渡す`
+
+---
+
+## Task 8: 見積もりを新しい処理に合わせる
+
+**Files:**
+- Modify: `core/src/budget/estimate.rs`、`core/src/lib.rs`（`convert_work`・`estimate_conversion`）、`core/examples/budget_batch.rs`（変わるなら）、本計画の実施メモ
+
+**Interfaces:**
+- Consumes: `SYMBOL_BYTES_PER_100_PIXELS`（Task 5）、`OUTPUT_CHUNK`（Task 6）、Task 5 の `OUTPUT_BYTES_PER_100_PIXELS` の値
+- Produces: `Work::Convert { mode, max_width, exif_frame, max_bytes: u64 }`（`config.max_size_mb × 1024 × 1024`）
+
+**式**（`ENCODER_PER_PIXEL` を消し、根拠のコメントを今の書き方で書く）:
+
+| 項 | 式 |
+|---|---|
+| `encoder(canvas)` | `canvas × (SYMBOL_BYTES_PER_100_PIXELS + OUTPUT_BYTES_PER_100_PIXELS) / 100`（切り上げ）＋ `ENCODER_FIXED` |
+| `ENCODER_FIXED` | 帯の行バッファの最大（3 成分 × 幅 65,536 × 16 行）＋ `OUTPUT_CHUNK` |
+| 採用候補（Convert のみ） | `min(max_bytes, canvas × OUTPUT_BYTES_PER_100_PIXELS / 100 切り上げ)`（D-7） |
+| エンコードの区間（pad、フレームなし） | 写真 `p2 × 3` ＋ `encoder(canvas)` ＋ 候補 |
+| エンコードの区間（それ以外） | `canvas × 3 + encoder(canvas) + 候補`（`into_rgb8` の複製 ＋ エンコーダ。D-8） |
+| pad の「余白を付ける」区間 | `i2 + p2 × 3`（キャンバスを作らない） |
+| View のエンコード | `o + vw × vh × (bpp.max(3) + 3) + encoder(vw × vh)` |
+
+- [ ] **Step 1: 新しいビルドでピーク RSS を測る** — `estimates_cover_the_measured_peaks` の **Convert の 16 件**と、**pano の pad**
+  （`magick j33.jpg -crop 7008x1752+0+1460 +repage pano.jpg`。キャンバスは j33 の pad と同じ 7008×8760 で、写真は 1/4 強）を、メモリ予算の計画の実施メモ Task 3 と同じ方法
+  （CLI 1 枚、品質 90・`--max-size 8`、5 回、全回 exit 0）で測り、全回分を実施メモに貼る。View の 6 件はエンコードを通らない計測なので変えない
+
+- [ ] **Step 2: 失敗するテストを書く・直す**
+  - `estimates_cover_the_measured_peaks`: Convert の 16 件の値を Step 1 の **5 回の最大**に差し替え、pano の pad を足す（コメントの出典を本計画の実施メモに替える）
+  - `pad_estimate_drops_below_the_current_one`: j33（7008×4672、Rgb8、5,718,119B）の pad の見積もりが、今の値 **920,851,200 より小さい**（spec 成功の条件 4。目安は約 413MB）
+  - `crop_and_jxl_estimates_are_unchanged`: j33 の crop が **409,267,200**、x66（Rgb16、5,330,921B）の crop が **2,531,219,433** のまま
+    （メモリ予算の計画の実施メモ Task 8 Step 1 の値。デコードの区間が最大を決めている。spec 設計 3）
+  - `max_size_does_not_inflate_the_estimate_beyond_the_worst_output`: 8000×2000 の `Other`・`Rgb8`（キャンバス 8000×10000 で、エンコードの区間が最大になる）の pad で、
+    前提として `max_bytes` 1MiB より 8MiB の見積もりが大きいことを確かめ、8MiB と 1GiB の差が `8000 × 10000 × OUTPUT_BYTES_PER_100_PIXELS / 100 + 1` 以下
+  - `x66_fits_the_budget_of_an_8gb_pc_in_rgb16_and_rgba16` などの既存のテストは `max_bytes: 8 << 20` を足すだけ
+
+- [ ] **Step 3: FAIL を確かめ、式を実装し、PASS を確かめる**
+
+- [ ] **Step 4: 見積もりと実測を並べる**（spec 完了の確かめ方 3） — メモリ予算の計画の Task 8 Step 1 と同じ表を、同じ入力 × モードで作る
+  （`budget_batch --estimate` の値と、新しい CLI のピーク RSS の 5 回の中央値）。**加えてノイズの画像を品質 90 と 100**（`-m crop`・`-m pad`、`--max-size 1024`）。
+  見積もり < RSS が 1 件でもあれば、その項を直して Step 2 からやり直す
+
+- [ ] **Step 5: `make check` exit 0、Commit** — 2 つに分ける: `feat(core): JPEG 書き出しのメモリ削減: 見積もりを新しいエンコーダと pad に合わせる` と
+  `docs(docs): JPEG 書き出しのメモリ削減: 見積もりと実測の比較を実施メモに残す`
+
+---
+
+## Task 9: 完了の確かめ方（計測）
+
+spec「完了の確かめ方」1・2・4。**結果はすべて実施メモに全回分を貼る。** 入力は Task 5 と、メモリ予算の計画の実施メモ Task 3 の作り方で作った p33・w33・a33・x33・x66。
+
+- [ ] **Step 1: 比べる 2 つのバイナリを用意する** — 新: `cargo build --release -p picture-tool`、旧: worktree の main。
+  `strings <bin> | grep -c 'jpeg-encoder-0.7.1'` が**旧で 1 以上・新で 0** であることを確かめて実施メモに貼る（0 にならなければ別の新旧の目印を探す。目印なしに進まない）
+
+- [ ] **Step 2: 出力が同じ**（spec 完了 1） — 新旧で同じ入力を書き出し、`cmp` で全件一致。組み合わせ:
+  - j33・p33・w33・a33・x33・x66 × `-m crop`・`-m pad`・`-m pad -e`・`-m quality`（既定の品質 90・`--max-size 8`）
+  - j33 の crop・pad を `--max-size 1`（品質の探索が起きる。新の stderr／結果の品質が 90 未満であることを前提として確かめる）
+  - j33 の crop・pad を `--max-width 1080`
+  - ノイズの画像を `-q 90`・`-q 100`（`--max-size 1024`、crop。`encode_probe` で `passes=2` を前提として確かめる）
+  - Step 4 で 2 パスに入った写真（品質 95・100）
+  全件の `cmp` の結果を実施メモに貼る
+
+- [ ] **Step 3: メモリ**（spec 完了 2） — 新の CLI で j33 の pad を `valgrind --tool=massif --threshold=2 --depth=30` で測り、ピーク時点の内訳を貼る。
+  **エンコーダの確保の合計が 55MB 以下**で、**184,170,240 B（7008×8760×3）の確保が無い**こと（release はシンボルが無いので大きさで同定する）。
+  CLI のピーク RSS を spec の実測の表と同じ 4 行（crop・pad × 新旧、5 回）で貼る
+
+- [ ] **Step 4: 2 パスに入る写真を確かめる** — `encode_probe --mode crop --quality 95` と `--quality 100` を j33・x66・10 枚に（本番の上限）。全行を貼る。`passes=2` の行が比べる対象
+
+- [ ] **Step 5: 速さの段取り（利用者に依頼する）** — 「速さの計測のために、空きメモリが 45GB 以上要ります。ブラウザーなど大きなアプリを閉じて、終わったら教えてください（計測は 30〜40 分）」。
+  `free -g` の available が 45 以上になってから測り、開始時と終了時の `free -g` を貼る
+
+- [ ] **Step 6: 速さ**（spec 完了 4）
+  - 5 件（x33×8 crop・x66×4 crop・j33×20 crop・j33×20 pad・x66×20 crop）を、各条件で新旧 1 回ずつ慣らし（記録しない）の後、**交互に 5 回ずつ**。値は `ピーク RSS (KB)/秒/終了コード`。
+    中央値の悪化が **5% 以内**。外れた件は交互に 11 回測り直し、それでも外れたら作業を止めて報告する。x66×20 crop は `budget_batch --log` で同時に借りる最大数が main と同じであること（違ったら見積もりの式を疑う）
+  - Step 4 で `passes=2` だった写真: 1 枚だけのフォルダーで `-m crop --max-size 1024 -q <95|100>` を新旧交互に 5 回ずつ、中央値が main の **+20% 以内**
+  - ノイズの画像（品質 90・100）: 同じ方法で測り、記録だけする
+  - +20% を外れたら: まず 2 パスを速くする（例: 書き出すパスの帯の作り直しの無駄を減らす）。それでも外れる写真だけ `c` を上げて 1 パスに収める。
+    ただし `SYMBOL_BYTES_PER_100_PIXELS + OUTPUT_BYTES_PER_100_PIXELS <= 1200` まで。超えるなら利用者に判断を仰ぐ。`c` を変えたら Task 8 の Step 2〜4 をやり直す
+
+- [ ] **Step 7: 後片付けと Commit** — worktree（`$SCRATCH/base`）を消す。`docs(docs): JPEG 書き出しのメモリ削減: 完了の確かめ方の計測を実施メモに残す`
+
+---
+
+## Task 10: ドキュメント
+
+**Files:**
+- Modify: `README.md`、`core/Cargo.toml`（コメントの最終確認）、`core/src/encode/mod.rs`（冒頭）、`core/src/budget/estimate.rs`（冒頭）、`jpeg/src/lib.rs`（冒頭の変更点）、
+  `docs/superpowers/specs/2026-10-28-memory-budget-design.md`、`docs/superpowers/specs/2026-10-28-jpeg-encode-memory-design.md`、`docs/README.md`
+
+- [ ] **Step 1: 書き換える**
+  - `README.md` のライセンス（258 行目付近）: `jpeg-encoder` 0.7.1 を `jpeg/` に取り込んで改変していること、そのライセンス（`(MIT OR Apache-2.0) AND IJG`、`jpeg/LICENSE-*`）と IJG の一文
+  - `core/src/encode/mod.rs` 冒頭: 取り込んだエンコーダを使うこと、シンボル列の上限 `c` と 2 パス、出力を塊で持つこと、pad は `PaddedRgb` を渡すこと
+  - `estimate.rs` 冒頭: 係数の根拠に本計画の実施メモ「Task 5」「Task 8」を足し、再計測に `core/examples/encode_probe.rs` を足す
+  - `jpeg/src/lib.rs` 冒頭の変更点の一覧が、Task 2・3 で足したもの（新しい経路・`EncodeReport`・`set_symbol_limit`・`fill_buffer`・`&T` の `ImageBuffer`）を含むこと
+  - メモリ予算 spec の「やらないこと」の該当行（725MB の件）から本 spec へのリンク
+  - 本 spec 冒頭の「状態」を「実装済み（計画: 本計画へのリンク）」にする
+  - `docs/README.md`: 現行仕様の表の先頭に本 spec、直近の実装計画の表の先頭に本計画を、既存の行と同じ粒度で足す
+
+- [ ] **Step 2: `make check` exit 0**
+
+- [ ] **Step 3: Commit** — `docs: JPEG 書き出しのメモリ削減: README と索引を更新する`
+
+---
+
+## セルフレビュー（spec との突き合わせ）
+
+| spec | タスク |
+|---|---|
+| 成功の条件 1（出力が同じ） | Task 1〜4・7 のバイト比較、Task 9 Step 2 |
+| 成功の条件 2（エンコーダ 55MB 以下） | Task 9 Step 3 |
+| 成功の条件 3（キャンバスを作らない） | Task 7、Task 9 Step 3 |
+| 成功の条件 4（見積もりが上から押さえる） | Task 8 |
+| 成功の条件 5（速さ 5%） | Task 9 Step 6 |
+| 設計 1 置き場所・ワークスペース・ライセンス・lint | Task 1、Task 10 |
+| 設計 1 処理の形 | Task 2 |
+| 設計 1 メモリの上限（`c`・2 パス・成分だけ埋める・容量の上限） | Task 3・4・5 |
+| 設計 1 2 パスの +20%・外から確かめる | Task 4（`encode_probe`）、Task 9 Step 4・6 |
+| 設計 1 出力も上限に数える・探索で 2 本 | Task 6、Task 8 |
+| 設計 2 pad（最終縮小・フレーム・フォールバック・16bit） | Task 7 |
+| 設計 3 見積もり | Task 8 |
+| 更新するドキュメント | Task 1（`Cargo.toml`）、Task 10 |
+
+### spec から意図的に外したこと・テストを置かなかったこと
+
+- **Exif フレームの描画に失敗したときのフォールバック**が `PaddedRgb` を通ることは、失敗を起こす入力を作るのが難しいのでテストを置かず、コードレビューで見る（Review Focus 5）。画素は Task 7 のテストで同じと確かめている
+- **`into_rgb8` の一時（D-8）にはテストを置かない。** どの入力でも別の区間が上回り、見積もりの値に現れないため、欠陥を入れても落ちるテストが書けない
+- **メモリの上限はエンコーダの自己申告（`EncodeReport`）で検査する**。自己申告が実際の確保と合っているかは、Task 9 Step 3 の massif と Task 8 の RSS で外から確かめる
+
+## 実施メモ
+
+（実施時に Task ごとに書く）
