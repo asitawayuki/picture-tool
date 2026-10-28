@@ -526,3 +526,27 @@ spec「完了の確かめ方」1・2・4。**結果はすべて実施メモに�
 - 塊の継ぎ目の確認: 継ぎ目ごとに 1 シンボル落とす欠陥を入れると 9 件中 8 件が FAIL（比較 5 件と報告 3 件。4KiB では小さな画像も継ぎ目をまたぐ）。最後の帯で `rows` を超える行を作る欠陥を入れると比較 5 件すべてが FAIL（新しい経路を実際に通っていることの裏付けも兼ねる）。
   401×303・Noise・品質 100 の `symbol_bytes` は `F_1_1` で 1,093,365B、`F_2_2` で 552,825B
 - 書き出しでは成分のシンボル列を順に消費して手放す（ピークは変わらない。全成分の列が揃ってから表を作るため）
+
+### Task 3
+
+- `Encoder::set_symbol_limit(bytes)`（既定 `usize::MAX`）を足した。D-3 のとおり、シンボルを積めなくなった時点で全成分のシンボル列を捨て（`Symbols::streams` を `None`）、
+  頻度はそのまま画像の終わりまで数え続ける。表を作った後は成分ごとに帯を作り直し、`fill_buffer` でその成分の行だけを埋めて、`writer.write_block` ですぐ書く
+  （DC の前の値は成分の頭で 0。`encode_image_sequential` と同じ書き方）。帯の行バッファは書き出すパスでは 1 成分ぶんだけ確保する
+- 1 パス・統計のパス・書き出すパスで同じブロックを作るよう、帯ごとにブロックを作る処理を `for_each_block`（`only: Option<usize>` で成分を絞る）にまとめた。
+  そのため `optimized.rs` は `init_rows` を使わなくなった（行バッファは必要な成分だけ確保する）
+- D-4 の容量の数え方: 新しい塊は `min(1,365 シンボル, 残り ÷ 3B)` で確保し、0 なら切り替える。Task 2 のレビュー指摘（塊の一覧 `Vec<Vec<Symbol>>` の容量を数えていない）を受け、
+  塊の一覧を伸ばすときは伸ばす量（今の容量か 4 の大きいほう）を自分で決めて `reserve_exact` し、その増分（24B/要素）も残りから引いて数える。
+  上限なしの確保の手順と、上限 = 上限なしの確保量のときの手順は同じなので、ちょうどの値では 1 パスに収まる（`symbol_bytes_never_exceed_the_limit` が確かめる）
+- `ImageBuffer::fill_buffer` は既定の実装（`fill_buffers` で作って 1 成分を足す）つき。`RgbImage` を作るマクロ `ycbcr_image!` で上書きしたので
+  `RgbaImage`・`BgrImage`・`BgraImage` も同じく書く成分だけを足す。`impl ImageBuffer for &T` も `fill_buffer` を転送する（転送しないと既定の実装に落ちる。
+  出力は同じなのでテストでは検出できない）
+- 入力 `ColorType::Ycbcr` のバイト比較を足すため、`Encoder::encode_with_report`（`encode` と同じ入口で報告を返す。`encode` はこれを呼ぶ）を足した。
+  テストのマクロ `encode_with!` は書く関数と追加の設定を受け取り、取り込み版だけに上限を渡す
+- 足したテスト: `two_pass_matches_upstream`（1 パスの比較と同じ 1,280 通りを上限 0 で）、`switching_midway_matches_upstream`、`symbol_bytes_never_exceed_the_limit`、
+  `ycbcr_input_matches_upstream`（`F_1_1`・`F_2_2` × 上限なし・上限 0）、`fill_buffer_matches_fill_buffers`
+- Step 5 の欠陥の戻し（確かめた後に戻した）:
+  - 書き出すパスで `prev_dc` を成分のループの外に出す（成分の頭で 0 に戻さない）→ `two_pass_matches_upstream`・`switching_midway_matches_upstream`・
+    `symbol_bytes_never_exceed_the_limit`・`ycbcr_input_matches_upstream` の 4 件が FAIL（14 件中）
+  - 新しい塊を残りに関係なく 1,365 シンボルで確保する → 同じ 4 件が FAIL。ただしそのままでは `limit - allocated` の減算あふれ（debug の panic）で落ちるので、
+    減算を `saturating_sub` にした版でも走らせ、`symbol_bytes_never_exceed_the_limit` が `limit=0 EncodeReport { two_pass: false, symbol_bytes: 74286 }` の assert で FAIL することを確かめた
+- テストが検出できないこと: 塊の一覧の容量を数え忘れても、`symbol_bytes` と上限の判定が同じ数え方なので通る（数え方そのものは D-4 とコードの読みで担保）

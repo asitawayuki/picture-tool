@@ -95,6 +95,14 @@ pub trait ImageBuffer {
 
     /// Add color values for the row to color component buffers
     fn fill_buffers(&self, y: u16, buffers: &mut [Vec<u8>; 4]);
+
+    /// 行の 1 成分ぶんだけを `buffer` に足す（上流には無い）。2 パスの書き出すパスが、書く成分だけを作るのに使う。
+    /// 既定は `fill_buffers` で全成分を作り、`component` だけを足す
+    fn fill_buffer(&self, y: u16, component: usize, buffer: &mut Vec<u8>) {
+        let mut buffers: [Vec<u8>; 4] = Default::default();
+        self.fill_buffers(y, &mut buffers);
+        buffer.extend_from_slice(&buffers[component]);
+    }
 }
 
 // 上流には無い。同じ画像を何度もエンコードできるよう、借用でも渡せるようにする
@@ -113,6 +121,10 @@ impl<T: ImageBuffer + ?Sized> ImageBuffer for &T {
 
     fn fill_buffers(&self, y: u16, buffers: &mut [Vec<u8>; 4]) {
         (**self).fill_buffers(y, buffers)
+    }
+
+    fn fill_buffer(&self, y: u16, component: usize, buffer: &mut Vec<u8>) {
+        (**self).fill_buffer(y, component, buffer)
     }
 }
 
@@ -212,6 +224,16 @@ macro_rules! ycbcr_image {
                     buffers[1].push(cb);
                     buffers[2].push(cr);
                 }
+            }
+
+            // 上流には無い。`fill_buffers` と同じ `rgb_to_ycbcr` で、`component` の成分だけを足す
+            fn fill_buffer(&self, y: u16, component: usize, buffer: &mut Vec<u8>) {
+                let line = get_line(self.0, y, self.width(), $num_colors);
+
+                buffer.extend(line.chunks_exact($num_colors).map(|pixel| {
+                    let (y, cb, cr) = rgb_to_ycbcr(pixel[$o1], pixel[$o2], pixel[$o3]);
+                    [y, cb, cr][component]
+                }));
             }
         }
     };

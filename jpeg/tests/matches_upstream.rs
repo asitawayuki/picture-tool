@@ -18,6 +18,8 @@ enum Color {
     Rgb,
     Rgba,
     Bgr,
+    /// 入力が YCbCr（色変換なしで表を最適化する経路に入る）
+    Ycbcr,
     Cmyk,
 }
 
@@ -25,7 +27,7 @@ impl Color {
     fn bytes_per_pixel(self) -> usize {
         match self {
             Color::Luma => 1,
-            Color::Rgb | Color::Bgr => 3,
+            Color::Rgb | Color::Bgr | Color::Ycbcr => 3,
             Color::Rgba | Color::Cmyk => 4,
         }
     }
@@ -54,6 +56,8 @@ struct Case {
     color: Color,
     icc_len: Option<usize>,
     exif: Option<Vec<u8>>,
+    /// 取り込み版だけに渡すシンボル列の上限（バイト）。`None` は既定（上限なし）
+    symbol_limit: Option<usize>,
 }
 
 impl Case {
@@ -72,6 +76,7 @@ impl Case {
             color: Color::Rgb,
             icc_len: None,
             exif: None,
+            symbol_limit: None,
         }
     }
 }
@@ -105,9 +110,11 @@ fn custom_table() -> Box<[u16; 64]> {
     Box::new(t)
 }
 
-/// 同じ設定で `$k`（`picture_tool_jpeg` か `jpeg_encoder`）に書かせる。型が別なのでマクロで共通にする
+/// 同じ設定で `$k`（`picture_tool_jpeg` か `jpeg_encoder`）に書かせる。型が別なのでマクロで共通にする。
+/// `$configure` は共通の設定の後にエンコーダ `$e` へ足す設定、`$method` は書く関数（`encode` など）。
+/// `(出力, $method の戻り値)` を返す
 macro_rules! encode_with {
-    ($k:ident, $case:expr) => {{
+    ($k:ident, $case:expr, $method:ident, |$e:ident| $configure:block) => {{
         use $k::{
             ChromaSubsamplingMethod, ColorType, Encoder, QuantizationTableType, SamplingFactor,
         };
@@ -148,28 +155,44 @@ macro_rules! encode_with {
         if let Some(exif) = &case.exif {
             e.add_exif_metadata(exif).unwrap();
         }
+        {
+            let $e = &mut e;
+            $configure
+        }
         let color = match case.color {
             Color::Luma => ColorType::Luma,
             Color::Rgb => ColorType::Rgb,
             Color::Rgba => ColorType::Rgba,
             Color::Bgr => ColorType::Bgr,
+            Color::Ycbcr => ColorType::Ycbcr,
             Color::Cmyk => ColorType::Cmyk,
         };
-        e.encode(&pixels(case), case.width, case.height, color)
+        let out = e
+            .$method(&pixels(case), case.width, case.height, color)
             .expect("encode");
-        bytes
+        (bytes, out)
     }};
 }
 
 /// 取り込み版と上流が同じバイト列を出すこと
 fn assert_same(case: &Case) {
-    let ours = encode_with!(picture_tool_jpeg, case);
-    let upstream = encode_with!(jpeg_encoder, case);
+    same_as_upstream(case);
+}
+
+/// 取り込み版と上流が同じバイト列を出すことを確かめ、取り込み版の報告を返す
+fn same_as_upstream(case: &Case) -> picture_tool_jpeg::EncodeReport {
+    let (ours, report) = encode_with!(picture_tool_jpeg, case, encode_with_report, |e| {
+        if let Some(limit) = case.symbol_limit {
+            e.set_symbol_limit(limit);
+        }
+    });
+    let (upstream, ()) = encode_with!(jpeg_encoder, case, encode, |_e| {});
     assert!(
         upstream.len() > 2 && upstream.starts_with(&[0xFF, 0xD8]),
         "上流の出力が JPEG になっていない: {case:?}"
     );
     assert_eq!(ours, upstream, "{case:?}");
+    report
 }
 
 const SIZES: [(u16, u16); 8] = [
@@ -386,4 +409,134 @@ fn symbol_bytes_track_detail() {
         gradient.symbol_bytes < noise.symbol_bytes,
         "gradient={gradient:?} noise={noise:?}"
     );
+}
+
+/// 上限 0 では最初のシンボルから 2 パスになる。1 パスの比較と同じ組み合わせで上流と同じ
+#[test]
+fn two_pass_matches_upstream() {
+    for (w, h) in SIZES {
+        for content in CONTENTS {
+            for quality in [20, 49, 50, 90, 100] {
+                for sampling in SAMPLINGS {
+                    for average in [false, true] {
+                        let case = Case {
+                            content,
+                            quality,
+                            sampling,
+                            average,
+                            symbol_limit: Some(0),
+                            ..Case::new(w, h)
+                        };
+                        let report = same_as_upstream(&case);
+                        assert!(report.two_pass, "{case:?} {report:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// シンボル列を途中まで積んでから 2 パスに切り替えても、上流と同じ
+#[test]
+fn switching_midway_matches_upstream() {
+    for sampling in ["F_1_1", "F_2_2"] {
+        let base = Case {
+            content: Content::Noise,
+            quality: 90,
+            sampling,
+            ..Case::new(100, 75)
+        };
+        let unlimited = same_as_upstream(&base);
+        // 前提: 上限なしではシンボル列を持つ 1 パス
+        assert!(unlimited.symbol_bytes > 0, "{unlimited:?}");
+        assert!(!unlimited.two_pass, "{unlimited:?}");
+
+        for limit in [unlimited.symbol_bytes / 3, 1] {
+            let report = same_as_upstream(&Case {
+                symbol_limit: Some(limit),
+                ..base.clone()
+            });
+            assert!(report.two_pass, "limit={limit} {report:?}");
+            if limit > 1 {
+                // 前提: 1/3 では、切り替える前にシンボル列を積んでいる（最初から 2 パスではない）
+                assert!(report.symbol_bytes > 0, "limit={limit} {report:?}");
+            }
+        }
+    }
+}
+
+/// シンボル列に確保した容量は、上限を超えない。上限なしで確保した量ちょうどなら 1 パスに収まる
+#[test]
+fn symbol_bytes_never_exceed_the_limit() {
+    for sampling in ["F_1_1", "F_2_2"] {
+        let base = Case {
+            content: Content::Noise,
+            quality: 90,
+            sampling,
+            ..Case::new(100, 75)
+        };
+        let unlimited = same_as_upstream(&base).symbol_bytes;
+        // 前提: 1000 と 1/3 が、どれも途中の値になる大きさ
+        assert!(unlimited / 3 > 1000, "unlimited={unlimited}");
+
+        for limit in [0, 1, 1000, unlimited / 3, unlimited] {
+            let report = same_as_upstream(&Case {
+                symbol_limit: Some(limit),
+                ..base.clone()
+            });
+            assert!(report.symbol_bytes <= limit, "limit={limit} {report:?}");
+            assert_eq!(
+                report.two_pass,
+                limit < unlimited,
+                "limit={limit} {report:?}"
+            );
+        }
+    }
+}
+
+/// 入力の `ColorType::Ycbcr` も表を最適化する経路に入る。1 パス・2 パスのどちらでも上流と同じ
+#[test]
+fn ycbcr_input_matches_upstream() {
+    for (w, h) in SIZES {
+        for content in CONTENTS {
+            for sampling in ["F_1_1", "F_2_2"] {
+                for symbol_limit in [None, Some(0)] {
+                    let case = Case {
+                        content,
+                        sampling,
+                        color: Color::Ycbcr,
+                        symbol_limit,
+                        ..Case::new(w, h)
+                    };
+                    let report = same_as_upstream(&case);
+                    assert_eq!(
+                        report.two_pass,
+                        symbol_limit.is_some(),
+                        "{case:?} {report:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// 2 パスの書き出しで使う 1 成分ぶんの行は、3 成分を一度に作る行の同じ成分と同じ
+#[test]
+fn fill_buffer_matches_fill_buffers() {
+    use picture_tool_jpeg::{ImageBuffer, RgbImage};
+    // 幅 37 は、`fill_buffers` が 16 画素ずつ処理する残りの画素も含む
+    let case = Case {
+        content: Content::Noise,
+        ..Case::new(37, 3)
+    };
+    let px = pixels(&case);
+    let image = RgbImage(&px, case.width, case.height);
+    let mut all: [Vec<u8>; 4] = Default::default();
+    image.fill_buffers(1, &mut all);
+    assert_eq!(all[0].len(), 37, "前提: 1 行ぶんを作っている");
+    for (component, expected) in all.iter().take(3).enumerate() {
+        let mut one = Vec::new();
+        image.fill_buffer(1, component, &mut one);
+        assert_eq!(&one, expected, "component={component}");
+    }
 }

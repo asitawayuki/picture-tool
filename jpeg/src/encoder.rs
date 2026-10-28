@@ -12,18 +12,18 @@ use alloc::vec::Vec;
 #[cfg(feature = "std")]
 use std::io::BufWriter;
 
+#[cfg(feature = "std")]
+use std::fs::File;
+
+#[cfg(feature = "std")]
+use std::path::Path;
+
 // 上流には無い。表を最適化する経路を帯ごとのシンボル列で作る。`Encoder` の非公開の
 // フィールドと関数を使うため、子モジュールにする（ファイルは `src/optimized.rs`）
 #[path = "optimized.rs"]
 mod optimized;
 
 pub use optimized::EncodeReport;
-
-#[cfg(feature = "std")]
-use std::fs::File;
-
-#[cfg(feature = "std")]
-use std::path::Path;
 
 /// # Color types used in encoding
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -244,6 +244,9 @@ pub struct Encoder<W: JfifWrite> {
 
     optimize_huffman_table: bool,
 
+    // 上流には無い。表を最適化する経路のシンボル列に確保してよい容量（バイト）
+    symbol_limit: usize,
+
     app_segments: Vec<(u8, Vec<u8>)>,
 }
 
@@ -288,8 +291,15 @@ impl<W: JfifWrite> Encoder<W> {
             progressive_scans: None,
             restart_interval: None,
             optimize_huffman_table: false,
+            symbol_limit: usize::MAX,
             app_segments: Vec::new(),
         }
+    }
+
+    /// 表を最適化する経路で、シンボル列に確保してよい容量（バイト）を決める（上流には無い）。
+    /// 既定は `usize::MAX`（上限なし）。超えると 2 パスに切り替える。出力は変わらない
+    pub fn set_symbol_limit(&mut self, bytes: usize) {
+        self.symbol_limit = bytes;
     }
 
     /// Set pixel density for the image
@@ -482,6 +492,18 @@ impl<W: JfifWrite> Encoder<W> {
         height: u16,
         color_type: ColorType,
     ) -> Result<(), EncodingError> {
+        self.encode_with_report(data, width, height, color_type)?;
+        Ok(())
+    }
+
+    /// [encode](Encoder::encode) と同じく書き、経過を報告する（上流には無い）
+    pub fn encode_with_report(
+        self,
+        data: &[u8],
+        width: u16,
+        height: u16,
+        color_type: ColorType,
+    ) -> Result<EncodeReport, EncodingError> {
         let required_data_len = width as usize * height as usize * color_type.get_bytes_per_pixel();
 
         if data.len() < required_data_len {
@@ -492,18 +514,18 @@ impl<W: JfifWrite> Encoder<W> {
         }
 
         match color_type {
-            ColorType::Luma => self.encode_image(GrayImage(data, width, height))?,
-            ColorType::Rgb => self.encode_image(RgbImage(data, width, height))?,
-            ColorType::Rgba => self.encode_image(RgbaImage(data, width, height))?,
-            ColorType::Bgr => self.encode_image(BgrImage(data, width, height))?,
-            ColorType::Bgra => self.encode_image(BgraImage(data, width, height))?,
-            ColorType::Ycbcr => self.encode_image(YCbCrImage(data, width, height))?,
-            ColorType::Cmyk => self.encode_image(CmykImage(data, width, height))?,
-            ColorType::CmykAsYcck => self.encode_image(CmykAsYcckImage(data, width, height))?,
-            ColorType::Ycck => self.encode_image(YcckImage(data, width, height))?,
+            ColorType::Luma => self.encode_image_with_report(GrayImage(data, width, height)),
+            ColorType::Rgb => self.encode_image_with_report(RgbImage(data, width, height)),
+            ColorType::Rgba => self.encode_image_with_report(RgbaImage(data, width, height)),
+            ColorType::Bgr => self.encode_image_with_report(BgrImage(data, width, height)),
+            ColorType::Bgra => self.encode_image_with_report(BgraImage(data, width, height)),
+            ColorType::Ycbcr => self.encode_image_with_report(YCbCrImage(data, width, height)),
+            ColorType::Cmyk => self.encode_image_with_report(CmykImage(data, width, height)),
+            ColorType::CmykAsYcck => {
+                self.encode_image_with_report(CmykAsYcckImage(data, width, height))
+            }
+            ColorType::Ycck => self.encode_image_with_report(YcckImage(data, width, height)),
         }
-
-        Ok(())
     }
 
     /// Encode an image
