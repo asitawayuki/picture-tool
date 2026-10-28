@@ -627,6 +627,57 @@ fn process_image_unbudgeted(
     })
 }
 
+/// [`measure_encode`] の結果
+#[doc(hidden)]
+pub struct EncodeMeasure {
+    /// エンコードした画像の寸法
+    pub width: u32,
+    pub height: u32,
+    /// 2 パスに入ったか
+    pub two_pass: bool,
+    /// シンボル列の大きさ（バイト）
+    pub symbol_bytes: usize,
+    pub output_bytes: usize,
+}
+
+/// 1 枚をエンコードしてシンボル列と出力の大きさを測る。
+///
+/// 計測用（`core/examples/encode_probe.rs`）。CLI・GUI からは使わない。予算を借りない。
+/// 処理は `process_image_unbudgeted` と同じ順（probe → 開く → 向き → 背景を白として透過を合成 →
+/// モードの変換）で、`Embed::NONE` で書く。`unlimited` ならシンボル列の上限を外す。
+#[doc(hidden)]
+pub fn measure_encode(
+    path: &Path,
+    mode: ConversionMode,
+    quality: u8,
+    unlimited: bool,
+) -> Result<EncodeMeasure> {
+    let header = decode::probe(path)?;
+    let (img, _warnings) = decode::open_with_warnings(path, &header)?;
+    let orientation = read_exif_info(path).ok().and_then(|e| e.orientation);
+    let img = apply_orientation(img, orientation);
+    let img = flatten_alpha(img, BackgroundColor::White);
+    let converted = match mode {
+        ConversionMode::Crop => convert_aspect_ratio_crop(img),
+        ConversionMode::Pad => convert_aspect_ratio_pad(img, BackgroundColor::White),
+        ConversionMode::Quality => img,
+    };
+    let rgb = converted.into_rgb8();
+    let (width, height) = rgb.dimensions();
+    let (bytes, report) = if unlimited {
+        encode::encode_jpeg_with_report_unlimited(&rgb, quality, &encode::Embed::NONE)?
+    } else {
+        encode::encode_jpeg_with_report(&rgb, quality, &encode::Embed::NONE)?
+    };
+    Ok(EncodeMeasure {
+        width,
+        height,
+        two_pass: report.two_pass,
+        symbol_bytes: report.symbol_bytes,
+        output_bytes: bytes.len(),
+    })
+}
+
 /// キャンセル要求のため着手されなかった、を表すエラー
 ///
 /// `process_batch` は入力と同数・同順の結果を返すので、キャンセル後の分も

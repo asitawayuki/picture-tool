@@ -9,7 +9,9 @@
 mod quant;
 
 use anyhow::{Context, Result, anyhow};
-use picture_tool_jpeg::{ChromaSubsamplingMethod, ColorType, Encoder, QuantizationTableType};
+use picture_tool_jpeg::{
+    ChromaSubsamplingMethod, ColorType, EncodeReport, Encoder, QuantizationTableType,
+};
 
 /// JPEG に埋め込むもの
 pub(crate) struct Embed<'a> {
@@ -27,8 +29,50 @@ impl Embed<'static> {
     };
 }
 
+/// シンボル列（表を最適化するために溜める、符号化前の記号）の上限。100 画素あたりのバイト数
+///
+/// 超えたら 2 パスで書く（出力は変わらない）。**仮の値。Task 5 の計測で決める**
+/// （シンボル列と出力の 1 画素あたりの合計が `ENCODER_PER_PIXEL` の 12 を超えないこと）。
+pub(crate) const SYMBOL_BYTES_PER_100_PIXELS: u64 = 150;
+
+/// `pixels` 画素の画像のシンボル列の上限（バイト。切り捨て、`usize` に飽和）
+pub(crate) fn symbol_limit(pixels: u64) -> usize {
+    let bytes = u128::from(pixels) * u128::from(SYMBOL_BYTES_PER_100_PIXELS) / 100;
+    usize::try_from(bytes).unwrap_or(usize::MAX)
+}
+
 /// RGB の画素を品質 `quality`（1..=100）の JPEG にする
 pub(crate) fn encode_jpeg(rgb: &image::RgbImage, quality: u8, embed: &Embed) -> Result<Vec<u8>> {
+    encode_jpeg_with_report(rgb, quality, embed).map(|(bytes, _)| bytes)
+}
+
+/// [`encode_jpeg`] に、2 パスに入ったかとシンボル列の大きさを添えて返す
+pub(crate) fn encode_jpeg_with_report(
+    rgb: &image::RgbImage,
+    quality: u8,
+    embed: &Embed,
+) -> Result<(Vec<u8>, EncodeReport)> {
+    let (width, height) = rgb.dimensions();
+    let limit = symbol_limit(u64::from(width) * u64::from(height));
+    encode_with_limit(rgb, quality, embed, limit)
+}
+
+/// 上限なしで書く（計測用。`measure_encode` の `unlimited`）
+pub(crate) fn encode_jpeg_with_report_unlimited(
+    rgb: &image::RgbImage,
+    quality: u8,
+    embed: &Embed,
+) -> Result<(Vec<u8>, EncodeReport)> {
+    encode_with_limit(rgb, quality, embed, usize::MAX)
+}
+
+/// シンボル列の上限 `limit`（バイト）を指定して書く。テストが上限を変えるために分けてある
+fn encode_with_limit(
+    rgb: &image::RgbImage,
+    quality: u8,
+    embed: &Embed,
+    limit: usize,
+) -> Result<(Vec<u8>, EncodeReport)> {
     let (width, height) = rgb.dimensions();
     let too_large = || anyhow!("Image of {width}x{height} is too large to encode as JPEG");
     let w = u16::try_from(width).map_err(|_| too_large())?;
@@ -44,6 +88,7 @@ pub(crate) fn encode_jpeg(rgb: &image::RgbImage, quality: u8, embed: &Embed) -> 
     encoder.set_sampling_factor(quant::sampling(quality));
     encoder.set_chroma_subsampling_method(ChromaSubsamplingMethod::Average);
     encoder.set_optimized_huffman_tables(true);
+    encoder.set_symbol_limit(limit);
     if let Some(icc) = embed.icc {
         encoder
             .add_icc_profile(icc)
@@ -54,10 +99,10 @@ pub(crate) fn encode_jpeg(rgb: &image::RgbImage, quality: u8, embed: &Embed) -> 
             .add_exif_metadata(exif)
             .context("Failed to embed EXIF")?;
     }
-    encoder
-        .encode(rgb.as_raw(), w, h, ColorType::Rgb)
+    let report = encoder
+        .encode_with_report(rgb.as_raw(), w, h, ColorType::Rgb)
         .context("Failed to encode JPEG")?;
-    Ok(bytes)
+    Ok((bytes, report))
 }
 
 /// サイズ制限を満たす JPEG バイト列
@@ -234,5 +279,98 @@ mod tests {
                 assert!(r.bytes.len() <= max, "max {max}");
             }
         }
+    }
+
+    /// 上流 `jpeg-encoder` を本番と同じ設定で使った出力（比較の基準。期待値を自前で計算しない）
+    fn upstream(rgb: &image::RgbImage, quality: u8, embed: &Embed) -> Vec<u8> {
+        use jpeg_encoder as up;
+        let tables = quant::quant_tables(quality);
+        let (w, h) = rgb.dimensions();
+        let mut bytes = Vec::new();
+        let mut encoder = up::Encoder::new(&mut bytes, quality);
+        encoder.set_quantization_tables(
+            up::QuantizationTableType::Custom(Box::new(tables.luma)),
+            up::QuantizationTableType::Custom(Box::new(tables.chroma)),
+        );
+        // 品質 50 未満は 4:2:0、以上は 4:4:4（spec 2026-10-20）
+        encoder.set_sampling_factor(if quality < 50 {
+            up::SamplingFactor::F_2_2
+        } else {
+            up::SamplingFactor::F_1_1
+        });
+        encoder.set_chroma_subsampling_method(up::ChromaSubsamplingMethod::Average);
+        encoder.set_optimized_huffman_tables(true);
+        if let Some(icc) = embed.icc {
+            encoder.add_icc_profile(icc).unwrap();
+        }
+        if let Some(exif) = embed.exif {
+            encoder.add_exif_metadata(exif).unwrap();
+        }
+        encoder
+            .encode(rgb.as_raw(), w as u16, h as u16, up::ColorType::Rgb)
+            .unwrap();
+        bytes
+    }
+
+    /// 決定的な擬似ノイズ入りの画像（`smooth` なら滑らかな勾配）
+    fn test_image(w: u32, h: u32, smooth: bool) -> image::RgbImage {
+        image::RgbImage::from_fn(w, h, |x, y| {
+            if smooth {
+                image::Rgb([(x * 255 / w.max(1)) as u8, (y * 255 / h.max(1)) as u8, 128])
+            } else {
+                let n = x.wrapping_mul(2654435761) ^ y.wrapping_mul(40503);
+                image::Rgb([(n >> 3) as u8, (n >> 11) as u8, (n >> 19) as u8])
+            }
+        })
+    }
+
+    #[test]
+    fn production_settings_match_upstream() {
+        let icc = vec![7u8; 3000];
+        let exif = b"MM\0*\0\0\0\x08\0\0\0\0\0\0".to_vec();
+        let with = Embed {
+            icc: Some(&icc),
+            exif: Some(&exif),
+        };
+        for (w, h) in [(1, 1), (17, 33), (640, 427)] {
+            let img = test_image(w, h, false);
+            for q in [20, 49, 50, 90, 100] {
+                for embed in [&Embed::NONE, &with] {
+                    let got = encode_jpeg(&img, q, embed).unwrap();
+                    assert!(
+                        got == upstream(&img, q, embed),
+                        "{w}x{h} q{q} icc={}",
+                        embed.icc.is_some()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_photo_like_image_stays_in_one_pass() {
+        let img = test_image(640, 427, true);
+        let pixels = u64::from(img.width()) * u64::from(img.height());
+        let (bytes, report) = encode_jpeg_with_report(&img, 90, &Embed::NONE).unwrap();
+        // 前提: 本番の上限では 1 パスに収まる
+        assert!(!report.two_pass, "symbol_bytes={}", report.symbol_bytes);
+        assert!(symbol_limit(pixels) >= report.symbol_bytes);
+        // 上限 0 では 2 パスになり、出力は上流と同じ
+        let (limited, report0) = encode_with_limit(&img, 90, &Embed::NONE, 0).unwrap();
+        assert!(report0.two_pass);
+        assert!(limited == upstream(&img, 90, &Embed::NONE));
+        assert!(bytes == limited);
+    }
+
+    #[test]
+    fn symbol_limit_is_bytes_per_100_pixels_floored_and_saturating() {
+        assert_eq!(symbol_limit(0), 0);
+        assert_eq!(symbol_limit(100), SYMBOL_BYTES_PER_100_PIXELS as usize);
+        assert_eq!(symbol_limit(300), 3 * SYMBOL_BYTES_PER_100_PIXELS as usize);
+        assert_eq!(
+            symbol_limit(1),
+            (SYMBOL_BYTES_PER_100_PIXELS / 100) as usize
+        );
+        assert!(symbol_limit(u64::MAX) >= symbol_limit(1 << 40));
     }
 }

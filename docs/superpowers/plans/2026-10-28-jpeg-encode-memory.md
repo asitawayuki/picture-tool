@@ -550,3 +550,15 @@ spec「完了の確かめ方」1・2・4。**結果はすべて実施メモに�
   - 新しい塊を残りに関係なく 1,365 シンボルで確保する → 同じ 4 件が FAIL。ただしそのままでは `limit - allocated` の減算あふれ（debug の panic）で落ちるので、
     減算を `saturating_sub` にした版でも走らせ、`symbol_bytes_never_exceed_the_limit` が `limit=0 EncodeReport { two_pass: false, symbol_bytes: 74286 }` の assert で FAIL することを確かめた
 - テストが検出できないこと: 塊の一覧の容量を数え忘れても、`symbol_bytes` と上限の判定が同じ数え方なので通る（数え方そのものは D-4 とコードの読みで担保）
+
+### Task 4
+
+- `SYMBOL_BYTES_PER_100_PIXELS` は仮の 150（Task 5 の計測で決める）。`symbol_limit(pixels)` は `pixels × 150 ÷ 100` を `u128` で計算して切り捨て、`usize` に飽和する。
+- `encode_jpeg` → `encode_jpeg_with_report` → `encode_with_limit(.., limit)`（テストと計測の `unlimited` が上限を変えるために分けた。`encode_jpeg_with_report_unlimited` は `usize::MAX` を渡す薄い入口）。
+- `measure_encode` は `process_image_unbudgeted` と同じ順（probe → 開く → 向き → 白で `flatten_alpha` → モード）。`max_width` の縮小は含めない（原寸のまま測る）。
+  向きは `read_exif_info` が失敗したら適用しない（警告は捨てる。計測用）。
+- テスト: `production_settings_match_upstream`（寸法 3 × 品質 5 × Embed 2 = 30 通りを dev-dependency の `jpeg_encoder` と比較）、
+  `large_photo_like_image_stays_in_one_pass`（前提 `two_pass == false` ＋ 上限 0 で 2 パス・上流と同一）、`symbol_limit_*`。
+- 実行（j33 = `20260328-DSC05024.jpg`、`cargo build --release -p picture-tool-core --example encode_probe`、既定: crop・品質 90・本番の上限）:
+  `j33.jpg 3738x4672 file=5718119 symbols=10999188 per_pixel=0.630 output=1632594 passes=1`
+  （パスのディレクトリはスクラッチの `j33.jpg`。シンボル 0.630B/画素は仮の 1.5B/画素に収まり 1 パス）
