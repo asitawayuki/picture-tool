@@ -31,9 +31,10 @@ impl Embed<'static> {
 
 /// シンボル列（表を最適化するために溜める、符号化前の記号）の上限。100 画素あたりのバイト数
 ///
-/// 超えたら 2 パスで書く（出力は変わらない）。**仮の値。Task 5 の計測で決める**
-/// （シンボル列と出力の 1 画素あたりの合計が `ENCODER_PER_PIXEL` の 12 を超えないこと）。
-pub(crate) const SYMBOL_BYTES_PER_100_PIXELS: u64 = 150;
+/// 超えたら 2 パスで書く（出力は変わらない）。値は実際の写真でシンボル列が最も大きかった
+/// 3.919B/画素に 1.25 を掛けて切り上げたもの（計画の実施メモ Task 5 の計測）。
+/// シンボル列と出力の 1 画素あたりの合計は `ENCODER_PER_PIXEL` の 12 を超えない。
+pub(crate) const SYMBOL_BYTES_PER_100_PIXELS: u64 = 490;
 
 /// `pixels` 画素の画像のシンボル列の上限（バイト。切り捨て、`usize` に飽和）
 pub(crate) fn symbol_limit(pixels: u64) -> usize {
