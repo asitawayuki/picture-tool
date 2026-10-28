@@ -3382,6 +3382,7 @@ dependencies = [
  "libc",
  "little_exif",
  "moxcms",
+ "picture-tool-jpeg",
  "quick-xml 0.37.5",
  "rayon",
  "resvg",
@@ -3413,6 +3414,13 @@ dependencies = [
  "tauri-plugin-store",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "picture-tool-jpeg"
+version = "0.1.0"
+dependencies = [
+ "jpeg-encoder",
 ]
 
 [[package]]

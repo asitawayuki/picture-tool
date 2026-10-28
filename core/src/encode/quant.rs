@@ -21,7 +21,7 @@
 //! 定数をどう選んでも細部の多い写真のサイズと滑らかな写真の PSNR が両立しなかった
 //! （計画 2026-10-20-output-quality の実施メモ「Task 3」）。
 
-use jpeg_encoder::SamplingFactor;
+use picture_tool_jpeg::SamplingFactor;
 
 // --- 目盛りの定数（調整するのはここだけ） ---
 
@@ -147,7 +147,7 @@ fn scale(base_zigzag: &[u16; 64], annex_k: &[u16; 64], k_scale: f64, quality: u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jpeg_encoder::SamplingFactor;
+    use picture_tool_jpeg::SamplingFactor;
 
     fn in_zigzag_order(natural: &[u16; 64]) -> [u16; 64] {
         std::array::from_fn(|k| natural[ZIGZAG[k]])

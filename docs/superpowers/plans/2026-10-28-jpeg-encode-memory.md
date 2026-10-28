@@ -497,3 +497,14 @@ spec「完了の確かめ方」1・2・4。**結果はすべて実施メモに�
 ## 実施メモ
 
 （実施時に Task ごとに書く）
+
+### Task 1
+
+- 上流 `jpeg-encoder` 0.7.1 から `avx2`・`simd`・`benchmark` を除いて `jpeg/` へ取り込み、`RgbImage` を常に公開した。`core` の `use` を切り替えた
+- 比較のテスト `jpeg/tests/matches_upstream.rs`（5 件）は上流の出力とバイト一致で通る。前提の確認として `optimize_huffman_table` の `dc_freq[256] = 1` を `0` にすると
+  `optimized_rgb_matches_upstream` は FAIL（huffman.rs:189 の assert で panic）し、戻すと PASS
+- **上流は「最適化あり＋リスタート間隔」で panic する**（debug ビルドの `debug_assert!(res.0 > 0, "Got zero size code ...")`。上流の 0.7.1 単体で再現を確認した。
+  DC の頻度をリセット抜きで数えるため、表にない符号を引く）。したがってリスタート間隔 4 の比較は最適化なしだけにした（D-2 のとおり、新しい経路はリスタートがあれば上流の経路を使う）
+- clippy で足した対応: `needless_range_loop`（`quantize_block`）と `chunks_exact_to_as_chunks`（`fill_buffers` の 4 件）は上流のコードを保つため lint ごとに関数単位で `allow`。
+  `clone_on_copy`（`fdct.rs` のテスト 2 箇所）は `.clone()` を外した
+- CI の clippy は固定されていない stable: `cargo +stable clippy --version` → `clippy 0.1.99 (58cf8f9c35 2026-10-13)`。この版でも `--workspace --all-targets -D warnings` は通った

@@ -9,7 +9,7 @@
 mod quant;
 
 use anyhow::{Context, Result, anyhow};
-use jpeg_encoder::{ChromaSubsamplingMethod, ColorType, Encoder, QuantizationTableType};
+use picture_tool_jpeg::{ChromaSubsamplingMethod, ColorType, Encoder, QuantizationTableType};
 
 /// JPEG に埋め込むもの
 pub(crate) struct Embed<'a> {
