@@ -183,6 +183,9 @@ impl<W: JfifWrite> JfifWriter<W> {
         }
     }
 
+    // 上流からの変更: 1 枚で数千万回呼ばれる。インライン化は呼び出し側の形で外れ、
+    // 外れると 2 パスの写真で命令数が約 5% 増えた（実施メモ Task 9 Step 6）ので固定する
+    #[inline(always)]
     pub fn write_bits(&mut self, value: u32, size: u8) -> Result<(), EncodingError> {
         let size = size as i8;
         let value = value as usize;

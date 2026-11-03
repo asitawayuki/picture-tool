@@ -143,6 +143,9 @@ impl Symbols {
 
     /// 量子化済みのブロックを、`write_dc` + `write_ac_block(1, 64)` が書くのと同じシンボルにして数え、積む。
     /// 積めなくなったらシンボル列を捨て、以降は数えるだけにする
+    ///
+    /// 1 ブロックに 1 回呼ばれる。インライン化が外れると遅くなる（`JfifWriter::write_bits` と同じ理由）
+    #[inline(always)]
     fn push_block(
         &mut self,
         component: usize,

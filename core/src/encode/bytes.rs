@@ -45,9 +45,11 @@ impl JpegBytes {
     }
 }
 
-impl Write for JpegBytes {
-    fn write(&mut self, mut buf: &[u8]) -> std::io::Result<usize> {
-        let written = buf.len();
+impl JpegBytes {
+    /// 塊をまたぐ（または最初の塊を作る）書き込み
+    #[cold]
+    #[inline(never)]
+    fn write_across_chunks(&mut self, mut buf: &[u8]) {
         while !buf.is_empty() {
             let need_new = self.chunks.last().is_none_or(|c| c.len() == OUTPUT_CHUNK);
             if need_new {
@@ -58,7 +60,19 @@ impl Write for JpegBytes {
             last.extend_from_slice(&buf[..take]);
             buf = &buf[take..];
         }
-        Ok(written)
+    }
+}
+
+impl Write for JpegBytes {
+    /// エンコーダは数バイトずつ何千万回も書くので、最後の塊に収まる場合だけをここに置き、
+    /// 塊を足す処理は別の関数に出す（命令数が約 1.6% 減った。実施メモ Task 9 Step 6）
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self.chunks.last_mut() {
+            Some(last) if buf.len() <= OUTPUT_CHUNK - last.len() => last.extend_from_slice(buf),
+            _ => self.write_across_chunks(buf),
+        }
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
