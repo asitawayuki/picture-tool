@@ -1017,3 +1017,1275 @@ noise-rgb.png q100 differing_bytes_old_vs_new=0 size_old=14611713 size_new=14611
 636306125 j33.jpg
 94457912 noise-rgb.png
 ```
+
+### Task 9
+
+Step 1〜4（出力・メモリ・2 パスの確かめ直し）と Step 5〜7（速さ・後片付け）。Step 6 で 2 パスの遅れを直したので、最後に最終ビルド（`1948c32`）で Step 2〜4・6 をやり直した。入力は `$SCRATCH/inputs/`（j33 = `j33.jpg`、p33 = `p33.png`、w33 = `w33.webp`、a33 = `a33.avif`、x33 = `x33.jxl`、x66 = `x66.jxl`、ノイズ = `noise-rgb.png`、写真 10 枚 = `photos/`）。
+新 = HEAD（`72758e6`）の `cargo build --release -p picture-tool`、旧 = main `ad1455f` の worktree（`--target-dir` は別）。
+
+#### Step 1: 新旧の見分け
+
+`strings <bin> | grep -c 'jpeg-encoder-0.7.1'`:
+
+```
+旧（main ad1455f） 4
+新（HEAD 72758e6） 0
+```
+
+#### Step 2: 出力が同じ（全 44 件）
+
+**新旧で 1 バイト違って見える原因（Task 5 から持ち越した疑問の答え）**
+
+- 違うのは常に `cmp -l` の 74 バイト目（0 始まりで 73）。まれに 72 バイト目も加わる。**入力・モード・新旧に関係なく、旧どうしでも変わる**
+- そこは **APP2（ICC_PROFILE）の中の ICC ヘッダの「作成日時」欄**: ファイルは SOI（0〜1）・APP0 JFIF（2〜19）に続いて `FF E2`（オフセット 20）・長さ 0x0274・`ICC_PROFILE\0`（24〜35）・順番 1/1（36〜37）に続いてプロファイルが 38 から始まる。
+  ICC の dateTimeNumber（年・月・日・時・分・秒、各 2B、プロファイルの 24〜35）がファイルの 62〜73（0 始まり）にあたり、73 は**秒の下位バイト**、71 は分の下位バイト（72 バイト目＝1 始まりの 72 は分の下位バイトで、秒が 59→0 に繰り上がる跨ぎで変わる）。
+  実際に同じ ICC のオフセット 36〜39 は `acsp` で、od の出力でも `acsp` の直前の 1 バイトが `/`・`1`・`3` と実行ごとに変わっていた
+- 書いている場所: `core/src/color.rs` の `srgb_icc()`（`ColorProfile::new_srgb().encode()` の結果を `OnceLock` に 1 度だけ作る）。**旧にも同じ関数がある**（main の `core/src/color.rs`）。
+  moxcms 0.8.1 の `writer.rs:877` が `creation_date_time: ColorDateTime::now()` を入れ、`dat.rs:102` の `now()` が `SystemTime::now()` から年月日時分秒を作る。プロセスごとに 1 度の現在時刻で、エンコーダ（旧 `jpeg-encoder`・新 `picture_tool_jpeg`）には関係しない
+- 比較の方法: 1 組ごとに 旧 → 新 → 旧 の順に走らせ（間は 1.1 秒空けて秒を変える）、(a) 生のまま `cmp -l`（差の位置を全部記録）、(b) 3 つの出力の**ファイルの 62〜73（0 始まり、ICC の作成日時 12B）を 0 に固定**してから `cmp`。
+  (b) で 旧 vs 旧 が 0 になること（前提）と 旧 vs 新が 0 になることを確かめる。(a) の差の位置が 63〜74（1 始まり）の外に出たら止める（出なかった）
+
+各行: `<名前> exit=<旧/新/旧> size_old size_new raw_old_vs_new=<差のバイト数>[<1 始まりの位置>] raw_old_vs_old=<同>[<位置>] pinned_old_vs_new=<0 = 一致> pinned_old_vs_old=<0 = 一致>`
+
+6 入力 × crop・pad・pad＋`-e`・quality（既定の品質 90・`--max-size 8`）24 行:
+
+```
+j33-crop exit=0/0/0 size_old=1634152 size_new=1634152 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+j33-pad exit=0/0/0 size_old=3699350 size_new=3699350 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+j33-pad-e exit=0/0/0 size_old=4168328 size_new=4168328 raw_old_vs_new=1[74 ] raw_old_vs_old=2[72 74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+j33-quality exit=0/0/0 size_old=3636721 size_new=3636721 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+p33-crop exit=0/0/0 size_old=1634288 size_new=1634288 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+p33-pad exit=0/0/0 size_old=3699504 size_new=3699504 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+p33-pad-e exit=0/0/0 size_old=4169717 size_new=4169717 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+p33-quality exit=0/0/0 size_old=3638353 size_new=3638353 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+w33-crop exit=0/0/0 size_old=1143113 size_new=1143113 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+w33-pad exit=0/0/0 size_old=2520958 size_new=2520958 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+w33-pad-e exit=0/0/0 size_old=2418911 size_new=2418911 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+w33-quality exit=0/0/0 size_old=1981612 size_new=1981612 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+a33-crop exit=0/0/0 size_old=881273 size_new=881273 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+a33-pad exit=0/0/0 size_old=1935691 size_new=1935691 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+a33-pad-e exit=0/0/0 size_old=1873956 size_new=1873956 raw_old_vs_new=2[72 74 ] raw_old_vs_old=2[72 74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+a33-quality exit=0/0/0 size_old=1515667 size_new=1515667 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x33-crop exit=0/0/0 size_old=1316674 size_new=1316674 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x33-pad exit=0/0/0 size_old=3076627 size_new=3076627 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x33-pad-e exit=0/0/0 size_old=3080845 size_new=3080845 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x33-quality exit=0/0/0 size_old=2607496 size_new=2607496 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x66-crop exit=0/0/0 size_old=4908527 size_new=4908527 raw_old_vs_new=1[74 ] raw_old_vs_old=2[72 74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x66-pad exit=0/0/0 size_old=5960445 size_new=5960445 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x66-pad-e exit=0/0/0 size_old=6054277 size_new=6054277 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x66-quality exit=0/0/0 size_old=5705362 size_new=5705362 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+```
+
+j33 の `--max-size 1`（crop・pad。品質の探索が起きた前提: 新の CLI の出力が `quality: 67%`（crop）と `quality: 41%`（pad）で 90 未満）と、`--max-width 1080`（crop・pad）4 行:
+
+```
+[1/1] j33.jpg → j33_processed.jpg (1.0 MB, quality: 67%) ✓    # crop --max-size 1（新の stderr）
+[1/1] j33.jpg → j33_processed.jpg (1.0 MB, quality: 41%) ✓    # pad  --max-size 1（新の stderr）
+j33-crop-max1 exit=0/0/0 size_old=1041033 size_new=1041033 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+j33-pad-max1 exit=0/0/0 size_old=1046683 size_new=1046683 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+j33-crop-w1080 exit=0/0/0 size_old=164496 size_new=164496 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+j33-pad-w1080 exit=0/0/0 size_old=132929 size_new=132929 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+```
+
+ノイズ（`noise-rgb.png`、`-m crop --max-size 1024`、`-q 90`・`-q 100`。Step 4 の `encode_probe` で両方 `passes=2`）2 行と、Step 4 で 2 パスに入った 7 枚の写真（`-m crop --max-size 1024`、`-q 95`・`-q 100`）14 行:
+
+```
+noise-rgb-q90 exit=0/0/0 size_old=8768274 size_new=8768274 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+noise-rgb-q100 exit=0/0/0 size_old=14611713 size_new=14611713 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20250112-DSC05674-q95 exit=0/0/0 size_old=24699357 size_new=24699357 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20250112-DSC05674-q100 exit=0/0/0 size_old=44169220 size_new=44169220 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20250813-DSC09939-q95 exit=0/0/0 size_old=12368984 size_new=12368984 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20250813-DSC09939-q100 exit=0/0/0 size_old=23852234 size_new=23852234 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20251129-DSC01781-q95 exit=0/0/0 size_old=10642232 size_new=10642232 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20251129-DSC01781-q100 exit=0/0/0 size_old=21879329 size_new=21879329 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260112-DSC02710-q95 exit=0/0/0 size_old=12343969 size_new=12343969 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260112-DSC02710-q100 exit=0/0/0 size_old=23564256 size_new=23564256 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260207-DSC03232-q95 exit=0/0/0 size_old=12958135 size_new=12958135 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260207-DSC03232-q100 exit=0/0/0 size_old=26026389 size_new=26026389 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260411-DSC05818-q95 exit=0/0/0 size_old=11641256 size_new=11641256 raw_old_vs_new=1[74 ] raw_old_vs_old=2[72 74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260411-DSC05818-q100 exit=0/0/0 size_old=24275768 size_new=24275768 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+_DSC1686-Enhanced-NR-1-q95 exit=0/0/0 size_old=6447438 size_new=6447438 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+_DSC1686-Enhanced-NR-1-q100 exit=0/0/0 size_old=19756931 size_new=19756931 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+```
+
+- 件数: 24 + 4 + 2 + 14 = **44 行**。44 行すべてで `pinned_old_vs_new=0`・`pinned_old_vs_old=0`、終了コードは 0/0/0。
+  生の差は 44 行すべてで新旧 1〜2 バイト（位置は 72 か 74 のみ）、旧 vs 旧も同じ範囲。サイズは 44 行すべて新旧で一致し、Task 5 Step 8 の `size_old=size_new`（例: `20250112-DSC05674` q100 の 44,169,220、noise-rgb q90 の 8,768,274・q100 の 14,611,713）とも同じ
+- 2 パスの 7 枚のうち q95 は 1 パス・q100 が 2 パス（Step 4）。つまり 2 パスの経路（q100 の 7 行とノイズの 2 行）も 1 パスの経路も、時刻欄を除いてバイト単位で一致した
+
+#### Step 3: メモリ（j33 の pad、massif）
+
+- シンボル付きの新の CLI: `CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release -p picture-tool --target-dir $SCRATCH/massif-target`（通常ビルドとは別。出力の比較・RSS は通常ビルド）
+- 測定 1: `valgrind --tool=massif --threshold=2 --depth=30 --read-inline-info=yes picture-tool -i <j33 だけのフォルダー> -o out -m pad --max-size 1024`（ピークは **129,722,528 B**、スナップショット 47。useful-heap 129,647,636、extra-heap 74,892）
+- 測定 2（内訳を見るために閾値を下げた再実行。`--max-size` は既定の 8。`--threshold=0.05`、`ms_print --threshold=0.01`）: ピークは同じスナップショット 47、**129,722,288 B**（useful-heap 129,647,636、extra-heap 74,652）。出力 3.5MB で探索は起きない（測定 1 と同じ）
+
+測定 1 のピーク時点（`--threshold=2`）の最上位（ms_print の出力から先頭の行だけ。呼び出し元の行は省略せず `picture_tool_*` 名で追えた）:
+
+```
+99.94% (129,647,636B) (heap allocation functions) malloc/new/new[], --alloc-fns, etc.
+->75.72% (98,224,128B) 0x48D6D13: alloc_zeroed          ← image::io::free_functions::decoder_to_vec::<u8, ...> ← picture_tool_core::decode::open_with_warnings (mod.rs:255) ← process_image_unbudgeted (lib.rs:493)
+->22.88% (29,684,655B) 0x49658D8: alloc                 ← picture_tool_jpeg::encoder::optimized::SymbolStream::push (optimized.rs:73) ← new_chunk (optimized.rs:104)
+   ->09.56% (12,403,755B) Symbols::push_block (optimized.rs:184) ← for_each_block ← collect_symbols ← Encoder::encode_image_optimized ← encode_image_with_report (encoder.rs:542) ← picture_tool_core::encode::encode_with_limit (mod.rs:143) ← encode_jpeg ← search_quality ← encode_within_size_limit
+   ->06.73% (8,726,445B)  Symbols::push_block (optimized.rs:190)  同じ呼び出し元
+   ->06.57% (8,525,790B)  Symbols::push_block (optimized.rs:168)  同じ呼び出し元
+   ->00.02% (28,665B) in 1+ places, all below ms_print's threshold (01.00%)
+->01.34% (1,738,853B) in 176 places, all below massif's threshold (2.00%)
+```
+
+測定 2 でそのしきい値以下の 1,738,853 B を分けた（ピーク時点）:
+
+```
+->00.81% (1,048,576B) 0x48AFCDA: alloc   ← <picture_tool_core::encode::bytes::JpegBytes as Write>::write (bytes.rs:54) ← write_marker (writer.rs:205) ← encode_image_internal ← encode_with_limit (mod.rs:143)
+->00.25% (329,846B) in 173 places, all below massif's threshold (0.05%)
+->00.23% (294,912B) 0x4964DE7: realloc   ← RawVecInner::finish_grow ← reserve_exact ← SymbolStream::push → new_chunk (optimized.rs:101)  （push_block (optimized.rs:168) 経由 245,760B ほか）
+->00.05% (65,519B)  0x48AD3F3: alloc     ← with_capacity<u8> ← add_icc_profile<&mut JpegBytes> (encoder.rs:455) ← encode_with_limit (mod.rs:132)
+```
+
+判定（**関数名で判定した**。インライン化で名前が消えた確保は無く、`picture_tool_jpeg` と `JpegBytes` の確保はすべて名前で追えた。残りの方法でも照合した）:
+
+| 確保 | 大きさ (B) |
+|---|---|
+| `picture_tool_jpeg` の `SymbolStream`（シンボル列の塊）: 29,684,655 + 294,912 | 29,979,567 |
+| `picture_tool_core::encode::bytes::JpegBytes` の塊（1MiB × 1。出力の先頭） | 1,048,576 |
+| `picture_tool_jpeg` の `add_icc_profile` の `Vec` | 65,519 |
+| **エンコーダの確保（名前による合計）** | **31,093,662**（≈ 31.1MB ≦ 55MB） |
+| 写真（`decoder_to_vec`、7008×4672×3） | 98,224,128 |
+| 名前の付かなかった残り（スレッド・ICC・小さな確保など。測定 2 の 173 か所） | 329,846 |
+| 合計（useful-heap） | 129,647,636 |
+
+- 残りによる確認（ピーク 129,647,636 − 写真 98,224,128 = **31,423,508 B**。名前の出たエンコーダ以外の確保も全部含む上界）も 55MB 以下
+- `encode_probe --mode pad`（j33）の出力: `j33.jpg 7008x8760 file=5718119 symbols=29979567 per_pixel=0.488 output=3697792 passes=1`。**`symbols` = 29,979,567 は上の `SymbolStream` の合計と 1 バイトの違いも無く一致**。`output` = 3,697,792 のうちピーク時点で確保済みなのは先頭の 1MiB の塊 1 つ
+  （シンボル列が最大になる時点がピークで、出力の塊は後から増える。ピークの後は総量が下がっている）
+- **184,170,240 B（7008×8760×3）の確保は無い**: `ms_print` の出力 3 つ（測定 1・2・`--threshold=0.01`）に `184,170,240` の行は 0 件。さらに全体のピークが 129.7MB（< 184.2MB）なので、生きている確保として存在しえない
+- 変更前のピークは 736,923,024 B（spec の実測）で、その内訳の 184,170,240（キャンバス）・122,780,160（係数ブロック）は新に無い。新は 129,722,528 B（−607,200,496 B）
+
+CLI のピーク RSS（j33、既定の品質 90・`--max-size 8`、`/usr/bin/time -f "%M %e"`、旧 → 新 → 旧 … を交互に 5 回ずつ。値は `<ピーク RSS KB> <秒>`）:
+
+```
+crop old 1 216624 0.50
+crop new 1 158688 0.40
+crop old 2 216648 0.49
+crop new 2 158900 0.40
+crop old 3 216788 0.48
+crop new 3 158880 0.41
+crop old 4 216372 0.48
+crop new 4 158932 0.40
+crop old 5 216708 0.48
+crop new 5 158944 0.41
+pad old 1 731432 1.25
+pad new 1 135400 0.82
+pad old 2 731348 1.26
+pad new 2 135112 0.85
+pad old 3 731284 1.25
+pad new 3 135092 0.83
+pad old 4 731332 1.24
+pad new 4 135064 0.84
+pad old 5 731348 1.24
+pad new 5 135140 0.83
+```
+
+（20 行を数えて照合。計測の前の `free -g` の available は 44。この表の秒は参考で、速さの判定は Step 6 で行う）
+
+spec の実測の表と同じ 4 行（5 回の中央値。範囲は最小〜最大）:
+
+| モード | 変更前 RSS (KB) | 変更前 秒 | 変更後 RSS (KB) | 変更後 秒 |
+|---|---|---|---|---|
+| crop | 216,624（216,372〜216,788） | 0.49 | 158,900（158,688〜158,944） | 0.40 |
+| pad | 731,348（731,284〜731,432） | 1.25 | 135,112（135,064〜135,400） | 0.83 |
+
+（spec の変更前の値は crop 216,608・0.49、pad 731,512・1.24 で、今回の旧と一致する）
+
+#### Step 4: 2 パスに入る写真（最終ビルド、`encode_probe --mode crop`、Task 5 Step 7 と同じ入力順・本番の上限）
+
+先頭の 12 行が `--quality 95`、続く 12 行が `--quality 100`（24 行）:
+
+```
+j33.jpg 3738x4672 file=5718119 symbols=17338266 per_pixel=0.993 output=2986275 passes=1
+x66.jxl 6656x8320 file=5330921 symbols=55737165 per_pixel=1.006 output=8822300 passes=1
+photos/20250112-DSC05674.jpg 4672x5840 file=28619064 symbols=124946880 per_pixel=4.579 output=24697788 passes=1
+photos/20250813-DSC09939.jpg 3653x4566 file=23272508 symbols=50544669 per_pixel=3.030 output=12367422 passes=1
+photos/20251129-DSC01781.jpg 3738x4672 file=21644270 symbols=43873926 per_pixel=2.512 output=10640668 passes=1
+photos/20260112-DSC02710.jpg 3738x4672 file=23426955 symbols=50708505 per_pixel=2.904 output=12342402 passes=1
+photos/20260207-DSC03232.jpg 3738x4672 file=22485232 symbols=52641321 per_pixel=3.014 output=12956571 passes=1
+photos/20260404-DSC05527.jpg 4672x5840 file=23175925 symbols=80651169 per_pixel=2.956 output=20147422 passes=1
+photos/20260411-DSC05818.jpg 3738x4672 file=23508670 symbols=47166306 per_pixel=2.701 output=11639692 passes=1
+photos/20260505-DSC06571.jpg 4672x5840 file=22652599 symbols=78120483 per_pixel=2.863 output=19139140 passes=1
+photos/20260505-DSC06657.jpg 4672x5840 file=29323445 symbols=101502957 per_pixel=3.720 output=24224121 passes=1
+photos/_DSC1686-Enhanced-NR-1.jpg 3738x4672 file=26213782 symbols=32940252 per_pixel=1.886 output=6445900 passes=1
+j33.jpg 3738x4672 file=5718119 symbols=36613467 per_pixel=2.097 output=6998872 passes=1
+x66.jxl 6656x8320 file=5330921 symbols=146904318 per_pixel=2.653 output=26646806 passes=1
+photos/20250112-DSC05674.jpg 4672x5840 file=28619064 symbols=133693950 per_pixel=4.900 output=44167651 passes=2
+photos/20250813-DSC09939.jpg 3653x4566 file=23272508 symbols=81730029 per_pixel=4.900 output=23850672 passes=2
+photos/20251129-DSC01781.jpg 3738x4672 file=21644270 symbols=85573284 per_pixel=4.900 output=21877765 passes=2
+photos/20260112-DSC02710.jpg 3738x4672 file=23426955 symbols=85573284 per_pixel=4.900 output=23562689 passes=2
+photos/20260207-DSC03232.jpg 3738x4672 file=22485232 symbols=85573284 per_pixel=4.900 output=26024825 passes=2
+photos/20260404-DSC05527.jpg 4672x5840 file=23175925 symbols=104934567 per_pixel=3.846 output=31410537 passes=1
+photos/20260411-DSC05818.jpg 3738x4672 file=23508670 symbols=85573284 per_pixel=4.900 output=24274204 passes=2
+photos/20260505-DSC06571.jpg 4672x5840 file=22652599 symbols=100552917 per_pixel=3.685 output=30414478 passes=1
+photos/20260505-DSC06657.jpg 4672x5840 file=29323445 symbols=126204093 per_pixel=4.625 output=38659776 passes=1
+photos/_DSC1686-Enhanced-NR-1.jpg 3738x4672 file=26213782 symbols=85573284 per_pixel=4.900 output=19755393 passes=2
+```
+
+ノイズ（`noise.png`＝グレー、`noise-rgb.png`。品質 90 の 2 行、続けて 100 の 2 行）:
+
+```
+noise.png 2000x2500 file=12777276 symbols=15366513 per_pixel=3.073 output=3615917 passes=1
+noise-rgb.png 2000x2500 file=15019733 symbols=24499998 per_pixel=4.900 output=8767644 passes=2
+noise.png 2000x2500 file=12777276 symbols=16005333 per_pixel=3.201 output=5315828 passes=1
+noise-rgb.png 2000x2500 file=15019733 symbols=24499998 per_pixel=4.900 output=14611083 passes=2
+```
+
+- `passes=2` は **品質 100 の 7 枚**（Task 5 Step 7 と同じ顔ぶれ・同じ値）: `20250112-DSC05674.jpg`・`20250813-DSC09939.jpg`・`20251129-DSC01781.jpg`・`20260112-DSC02710.jpg`・`20260207-DSC03232.jpg`・`20260411-DSC05818.jpg`・`_DSC1686-Enhanced-NR-1.jpg`。
+  品質 95 は 12 枚とも 1 パス。j33・x66・`20260404-DSC05527.jpg`・`20260505-DSC06571.jpg`・`20260505-DSC06657.jpg` は品質 100 でも 1 パス。ノイズは `noise-rgb.png` が品質 90・100 とも 2 パス（グレーは 1 パスで使わない）
+- 24 + 4 行を数えて照合。Task 5 Step 7 の貼り付けと全行が同一
+
+#### Step 5・6: 速さ（1 回目。修正前の HEAD `72758e6`）
+
+- 開始時の `free -g` の available は 50（45 以上なので利用者への依頼はしていない）。スクリプトは各条件で旧・新を 1 回ずつ慣らし（記録しない）、その後 旧 → 新 を交互に 5 回。値は `<件> <old|new> <ピーク RSS KB> <秒> <終了コード>`
+- 5 件の中央値（すべて 5% 以内）:
+
+| 件 | 旧 秒 | 新 秒 | 新 / 旧 | 旧 RSS (KB) | 新 RSS (KB) |
+|---|---|---|---|---|---|
+| x33x8-crop | 3.47 | 3.34 | -3.7% | 6,687,520 | 6,722,640 |
+| x66x4-crop | 5.52 | 5.20 | -5.8% | 7,794,668 | 7,742,500 |
+| j33x20-crop | 1.27 | 1.07 | -15.7% | 3,607,744 | 2,126,212 |
+| j33x20-pad | 3.21 | 2.12 | -34.0% | 13,164,760 | 2,479,556 |
+| x66x20-crop | 17.72 | 17.96 | +1.4% | 21,628,956 | 22,220,088 |
+
+- 2 パスの写真（`-m crop --max-size 1024 -q 100`）とノイズ。**`20251129-DSC01781.jpg` が +20.0% でちょうど境界**、ほかも Task 5 Step 8（+4.7〜9.9%）より悪い:
+
+| 件 | 旧 秒 | 新 秒 | 新 / 旧 | 旧 RSS (KB) | 新 RSS (KB) |
+|---|---|---|---|---|---|
+| 20250112-DSC05674.jpg-q100 | 1.36 | 1.58 | +16.2% | 342,132 | 219,948 |
+| 20250813-DSC09939.jpg-q100 | 0.77 | 0.91 | +18.2% | 201,540 | 171,656 |
+| 20251129-DSC01781.jpg-q100 | 0.75 | 0.90 | +20.0% | 210,752 | 176,568 |
+| 20260112-DSC02710.jpg-q100 | 0.81 | 0.90 | +11.1% | 210,708 | 178,308 |
+| 20260207-DSC03232.jpg-q100 | 0.82 | 0.93 | +13.4% | 210,876 | 177,412 |
+| 20260411-DSC05818.jpg-q100 | 0.85 | 0.97 | +14.1% | 210,952 | 178,448 |
+| _DSC1686-Enhanced-NR-1.jpg-q100 | 0.84 | 0.97 | +15.5% | 210,848 | 181,200 |
+| noise-rgb.png-q90 | 0.21 | 0.23 | +9.5% | 64,584 | 46,084 |
+| noise-rgb.png-q100 | 0.23 | 0.22 | -4.3% | 66,632 | 45,976 |
+
+5 件の全回分（50 行と `free -g` の前後）:
+
+```
+               total        used        free      shared  buff/cache   available
+Mem:              62          12          37           3          16          50
+Swap:              7           0           7
+x33x8-crop old 6787536 2.86 0
+x33x8-crop new 6629976 3.54 0
+x33x8-crop old 6645636 3.74 0
+x33x8-crop new 6754680 3.27 0
+x33x8-crop old 6745636 3.40 0
+x33x8-crop new 6722640 3.25 0
+x33x8-crop old 6622272 3.47 0
+x33x8-crop new 6630932 3.43 0
+x33x8-crop old 6687520 3.48 0
+x33x8-crop new 6742700 3.34 0
+x66x4-crop old 7674828 5.52 0
+x66x4-crop new 7742500 5.20 0
+x66x4-crop old 7652464 5.37 0
+x66x4-crop new 7694152 5.37 0
+x66x4-crop old 7795452 5.61 0
+x66x4-crop new 7875872 5.11 0
+x66x4-crop old 7835692 5.50 0
+x66x4-crop new 7814972 5.18 0
+x66x4-crop old 7794668 5.59 0
+x66x4-crop new 7735272 5.48 0
+j33x20-crop old 3750868 1.36 0
+j33x20-crop new 2062600 1.07 0
+j33x20-crop old 3656704 1.27 0
+j33x20-crop new 2150012 1.05 0
+j33x20-crop old 3588908 1.24 0
+j33x20-crop new 1996092 1.11 0
+j33x20-crop old 3530188 1.23 0
+j33x20-crop new 2230100 1.07 0
+j33x20-crop old 3607744 1.28 0
+j33x20-crop new 2126212 1.08 0
+j33x20-pad old 13164760 3.17 0
+j33x20-pad new 2471928 2.08 0
+j33x20-pad old 13746928 3.15 0
+j33x20-pad new 2454356 2.12 0
+j33x20-pad old 12955272 3.36 0
+j33x20-pad new 2479556 2.09 0
+j33x20-pad old 12942652 3.21 0
+j33x20-pad new 2505996 2.13 0
+j33x20-pad old 13284868 3.23 0
+j33x20-pad new 2512944 2.17 0
+x66x20-crop old 21628956 20.33 0
+x66x20-crop new 21847344 18.83 0
+x66x20-crop old 21177184 18.78 0
+x66x20-crop new 22220088 23.24 0
+x66x20-crop old 21687860 17.15 0
+x66x20-crop new 22627540 16.81 0
+x66x20-crop old 21330296 17.72 0
+x66x20-crop new 22513568 16.40 0
+x66x20-crop old 22086024 17.51 0
+x66x20-crop new 21535432 17.96 0
+               total        used        free      shared  buff/cache   available
+Mem:              62          13          35           3          17          48
+Swap:              7           0           7
+```
+
+2 パスの写真とノイズの全回分（90 行と `free -g` の前後）:
+
+```
+               total        used        free      shared  buff/cache   available
+Mem:              62          13          35           3          17          48
+Swap:              7           0           7
+20250112-DSC05674.jpg-q100 old 342288 1.41 0
+20250112-DSC05674.jpg-q100 new 219948 1.58 0
+20250112-DSC05674.jpg-q100 old 342132 1.36 0
+20250112-DSC05674.jpg-q100 new 219916 1.58 0
+20250112-DSC05674.jpg-q100 old 341868 1.36 0
+20250112-DSC05674.jpg-q100 new 220060 1.48 0
+20250112-DSC05674.jpg-q100 old 342044 1.35 0
+20250112-DSC05674.jpg-q100 new 219544 1.58 0
+20250112-DSC05674.jpg-q100 old 342168 1.35 0
+20250112-DSC05674.jpg-q100 new 220048 1.48 0
+20250813-DSC09939.jpg-q100 old 201196 0.80 0
+20250813-DSC09939.jpg-q100 new 171656 0.92 0
+20250813-DSC09939.jpg-q100 old 201540 0.82 0
+20250813-DSC09939.jpg-q100 new 171932 0.95 0
+20250813-DSC09939.jpg-q100 old 201556 0.77 0
+20250813-DSC09939.jpg-q100 new 171416 0.91 0
+20250813-DSC09939.jpg-q100 old 201364 0.77 0
+20250813-DSC09939.jpg-q100 new 171772 0.91 0
+20250813-DSC09939.jpg-q100 old 202008 0.77 0
+20250813-DSC09939.jpg-q100 new 171224 0.87 0
+20251129-DSC01781.jpg-q100 old 210752 0.78 0
+20251129-DSC01781.jpg-q100 new 176664 0.90 0
+20251129-DSC01781.jpg-q100 old 210740 0.78 0
+20251129-DSC01781.jpg-q100 new 176436 0.87 0
+20251129-DSC01781.jpg-q100 old 210844 0.75 0
+20251129-DSC01781.jpg-q100 new 176568 0.91 0
+20251129-DSC01781.jpg-q100 old 210860 0.75 0
+20251129-DSC01781.jpg-q100 new 176284 0.87 0
+20251129-DSC01781.jpg-q100 old 210732 0.75 0
+20251129-DSC01781.jpg-q100 new 176572 0.91 0
+20260112-DSC02710.jpg-q100 old 210232 0.81 0
+20260112-DSC02710.jpg-q100 new 178492 0.90 0
+20260112-DSC02710.jpg-q100 old 211052 0.81 0
+20260112-DSC02710.jpg-q100 new 178832 0.90 0
+20260112-DSC02710.jpg-q100 old 210708 0.81 0
+20260112-DSC02710.jpg-q100 new 178308 0.89 0
+20260112-DSC02710.jpg-q100 old 210508 0.81 0
+20260112-DSC02710.jpg-q100 new 177760 0.89 0
+20260112-DSC02710.jpg-q100 old 210884 0.78 0
+20260112-DSC02710.jpg-q100 new 178100 0.90 0
+20260207-DSC03232.jpg-q100 old 210800 0.82 0
+20260207-DSC03232.jpg-q100 new 177352 0.93 0
+20260207-DSC03232.jpg-q100 old 210640 0.82 0
+20260207-DSC03232.jpg-q100 new 177280 0.93 0
+20260207-DSC03232.jpg-q100 old 211180 0.81 0
+20260207-DSC03232.jpg-q100 new 177412 0.89 0
+20260207-DSC03232.jpg-q100 old 210876 0.82 0
+20260207-DSC03232.jpg-q100 new 177420 0.93 0
+20260207-DSC03232.jpg-q100 old 210904 0.83 0
+20260207-DSC03232.jpg-q100 new 177564 0.94 0
+20260411-DSC05818.jpg-q100 old 210996 0.85 0
+20260411-DSC05818.jpg-q100 new 178332 0.97 0
+20260411-DSC05818.jpg-q100 old 210620 0.85 0
+20260411-DSC05818.jpg-q100 new 178552 0.97 0
+20260411-DSC05818.jpg-q100 old 210748 0.85 0
+20260411-DSC05818.jpg-q100 new 178716 0.96 0
+20260411-DSC05818.jpg-q100 old 211032 0.85 0
+20260411-DSC05818.jpg-q100 new 178448 0.97 0
+20260411-DSC05818.jpg-q100 old 210952 0.85 0
+20260411-DSC05818.jpg-q100 new 178216 0.97 0
+_DSC1686-Enhanced-NR-1.jpg-q100 old 210892 0.86 0
+_DSC1686-Enhanced-NR-1.jpg-q100 new 181100 1.05 0
+_DSC1686-Enhanced-NR-1.jpg-q100 old 210572 1.23 0
+_DSC1686-Enhanced-NR-1.jpg-q100 new 181240 1.07 0
+_DSC1686-Enhanced-NR-1.jpg-q100 old 210772 0.84 0
+_DSC1686-Enhanced-NR-1.jpg-q100 new 181212 0.97 0
+_DSC1686-Enhanced-NR-1.jpg-q100 old 210848 0.84 0
+_DSC1686-Enhanced-NR-1.jpg-q100 new 181092 0.97 0
+_DSC1686-Enhanced-NR-1.jpg-q100 old 211032 0.84 0
+_DSC1686-Enhanced-NR-1.jpg-q100 new 181200 0.97 0
+noise-rgb.png-q90 old 64616 0.21 0
+noise-rgb.png-q90 new 45848 0.23 0
+noise-rgb.png-q90 old 64584 0.21 0
+noise-rgb.png-q90 new 46780 0.23 0
+noise-rgb.png-q90 old 64312 0.21 0
+noise-rgb.png-q90 new 46076 0.23 0
+noise-rgb.png-q90 old 64504 0.21 0
+noise-rgb.png-q90 new 46324 0.23 0
+noise-rgb.png-q90 old 64620 0.21 0
+noise-rgb.png-q90 new 46084 0.22 0
+noise-rgb.png-q100 old 66900 0.23 0
+noise-rgb.png-q100 new 45544 0.22 0
+noise-rgb.png-q100 old 66364 0.24 0
+noise-rgb.png-q100 new 46080 0.22 0
+noise-rgb.png-q100 old 66632 0.24 0
+noise-rgb.png-q100 new 45976 0.22 0
+noise-rgb.png-q100 old 66424 0.23 0
+noise-rgb.png-q100 new 45980 0.22 0
+noise-rgb.png-q100 old 66632 0.23 0
+noise-rgb.png-q100 new 45932 0.23 0
+               total        used        free      shared  buff/cache   available
+Mem:              62          11          37           3          17          50
+Swap:              7           0           7
+```
+
+#### Step 6 の切り分け: Task 6〜8 で 2 パスが遅くなっていた
+
+- 境界に乗ったので、Task 5 の時点のコミット `fe545b4`（以下 t5。`strings` の目印は 0）も別の worktree・`--target-dir` で作り、**旧 → t5 → 新**を交互に 11 回（慣らし 1 回ずつ）。時間は `date +%s%N` の差（ミリ秒）。値は `<写真> <old|t5|new> <ms> <終了コード>`
+- 中央値。**`_DSC1686-Enhanced-NR-1.jpg` が +20.1% で関門を外れた**。t5 は +5.6〜12.0% で、Task 6〜8 で 5〜8% 上乗せされている:
+
+| 写真 | 旧 ms | t5 ms | 新 ms | t5 / 旧 | 新 / 旧 |
+|---|---|---|---|---|---|
+| 20250112-DSC05674.jpg | 1325 | 1399 | 1504 | +5.6% | +13.5% |
+| 20250813-DSC09939.jpg | 800 | 866 | 908 | +8.3% | +13.5% |
+| 20251129-DSC01781.jpg | 829 | 911 | 984 | +9.9% | +18.7% |
+| 20260112-DSC02710.jpg | 820 | 880 | 926 | +7.3% | +12.9% |
+| 20260207-DSC03232.jpg | 801 | 877 | 907 | +9.5% | +13.2% |
+| 20260411-DSC05818.jpg | 823 | 900 | 954 | +9.4% | +15.9% |
+| _DSC1686-Enhanced-NR-1.jpg | 822 | 921 | 987 | +12.0% | +20.1% |
+
+- callgrind（シンボル付きのビルド、`20251129-DSC01781.jpg` q100）で命令数を比べた: 全体 t5 14,124,613,176 → 新 14,894,263,796（+5.4%）。差のほぼ全部がエンコーダ（`encode_image_optimized` の包含 11.01G → 11.76G）にある
+- 原因: 書き込み先が `&mut Vec<u8>` から `&mut JpegBytes`（Task 6）に変わってから、**`JfifWriter::write_bits`（28,309,686 回）と `Symbols::push_block`（819,936 回）がインライン化されなくなった**（t5 ではどちらも呼び出し元に溶けていて関数として出てこない）。出力やアルゴリズムの違いではない
+- 直し方と命令数（同じ写真）:
+
+| 版 | 命令数 |
+|---|---|
+| t5 | 14,124,613,176 |
+| 修正前の新 | 14,894,263,796 |
+| `JpegBytes::write` の速い経路だけを `#[inline]` にし、塊を足す処理を `#[cold]` の別関数に出す | 14,565,474,258 |
+| `write_bits`・`push_block` に `#[inline(always)]`（`JpegBytes` は修正前のまま） | 13,745,046,912 |
+| 両方 | **13,524,483,506** |
+
+  両方を採り、`1948c32`（`perf(core): … 2 パスの写真で外れたインライン化を戻す`）にした。`make check` exit 0
+- 修正後に同じ 3 者・11 回で測り直した中央値（全写真で新が t5 より速く、新 / 旧は +2.2〜7.0%）:
+
+| 写真 | 旧 ms | t5 ms | 新 ms | t5 / 旧 | 新 / 旧 |
+|---|---|---|---|---|---|
+| 20250112-DSC05674.jpg | 1281 | 1359 | 1312 | +6.1% | +2.4% |
+| 20250813-DSC09939.jpg | 771 | 806 | 804 | +4.5% | +4.3% |
+| 20251129-DSC01781.jpg | 749 | 821 | 791 | +9.6% | +5.6% |
+| 20260112-DSC02710.jpg | 788 | 830 | 805 | +5.3% | +2.2% |
+| 20260207-DSC03232.jpg | 805 | 853 | 828 | +6.0% | +2.9% |
+| 20260411-DSC05818.jpg | 829 | 873 | 863 | +5.3% | +4.1% |
+| _DSC1686-Enhanced-NR-1.jpg | 830 | 913 | 888 | +10.0% | +7.0% |
+| noise-rgb.png | 233 | 205 | 196 | -12.0% | -15.9% |
+
+修正前の 3 者の全回分（231 行と `free -g` の前後）:
+
+```
+               total        used        free      shared  buff/cache   available
+Mem:              62          10          38           3          17          51
+Swap:              7           0           7
+20250112-DSC05674.jpg old 1327 0
+20250112-DSC05674.jpg t5 1396 0
+20250112-DSC05674.jpg new 1506 0
+20250112-DSC05674.jpg old 1332 0
+20250112-DSC05674.jpg t5 1420 0
+20250112-DSC05674.jpg new 1511 0
+20250112-DSC05674.jpg old 1329 0
+20250112-DSC05674.jpg t5 1400 0
+20250112-DSC05674.jpg new 1509 0
+20250112-DSC05674.jpg old 1326 0
+20250112-DSC05674.jpg t5 1424 0
+20250112-DSC05674.jpg new 1501 0
+20250112-DSC05674.jpg old 1325 0
+20250112-DSC05674.jpg t5 1402 0
+20250112-DSC05674.jpg new 1504 0
+20250112-DSC05674.jpg old 1320 0
+20250112-DSC05674.jpg t5 1399 0
+20250112-DSC05674.jpg new 1501 0
+20250112-DSC05674.jpg old 1321 0
+20250112-DSC05674.jpg t5 1398 0
+20250112-DSC05674.jpg new 1499 0
+20250112-DSC05674.jpg old 1328 0
+20250112-DSC05674.jpg t5 1399 0
+20250112-DSC05674.jpg new 1501 0
+20250112-DSC05674.jpg old 1325 0
+20250112-DSC05674.jpg t5 1393 0
+20250112-DSC05674.jpg new 1505 0
+20250112-DSC05674.jpg old 1322 0
+20250112-DSC05674.jpg t5 1393 0
+20250112-DSC05674.jpg new 1511 0
+20250112-DSC05674.jpg old 1322 0
+20250112-DSC05674.jpg t5 1403 0
+20250112-DSC05674.jpg new 1504 0
+20250813-DSC09939.jpg old 800 0
+20250813-DSC09939.jpg t5 866 0
+20250813-DSC09939.jpg new 913 0
+20250813-DSC09939.jpg old 804 0
+20250813-DSC09939.jpg t5 861 0
+20250813-DSC09939.jpg new 908 0
+20250813-DSC09939.jpg old 799 0
+20250813-DSC09939.jpg t5 857 0
+20250813-DSC09939.jpg new 909 0
+20250813-DSC09939.jpg old 802 0
+20250813-DSC09939.jpg t5 874 0
+20250813-DSC09939.jpg new 938 0
+20250813-DSC09939.jpg old 827 0
+20250813-DSC09939.jpg t5 878 0
+20250813-DSC09939.jpg new 921 0
+20250813-DSC09939.jpg old 828 0
+20250813-DSC09939.jpg t5 879 0
+20250813-DSC09939.jpg new 892 0
+20250813-DSC09939.jpg old 785 0
+20250813-DSC09939.jpg t5 837 0
+20250813-DSC09939.jpg new 889 0
+20250813-DSC09939.jpg old 786 0
+20250813-DSC09939.jpg t5 837 0
+20250813-DSC09939.jpg new 889 0
+20250813-DSC09939.jpg old 788 0
+20250813-DSC09939.jpg t5 871 0
+20250813-DSC09939.jpg new 915 0
+20250813-DSC09939.jpg old 806 0
+20250813-DSC09939.jpg t5 873 0
+20250813-DSC09939.jpg new 886 0
+20250813-DSC09939.jpg old 793 0
+20250813-DSC09939.jpg t5 843 0
+20250813-DSC09939.jpg new 896 0
+20251129-DSC01781.jpg old 807 0
+20251129-DSC01781.jpg t5 903 0
+20251129-DSC01781.jpg new 1022 0
+20251129-DSC01781.jpg old 870 0
+20251129-DSC01781.jpg t5 972 0
+20251129-DSC01781.jpg new 990 0
+20251129-DSC01781.jpg old 862 0
+20251129-DSC01781.jpg t5 941 0
+20251129-DSC01781.jpg new 1008 0
+20251129-DSC01781.jpg old 829 0
+20251129-DSC01781.jpg t5 840 0
+20251129-DSC01781.jpg new 894 0
+20251129-DSC01781.jpg old 772 0
+20251129-DSC01781.jpg t5 843 0
+20251129-DSC01781.jpg new 890 0
+20251129-DSC01781.jpg old 776 0
+20251129-DSC01781.jpg t5 842 0
+20251129-DSC01781.jpg new 918 0
+20251129-DSC01781.jpg old 821 0
+20251129-DSC01781.jpg t5 911 0
+20251129-DSC01781.jpg new 984 0
+20251129-DSC01781.jpg old 902 0
+20251129-DSC01781.jpg t5 979 0
+20251129-DSC01781.jpg new 1003 0
+20251129-DSC01781.jpg old 863 0
+20251129-DSC01781.jpg t5 967 0
+20251129-DSC01781.jpg new 998 0
+20251129-DSC01781.jpg old 853 0
+20251129-DSC01781.jpg t5 949 0
+20251129-DSC01781.jpg new 974 0
+20251129-DSC01781.jpg old 786 0
+20251129-DSC01781.jpg t5 872 0
+20251129-DSC01781.jpg new 917 0
+20260112-DSC02710.jpg old 822 0
+20260112-DSC02710.jpg t5 893 0
+20260112-DSC02710.jpg new 948 0
+20260112-DSC02710.jpg old 825 0
+20260112-DSC02710.jpg t5 1113 0
+20260112-DSC02710.jpg new 1957 0
+20260112-DSC02710.jpg old 1843 0
+20260112-DSC02710.jpg t5 2111 0
+20260112-DSC02710.jpg new 926 0
+20260112-DSC02710.jpg old 852 0
+20260112-DSC02710.jpg t5 874 0
+20260112-DSC02710.jpg new 921 0
+20260112-DSC02710.jpg old 812 0
+20260112-DSC02710.jpg t5 872 0
+20260112-DSC02710.jpg new 924 0
+20260112-DSC02710.jpg old 812 0
+20260112-DSC02710.jpg t5 879 0
+20260112-DSC02710.jpg new 921 0
+20260112-DSC02710.jpg old 814 0
+20260112-DSC02710.jpg t5 872 0
+20260112-DSC02710.jpg new 928 0
+20260112-DSC02710.jpg old 804 0
+20260112-DSC02710.jpg t5 902 0
+20260112-DSC02710.jpg new 963 0
+20260112-DSC02710.jpg old 796 0
+20260112-DSC02710.jpg t5 904 0
+20260112-DSC02710.jpg new 921 0
+20260112-DSC02710.jpg old 821 0
+20260112-DSC02710.jpg t5 858 0
+20260112-DSC02710.jpg new 931 0
+20260112-DSC02710.jpg old 820 0
+20260112-DSC02710.jpg t5 880 0
+20260112-DSC02710.jpg new 914 0
+20260207-DSC03232.jpg old 802 0
+20260207-DSC03232.jpg t5 898 0
+20260207-DSC03232.jpg new 911 0
+20260207-DSC03232.jpg old 802 0
+20260207-DSC03232.jpg t5 880 0
+20260207-DSC03232.jpg new 941 0
+20260207-DSC03232.jpg old 797 0
+20260207-DSC03232.jpg t5 881 0
+20260207-DSC03232.jpg new 907 0
+20260207-DSC03232.jpg old 831 0
+20260207-DSC03232.jpg t5 881 0
+20260207-DSC03232.jpg new 901 0
+20260207-DSC03232.jpg old 799 0
+20260207-DSC03232.jpg t5 847 0
+20260207-DSC03232.jpg new 899 0
+20260207-DSC03232.jpg old 799 0
+20260207-DSC03232.jpg t5 877 0
+20260207-DSC03232.jpg new 928 0
+20260207-DSC03232.jpg old 819 0
+20260207-DSC03232.jpg t5 872 0
+20260207-DSC03232.jpg new 886 0
+20260207-DSC03232.jpg old 801 0
+20260207-DSC03232.jpg t5 848 0
+20260207-DSC03232.jpg new 894 0
+20260207-DSC03232.jpg old 798 0
+20260207-DSC03232.jpg t5 877 0
+20260207-DSC03232.jpg new 933 0
+20260207-DSC03232.jpg old 816 0
+20260207-DSC03232.jpg t5 834 0
+20260207-DSC03232.jpg new 887 0
+20260207-DSC03232.jpg old 791 0
+20260207-DSC03232.jpg t5 869 0
+20260207-DSC03232.jpg new 921 0
+20260411-DSC05818.jpg old 820 0
+20260411-DSC05818.jpg t5 903 0
+20260411-DSC05818.jpg new 919 0
+20260411-DSC05818.jpg old 815 0
+20260411-DSC05818.jpg t5 905 0
+20260411-DSC05818.jpg new 912 0
+20260411-DSC05818.jpg old 833 0
+20260411-DSC05818.jpg t5 909 0
+20260411-DSC05818.jpg new 954 0
+20260411-DSC05818.jpg old 823 0
+20260411-DSC05818.jpg t5 906 0
+20260411-DSC05818.jpg new 964 0
+20260411-DSC05818.jpg old 843 0
+20260411-DSC05818.jpg t5 864 0
+20260411-DSC05818.jpg new 960 0
+20260411-DSC05818.jpg old 819 0
+20260411-DSC05818.jpg t5 880 0
+20260411-DSC05818.jpg new 927 0
+20260411-DSC05818.jpg old 817 0
+20260411-DSC05818.jpg t5 894 0
+20260411-DSC05818.jpg new 928 0
+20260411-DSC05818.jpg old 819 0
+20260411-DSC05818.jpg t5 868 0
+20260411-DSC05818.jpg new 915 0
+20260411-DSC05818.jpg old 837 0
+20260411-DSC05818.jpg t5 900 0
+20260411-DSC05818.jpg new 963 0
+20260411-DSC05818.jpg old 874 0
+20260411-DSC05818.jpg t5 915 0
+20260411-DSC05818.jpg new 961 0
+20260411-DSC05818.jpg old 857 0
+20260411-DSC05818.jpg t5 899 0
+20260411-DSC05818.jpg new 958 0
+_DSC1686-Enhanced-NR-1.jpg old 849 0
+_DSC1686-Enhanced-NR-1.jpg t5 942 0
+_DSC1686-Enhanced-NR-1.jpg new 1615 0
+_DSC1686-Enhanced-NR-1.jpg old 1904 0
+_DSC1686-Enhanced-NR-1.jpg t5 1912 0
+_DSC1686-Enhanced-NR-1.jpg new 1016 0
+_DSC1686-Enhanced-NR-1.jpg old 861 0
+_DSC1686-Enhanced-NR-1.jpg t5 910 0
+_DSC1686-Enhanced-NR-1.jpg new 959 0
+_DSC1686-Enhanced-NR-1.jpg old 851 0
+_DSC1686-Enhanced-NR-1.jpg t5 905 0
+_DSC1686-Enhanced-NR-1.jpg new 987 0
+_DSC1686-Enhanced-NR-1.jpg old 845 0
+_DSC1686-Enhanced-NR-1.jpg t5 910 0
+_DSC1686-Enhanced-NR-1.jpg new 957 0
+_DSC1686-Enhanced-NR-1.jpg old 822 0
+_DSC1686-Enhanced-NR-1.jpg t5 942 0
+_DSC1686-Enhanced-NR-1.jpg new 961 0
+_DSC1686-Enhanced-NR-1.jpg old 819 0
+_DSC1686-Enhanced-NR-1.jpg t5 912 0
+_DSC1686-Enhanced-NR-1.jpg new 991 0
+_DSC1686-Enhanced-NR-1.jpg old 822 0
+_DSC1686-Enhanced-NR-1.jpg t5 934 0
+_DSC1686-Enhanced-NR-1.jpg new 995 0
+_DSC1686-Enhanced-NR-1.jpg old 815 0
+_DSC1686-Enhanced-NR-1.jpg t5 931 0
+_DSC1686-Enhanced-NR-1.jpg new 987 0
+_DSC1686-Enhanced-NR-1.jpg old 815 0
+_DSC1686-Enhanced-NR-1.jpg t5 890 0
+_DSC1686-Enhanced-NR-1.jpg new 946 0
+_DSC1686-Enhanced-NR-1.jpg old 816 0
+_DSC1686-Enhanced-NR-1.jpg t5 921 0
+_DSC1686-Enhanced-NR-1.jpg new 944 0
+               total        used        free      shared  buff/cache   available
+Mem:              62          11          37           3          17          50
+Swap:              7           0           7
+```
+
+修正後の 3 者の全回分（264 行と `free -g` の前後。ノイズは品質 100）:
+
+```
+               total        used        free      shared  buff/cache   available
+Mem:              62          13          27           5          27          48
+Swap:              7           0           7
+20250112-DSC05674.jpg old 1288 0
+20250112-DSC05674.jpg t5 1359 0
+20250112-DSC05674.jpg new 1263 0
+20250112-DSC05674.jpg old 1256 0
+20250112-DSC05674.jpg t5 1315 0
+20250112-DSC05674.jpg new 1310 0
+20250112-DSC05674.jpg old 1284 0
+20250112-DSC05674.jpg t5 1301 0
+20250112-DSC05674.jpg new 1312 0
+20250112-DSC05674.jpg old 1247 0
+20250112-DSC05674.jpg t5 1349 0
+20250112-DSC05674.jpg new 1308 0
+20250112-DSC05674.jpg old 1281 0
+20250112-DSC05674.jpg t5 1299 0
+20250112-DSC05674.jpg new 1264 0
+20250112-DSC05674.jpg old 1250 0
+20250112-DSC05674.jpg t5 1311 0
+20250112-DSC05674.jpg new 1330 0
+20250112-DSC05674.jpg old 1315 0
+20250112-DSC05674.jpg t5 1409 0
+20250112-DSC05674.jpg new 1350 0
+20250112-DSC05674.jpg old 1324 0
+20250112-DSC05674.jpg t5 1387 0
+20250112-DSC05674.jpg new 1347 0
+20250112-DSC05674.jpg old 2054 0
+20250112-DSC05674.jpg t5 2916 0
+20250112-DSC05674.jpg new 1377 0
+20250112-DSC05674.jpg old 1276 0
+20250112-DSC05674.jpg t5 1371 0
+20250112-DSC05674.jpg new 1301 0
+20250112-DSC05674.jpg old 1261 0
+20250112-DSC05674.jpg t5 1360 0
+20250112-DSC05674.jpg new 1314 0
+20250813-DSC09939.jpg old 773 0
+20250813-DSC09939.jpg t5 838 0
+20250813-DSC09939.jpg new 817 0
+20250813-DSC09939.jpg old 763 0
+20250813-DSC09939.jpg t5 806 0
+20250813-DSC09939.jpg new 806 0
+20250813-DSC09939.jpg old 749 0
+20250813-DSC09939.jpg t5 804 0
+20250813-DSC09939.jpg new 804 0
+20250813-DSC09939.jpg old 776 0
+20250813-DSC09939.jpg t5 838 0
+20250813-DSC09939.jpg new 773 0
+20250813-DSC09939.jpg old 755 0
+20250813-DSC09939.jpg t5 805 0
+20250813-DSC09939.jpg new 776 0
+20250813-DSC09939.jpg old 753 0
+20250813-DSC09939.jpg t5 829 0
+20250813-DSC09939.jpg new 802 0
+20250813-DSC09939.jpg old 807 0
+20250813-DSC09939.jpg t5 809 0
+20250813-DSC09939.jpg new 778 0
+20250813-DSC09939.jpg old 758 0
+20250813-DSC09939.jpg t5 806 0
+20250813-DSC09939.jpg new 806 0
+20250813-DSC09939.jpg old 774 0
+20250813-DSC09939.jpg t5 801 0
+20250813-DSC09939.jpg new 779 0
+20250813-DSC09939.jpg old 771 0
+20250813-DSC09939.jpg t5 804 0
+20250813-DSC09939.jpg new 822 0
+20250813-DSC09939.jpg old 775 0
+20250813-DSC09939.jpg t5 810 0
+20250813-DSC09939.jpg new 806 0
+20251129-DSC01781.jpg old 757 0
+20251129-DSC01781.jpg t5 839 0
+20251129-DSC01781.jpg new 809 0
+20251129-DSC01781.jpg old 754 0
+20251129-DSC01781.jpg t5 835 0
+20251129-DSC01781.jpg new 802 0
+20251129-DSC01781.jpg old 756 0
+20251129-DSC01781.jpg t5 808 0
+20251129-DSC01781.jpg new 782 0
+20251129-DSC01781.jpg old 758 0
+20251129-DSC01781.jpg t5 808 0
+20251129-DSC01781.jpg new 779 0
+20251129-DSC01781.jpg old 738 0
+20251129-DSC01781.jpg t5 847 0
+20251129-DSC01781.jpg new 791 0
+20251129-DSC01781.jpg old 739 0
+20251129-DSC01781.jpg t5 810 0
+20251129-DSC01781.jpg new 781 0
+20251129-DSC01781.jpg old 737 0
+20251129-DSC01781.jpg t5 804 0
+20251129-DSC01781.jpg new 783 0
+20251129-DSC01781.jpg old 749 0
+20251129-DSC01781.jpg t5 821 0
+20251129-DSC01781.jpg new 780 0
+20251129-DSC01781.jpg old 738 0
+20251129-DSC01781.jpg t5 832 0
+20251129-DSC01781.jpg new 809 0
+20251129-DSC01781.jpg old 755 0
+20251129-DSC01781.jpg t5 809 0
+20251129-DSC01781.jpg new 808 0
+20251129-DSC01781.jpg old 749 0
+20251129-DSC01781.jpg t5 834 0
+20251129-DSC01781.jpg new 814 0
+20260112-DSC02710.jpg old 799 0
+20260112-DSC02710.jpg t5 823 0
+20260112-DSC02710.jpg new 831 0
+20260112-DSC02710.jpg old 788 0
+20260112-DSC02710.jpg t5 826 0
+20260112-DSC02710.jpg new 805 0
+20260112-DSC02710.jpg old 771 0
+20260112-DSC02710.jpg t5 860 0
+20260112-DSC02710.jpg new 801 0
+20260112-DSC02710.jpg old 790 0
+20260112-DSC02710.jpg t5 827 0
+20260112-DSC02710.jpg new 805 0
+20260112-DSC02710.jpg old 776 0
+20260112-DSC02710.jpg t5 829 0
+20260112-DSC02710.jpg new 805 0
+20260112-DSC02710.jpg old 788 0
+20260112-DSC02710.jpg t5 840 0
+20260112-DSC02710.jpg new 801 0
+20260112-DSC02710.jpg old 792 0
+20260112-DSC02710.jpg t5 873 0
+20260112-DSC02710.jpg new 803 0
+20260112-DSC02710.jpg old 796 0
+20260112-DSC02710.jpg t5 829 0
+20260112-DSC02710.jpg new 836 0
+20260112-DSC02710.jpg old 775 0
+20260112-DSC02710.jpg t5 864 0
+20260112-DSC02710.jpg new 833 0
+20260112-DSC02710.jpg old 771 0
+20260112-DSC02710.jpg t5 834 0
+20260112-DSC02710.jpg new 830 0
+20260112-DSC02710.jpg old 792 0
+20260112-DSC02710.jpg t5 830 0
+20260112-DSC02710.jpg new 827 0
+20260207-DSC03232.jpg old 780 0
+20260207-DSC03232.jpg t5 845 0
+20260207-DSC03232.jpg new 820 0
+20260207-DSC03232.jpg old 833 0
+20260207-DSC03232.jpg t5 887 0
+20260207-DSC03232.jpg new 850 0
+20260207-DSC03232.jpg old 833 0
+20260207-DSC03232.jpg t5 865 0
+20260207-DSC03232.jpg new 828 0
+20260207-DSC03232.jpg old 823 0
+20260207-DSC03232.jpg t5 855 0
+20260207-DSC03232.jpg new 824 0
+20260207-DSC03232.jpg old 805 0
+20260207-DSC03232.jpg t5 853 0
+20260207-DSC03232.jpg new 855 0
+20260207-DSC03232.jpg old 1282 0
+20260207-DSC03232.jpg t5 1799 0
+20260207-DSC03232.jpg new 1960 0
+20260207-DSC03232.jpg old 835 0
+20260207-DSC03232.jpg t5 853 0
+20260207-DSC03232.jpg new 851 0
+20260207-DSC03232.jpg old 800 0
+20260207-DSC03232.jpg t5 839 0
+20260207-DSC03232.jpg new 808 0
+20260207-DSC03232.jpg old 800 0
+20260207-DSC03232.jpg t5 854 0
+20260207-DSC03232.jpg new 807 0
+20260207-DSC03232.jpg old 791 0
+20260207-DSC03232.jpg t5 835 0
+20260207-DSC03232.jpg new 811 0
+20260207-DSC03232.jpg old 794 0
+20260207-DSC03232.jpg t5 835 0
+20260207-DSC03232.jpg new 831 0
+20260411-DSC05818.jpg old 807 0
+20260411-DSC05818.jpg t5 888 0
+20260411-DSC05818.jpg new 866 0
+20260411-DSC05818.jpg old 829 0
+20260411-DSC05818.jpg t5 855 0
+20260411-DSC05818.jpg new 831 0
+20260411-DSC05818.jpg old 829 0
+20260411-DSC05818.jpg t5 870 0
+20260411-DSC05818.jpg new 864 0
+20260411-DSC05818.jpg old 807 0
+20260411-DSC05818.jpg t5 855 0
+20260411-DSC05818.jpg new 839 0
+20260411-DSC05818.jpg old 808 0
+20260411-DSC05818.jpg t5 873 0
+20260411-DSC05818.jpg new 870 0
+20260411-DSC05818.jpg old 829 0
+20260411-DSC05818.jpg t5 892 0
+20260411-DSC05818.jpg new 831 0
+20260411-DSC05818.jpg old 832 0
+20260411-DSC05818.jpg t5 855 0
+20260411-DSC05818.jpg new 862 0
+20260411-DSC05818.jpg old 826 0
+20260411-DSC05818.jpg t5 866 0
+20260411-DSC05818.jpg new 1528 0
+20260411-DSC05818.jpg old 1866 0
+20260411-DSC05818.jpg t5 1730 0
+20260411-DSC05818.jpg new 882 0
+20260411-DSC05818.jpg old 829 0
+20260411-DSC05818.jpg t5 878 0
+20260411-DSC05818.jpg new 863 0
+20260411-DSC05818.jpg old 817 0
+20260411-DSC05818.jpg t5 873 0
+20260411-DSC05818.jpg new 854 0
+_DSC1686-Enhanced-NR-1.jpg old 838 0
+_DSC1686-Enhanced-NR-1.jpg t5 890 0
+_DSC1686-Enhanced-NR-1.jpg new 891 0
+_DSC1686-Enhanced-NR-1.jpg old 813 0
+_DSC1686-Enhanced-NR-1.jpg t5 884 0
+_DSC1686-Enhanced-NR-1.jpg new 879 0
+_DSC1686-Enhanced-NR-1.jpg old 829 0
+_DSC1686-Enhanced-NR-1.jpg t5 919 0
+_DSC1686-Enhanced-NR-1.jpg new 862 0
+_DSC1686-Enhanced-NR-1.jpg old 812 0
+_DSC1686-Enhanced-NR-1.jpg t5 913 0
+_DSC1686-Enhanced-NR-1.jpg new 891 0
+_DSC1686-Enhanced-NR-1.jpg old 832 0
+_DSC1686-Enhanced-NR-1.jpg t5 885 0
+_DSC1686-Enhanced-NR-1.jpg new 857 0
+_DSC1686-Enhanced-NR-1.jpg old 830 0
+_DSC1686-Enhanced-NR-1.jpg t5 881 0
+_DSC1686-Enhanced-NR-1.jpg new 860 0
+_DSC1686-Enhanced-NR-1.jpg old 815 0
+_DSC1686-Enhanced-NR-1.jpg t5 886 0
+_DSC1686-Enhanced-NR-1.jpg new 858 0
+_DSC1686-Enhanced-NR-1.jpg old 835 0
+_DSC1686-Enhanced-NR-1.jpg t5 915 0
+_DSC1686-Enhanced-NR-1.jpg new 888 0
+_DSC1686-Enhanced-NR-1.jpg old 809 0
+_DSC1686-Enhanced-NR-1.jpg t5 919 0
+_DSC1686-Enhanced-NR-1.jpg new 939 0
+_DSC1686-Enhanced-NR-1.jpg old 870 0
+_DSC1686-Enhanced-NR-1.jpg t5 956 0
+_DSC1686-Enhanced-NR-1.jpg new 930 0
+_DSC1686-Enhanced-NR-1.jpg old 858 0
+_DSC1686-Enhanced-NR-1.jpg t5 940 0
+_DSC1686-Enhanced-NR-1.jpg new 920 0
+noise-rgb.png old 231 0
+noise-rgb.png t5 204 0
+noise-rgb.png new 192 0
+noise-rgb.png old 232 0
+noise-rgb.png t5 203 0
+noise-rgb.png new 196 0
+noise-rgb.png old 229 0
+noise-rgb.png t5 205 0
+noise-rgb.png new 194 0
+noise-rgb.png old 230 0
+noise-rgb.png t5 200 0
+noise-rgb.png new 344 0
+noise-rgb.png old 423 0
+noise-rgb.png t5 353 0
+noise-rgb.png new 249 0
+noise-rgb.png old 393 0
+noise-rgb.png t5 434 0
+noise-rgb.png new 465 0
+noise-rgb.png old 466 0
+noise-rgb.png t5 403 0
+noise-rgb.png new 383 0
+noise-rgb.png old 432 0
+noise-rgb.png t5 346 0
+noise-rgb.png new 217 0
+noise-rgb.png old 233 0
+noise-rgb.png t5 205 0
+noise-rgb.png new 195 0
+noise-rgb.png old 225 0
+noise-rgb.png t5 205 0
+noise-rgb.png new 192 0
+noise-rgb.png old 234 0
+noise-rgb.png t5 217 0
+noise-rgb.png new 190 0
+               total        used        free      shared  buff/cache   available
+Mem:              62          14          26           5          27          48
+Swap:              7           0           7
+```
+
+#### 最終ビルド（`1948c32`）での確かめ直し
+
+ノイズの画像は前のスクラッチが消えていたので同じコマンドで作り直した（画素は別物。ファイルは 15,019,730 B）。j33・x66・写真 10 枚・p33・w33・a33・x33 も同じ手順で作り直した。
+
+- **出力（Step 2）**: 同じ 44 件。44 件すべてで `pinned_old_vs_new=0`・`pinned_old_vs_old=0`、終了コード 0/0/0、サイズも一致（ノイズ以外の 42 件のサイズは前回と同じ）。生の差の位置は 72・74 だけ。`--max-size 1` の新の stderr は `quality: 67%`（crop）と `quality: 41%`（pad）
+
+```
+j33-crop exit=0/0/0 size_old=1634152 size_new=1634152 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+j33-pad exit=0/0/0 size_old=3699350 size_new=3699350 raw_old_vs_new=1[74 ] raw_old_vs_old=2[72 74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+j33-pad-e exit=0/0/0 size_old=4168328 size_new=4168328 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+j33-quality exit=0/0/0 size_old=3636721 size_new=3636721 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+p33-crop exit=0/0/0 size_old=1634288 size_new=1634288 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+p33-pad exit=0/0/0 size_old=3699504 size_new=3699504 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+p33-pad-e exit=0/0/0 size_old=4169717 size_new=4169717 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+p33-quality exit=0/0/0 size_old=3638353 size_new=3638353 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+w33-crop exit=0/0/0 size_old=1143113 size_new=1143113 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+w33-pad exit=0/0/0 size_old=2520958 size_new=2520958 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+w33-pad-e exit=0/0/0 size_old=2418911 size_new=2418911 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+w33-quality exit=0/0/0 size_old=1981612 size_new=1981612 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+a33-crop exit=0/0/0 size_old=881273 size_new=881273 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+a33-pad exit=0/0/0 size_old=1935691 size_new=1935691 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+a33-pad-e exit=0/0/0 size_old=1873956 size_new=1873956 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+a33-quality exit=0/0/0 size_old=1515667 size_new=1515667 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x33-crop exit=0/0/0 size_old=1316674 size_new=1316674 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x33-pad exit=0/0/0 size_old=3076627 size_new=3076627 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x33-pad-e exit=0/0/0 size_old=3080845 size_new=3080845 raw_old_vs_new=1[74 ] raw_old_vs_old=2[72 74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x33-quality exit=0/0/0 size_old=2607496 size_new=2607496 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x66-crop exit=0/0/0 size_old=4908527 size_new=4908527 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x66-pad exit=0/0/0 size_old=5960445 size_new=5960445 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x66-pad-e exit=0/0/0 size_old=6054277 size_new=6054277 raw_old_vs_new=2[72 74 ] raw_old_vs_old=2[72 74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+x66-quality exit=0/0/0 size_old=5705362 size_new=5705362 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+j33-crop-max1 exit=0/0/0 size_old=1041033 size_new=1041033 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+[1/1] j33.jpg → j33_processed.jpg (1.0 MB, quality: 67%) ✓
+j33-pad-max1 exit=0/0/0 size_old=1046683 size_new=1046683 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+[1/1] j33.jpg → j33_processed.jpg (1.0 MB, quality: 41%) ✓
+j33-crop-w1080 exit=0/0/0 size_old=164496 size_new=164496 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+j33-pad-w1080 exit=0/0/0 size_old=132929 size_new=132929 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+noise-rgb-q90 exit=0/0/0 size_old=8769047 size_new=8769047 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+noise-rgb-q100 exit=0/0/0 size_old=14611179 size_new=14611179 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20250112-DSC05674-q95 exit=0/0/0 size_old=24699357 size_new=24699357 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20250112-DSC05674-q100 exit=0/0/0 size_old=44169220 size_new=44169220 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20250813-DSC09939-q95 exit=0/0/0 size_old=12368984 size_new=12368984 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20250813-DSC09939-q100 exit=0/0/0 size_old=23852234 size_new=23852234 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20251129-DSC01781-q95 exit=0/0/0 size_old=10642232 size_new=10642232 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20251129-DSC01781-q100 exit=0/0/0 size_old=21879329 size_new=21879329 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260112-DSC02710-q95 exit=0/0/0 size_old=12343969 size_new=12343969 raw_old_vs_new=1[74 ] raw_old_vs_old=2[72 74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260112-DSC02710-q100 exit=0/0/0 size_old=23564256 size_new=23564256 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260207-DSC03232-q95 exit=0/0/0 size_old=12958135 size_new=12958135 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260207-DSC03232-q100 exit=0/0/0 size_old=26026389 size_new=26026389 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260411-DSC05818-q95 exit=0/0/0 size_old=11641256 size_new=11641256 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+20260411-DSC05818-q100 exit=0/0/0 size_old=24275768 size_new=24275768 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+_DSC1686-Enhanced-NR-1-q95 exit=0/0/0 size_old=6447438 size_new=6447438 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+_DSC1686-Enhanced-NR-1-q100 exit=0/0/0 size_old=19756931 size_new=19756931 raw_old_vs_new=1[74 ] raw_old_vs_old=1[74 ] pinned_old_vs_new=0 pinned_old_vs_old=0
+```
+
+- **2 パスに入る写真（Step 4）**: 写真の 24 行と j33 の pad の 1 行は前回と同じ。ノイズは作り直したので `file`・`output` だけが変わり、品質 90・100 とも `passes=2`
+
+```
+j33.jpg 3738x4672 file=5718119 symbols=17338266 per_pixel=0.993 output=2986275 passes=1
+x66.jxl 6656x8320 file=5330921 symbols=55737165 per_pixel=1.006 output=8822300 passes=1
+photos/20250112-DSC05674.jpg 4672x5840 file=28619064 symbols=124946880 per_pixel=4.579 output=24697788 passes=1
+photos/20250813-DSC09939.jpg 3653x4566 file=23272508 symbols=50544669 per_pixel=3.030 output=12367422 passes=1
+photos/20251129-DSC01781.jpg 3738x4672 file=21644270 symbols=43873926 per_pixel=2.512 output=10640668 passes=1
+photos/20260112-DSC02710.jpg 3738x4672 file=23426955 symbols=50708505 per_pixel=2.904 output=12342402 passes=1
+photos/20260207-DSC03232.jpg 3738x4672 file=22485232 symbols=52641321 per_pixel=3.014 output=12956571 passes=1
+photos/20260404-DSC05527.jpg 4672x5840 file=23175925 symbols=80651169 per_pixel=2.956 output=20147422 passes=1
+photos/20260411-DSC05818.jpg 3738x4672 file=23508670 symbols=47166306 per_pixel=2.701 output=11639692 passes=1
+photos/20260505-DSC06571.jpg 4672x5840 file=22652599 symbols=78120483 per_pixel=2.863 output=19139140 passes=1
+photos/20260505-DSC06657.jpg 4672x5840 file=29323445 symbols=101502957 per_pixel=3.720 output=24224121 passes=1
+photos/_DSC1686-Enhanced-NR-1.jpg 3738x4672 file=26213782 symbols=32940252 per_pixel=1.886 output=6445900 passes=1
+j33.jpg 3738x4672 file=5718119 symbols=36613467 per_pixel=2.097 output=6998872 passes=1
+x66.jxl 6656x8320 file=5330921 symbols=146904318 per_pixel=2.653 output=26646806 passes=1
+photos/20250112-DSC05674.jpg 4672x5840 file=28619064 symbols=133693950 per_pixel=4.900 output=44167651 passes=2
+photos/20250813-DSC09939.jpg 3653x4566 file=23272508 symbols=81730029 per_pixel=4.900 output=23850672 passes=2
+photos/20251129-DSC01781.jpg 3738x4672 file=21644270 symbols=85573284 per_pixel=4.900 output=21877765 passes=2
+photos/20260112-DSC02710.jpg 3738x4672 file=23426955 symbols=85573284 per_pixel=4.900 output=23562689 passes=2
+photos/20260207-DSC03232.jpg 3738x4672 file=22485232 symbols=85573284 per_pixel=4.900 output=26024825 passes=2
+photos/20260404-DSC05527.jpg 4672x5840 file=23175925 symbols=104934567 per_pixel=3.846 output=31410537 passes=1
+photos/20260411-DSC05818.jpg 3738x4672 file=23508670 symbols=85573284 per_pixel=4.900 output=24274204 passes=2
+photos/20260505-DSC06571.jpg 4672x5840 file=22652599 symbols=100552917 per_pixel=3.685 output=30414478 passes=1
+photos/20260505-DSC06657.jpg 4672x5840 file=29323445 symbols=126204093 per_pixel=4.625 output=38659776 passes=1
+photos/_DSC1686-Enhanced-NR-1.jpg 3738x4672 file=26213782 symbols=85573284 per_pixel=4.900 output=19755393 passes=2
+noise-rgb.png 2000x2500 file=15019730 symbols=24499998 per_pixel=4.900 output=8768417 passes=2
+noise-rgb.png 2000x2500 file=15019730 symbols=24499998 per_pixel=4.900 output=14610549 passes=2
+j33.jpg 7008x8760 file=5718119 symbols=29979567 per_pixel=0.488 output=3697792 passes=1
+```
+
+- **メモリ（Step 3）**: 確保の大きさは変えていないので massif はやり直していない。CLI のピーク RSS（j33、5 回の中央値）は crop 158,736 KB・pad 134,980 KB で、前回（158,900・135,112）と同じ水準（全回分は下の速さの 1 ブロック目）
+- **`budget_batch --log`（x66×20 crop、予算は CLI と同じ物理メモリの 1/2 = 33,525,633,024 B）**: Acquire 20 回、同時に借りる最大数は **旧 13・新 13**、`max_in_use=32905852629 files=20 failed=0` も新旧同じ
+- **速さ（Step 6）**: 利用者によると、**この計測の間マシンは PowerSave モード**で、どれも 1 回目の 2〜3 倍の時間がかかった。旧と新は同じ条件で交互に測っているので、比で判定する。
+  開始時と終了時の `free -g` の available は 49・51。5 件はすべて 5% 以内（5 件とも新のほうが速い）、2 パスの写真は +6.0% 以内（関門は +20%）。ノイズは記録だけ:
+
+| 件 | 旧 秒 | 新 秒 | 新 / 旧 | 旧 RSS (KB) | 新 RSS (KB) |
+|---|---|---|---|---|---|
+| j33-crop | 0.47 | 0.39 | -17.0% | 216,732 | 158,736 |
+| j33-pad | 1.81 | 2.02 | +11.6% | 731,028 | 134,980 |
+| x33x8-crop | 9.90 | 9.34 | -5.7% | 6,789,584 | 6,808,856 |
+| x66x4-crop | 15.61 | 15.58 | -0.2% | 7,878,584 | 7,833,316 |
+| j33x20-crop | 3.06 | 2.71 | -11.4% | 3,800,692 | 2,399,080 |
+| j33x20-pad | 8.29 | 5.67 | -31.6% | 13,413,256 | 2,483,812 |
+| x66x20-crop | 47.47 | 46.31 | -2.4% | 22,002,248 | 22,214,640 |
+| 20250112-DSC05674.jpg-q100 | 4.15 | 4.02 | -3.1% | 342,220 | 217,816 |
+| 20250813-DSC09939.jpg-q100 | 1.97 | 1.87 | -5.1% | 201,548 | 169,452 |
+| 20251129-DSC01781.jpg-q100 | 2.40 | 2.52 | +5.0% | 210,712 | 174,456 |
+| 20260112-DSC02710.jpg-q100 | 2.43 | 2.53 | +4.1% | 210,968 | 176,404 |
+| 20260207-DSC03232.jpg-q100 | 1.80 | 1.87 | +3.9% | 210,864 | 175,176 |
+| 20260411-DSC05818.jpg-q100 | 1.87 | 1.91 | +2.1% | 210,800 | 176,288 |
+| _DSC1686-Enhanced-NR-1.jpg-q100 | 1.84 | 1.95 | +6.0% | 210,972 | 178,972 |
+| noise-rgb.png-q90 | 0.45 | 0.43 | -4.4% | 64,508 | 44,524 |
+| noise-rgb.png-q100 | 0.50 | 0.41 | -18.0% | 66,836 | 44,256 |
+
+  j33 の 1 枚の pad（+11.6%）は判定する 5 件に入っていない（j33×20 の pad は −31.6%）。PowerSave で測り直すことは利用者と相談のうえでしなかった
+
+```
+               total        used        free      shared  buff/cache   available
+Mem:              62          12          27           5          28          49
+Swap:              7           0           7
+               total        used        free      shared  buff/cache   available
+Mem:              62          12          27           5          28          49
+Swap:              7           0           7
+               total        used        free      shared  buff/cache   available
+Mem:              62          12          27           5          28          49
+Swap:              7           0           7
+j33-crop old 216732 0.49 0
+j33-crop new 159220 0.39 0
+j33-crop old 216764 0.47 0
+j33-crop new 159168 0.38 0
+j33-crop old 216308 0.47 0
+j33-crop new 158736 0.39 0
+j33-crop old 216772 0.47 0
+j33-crop new 158708 0.39 0
+j33-crop old 216568 0.49 0
+j33-crop new 158648 0.39 0
+j33-pad old 730836 1.23 0
+j33-pad new 134740 0.81 0
+j33-pad old 731028 1.25 0
+j33-pad new 135172 0.81 0
+j33-pad old 730688 1.81 0
+j33-pad new 134852 2.02 0
+j33-pad old 731492 2.95 0
+j33-pad new 135088 2.03 0
+j33-pad old 731264 3.25 0
+j33-pad new 134980 2.17 0
+               total        used        free      shared  buff/cache   available
+Mem:              62          12          27           5          27          49
+Swap:              7           0           7
+x33x8-crop old 6786152 10.70 0
+x33x8-crop new 6842568 10.07 0
+x33x8-crop old 6878472 9.90 0
+x33x8-crop new 6808856 9.34 0
+x33x8-crop old 6789584 10.10 0
+x33x8-crop new 6816732 9.12 0
+x33x8-crop old 6781624 9.53 0
+x33x8-crop new 6775764 8.92 0
+x33x8-crop old 6809564 9.63 0
+x33x8-crop new 6767536 9.56 0
+x66x4-crop old 7889912 17.10 0
+x66x4-crop new 7879876 15.83 0
+x66x4-crop old 7887372 18.27 0
+x66x4-crop new 7803856 16.21 0
+x66x4-crop old 7878584 15.55 0
+x66x4-crop new 7804116 15.58 0
+x66x4-crop old 7860720 15.61 0
+x66x4-crop new 7833316 14.97 0
+x66x4-crop old 7871936 14.27 0
+x66x4-crop new 7835732 14.66 0
+j33x20-crop old 3758140 3.06 0
+j33x20-crop new 2550532 2.62 0
+j33x20-crop old 3811248 3.16 0
+j33x20-crop new 2399080 2.96 0
+j33x20-crop old 3885344 3.12 0
+j33x20-crop new 2416892 2.71 0
+j33x20-crop old 3800692 3.06 0
+j33x20-crop new 2342684 2.74 0
+j33x20-crop old 3774068 3.03 0
+j33x20-crop new 2224660 2.65 0
+j33x20-pad old 13408852 7.54 0
+j33x20-pad new 2518592 5.18 0
+j33x20-pad old 13484196 8.38 0
+j33x20-pad new 2505916 5.69 0
+j33x20-pad old 13413256 8.29 0
+j33x20-pad new 2482520 5.67 0
+j33x20-pad old 13370912 8.35 0
+j33x20-pad new 2483812 5.61 0
+j33x20-pad old 13515604 8.19 0
+j33x20-pad new 2470132 5.71 0
+x66x20-crop old 22531828 45.97 0
+x66x20-crop new 21873444 44.09 0
+x66x20-crop old 22015896 47.64 0
+x66x20-crop new 21925444 46.31 0
+x66x20-crop old 22002248 47.47 0
+x66x20-crop new 23385744 63.10 0
+x66x20-crop old 21317460 50.51 0
+x66x20-crop new 22214640 44.39 0
+x66x20-crop old 21287976 47.07 0
+x66x20-crop new 22274724 46.53 0
+               total        used        free      shared  buff/cache   available
+Mem:              62          13          23           5          30          48
+Swap:              7           0           7
+               total        used        free      shared  buff/cache   available
+Mem:              62          13          23           5          30          48
+Swap:              7           0           7
+20250112-DSC05674.jpg-q100 old 342424 3.47 0
+20250112-DSC05674.jpg-q100 new 218312 3.19 0
+20250112-DSC05674.jpg-q100 old 342088 2.93 0
+20250112-DSC05674.jpg-q100 new 217816 3.92 0
+20250112-DSC05674.jpg-q100 old 342220 8.01 0
+20250112-DSC05674.jpg-q100 new 218084 9.42 0
+20250112-DSC05674.jpg-q100 old 342220 4.33 0
+20250112-DSC05674.jpg-q100 new 217732 4.10 0
+20250112-DSC05674.jpg-q100 old 342324 4.15 0
+20250112-DSC05674.jpg-q100 new 217768 4.02 0
+20250813-DSC09939.jpg-q100 old 201452 2.39 0
+20250813-DSC09939.jpg-q100 new 169828 2.40 0
+20250813-DSC09939.jpg-q100 old 201564 2.38 0
+20250813-DSC09939.jpg-q100 new 169132 2.49 0
+20250813-DSC09939.jpg-q100 old 201520 1.97 0
+20250813-DSC09939.jpg-q100 new 169696 1.77 0
+20250813-DSC09939.jpg-q100 old 201548 1.76 0
+20250813-DSC09939.jpg-q100 new 169224 1.79 0
+20250813-DSC09939.jpg-q100 old 201676 1.77 0
+20250813-DSC09939.jpg-q100 new 169452 1.87 0
+20251129-DSC01781.jpg-q100 old 210812 1.68 0
+20251129-DSC01781.jpg-q100 new 174092 1.81 0
+20251129-DSC01781.jpg-q100 old 210712 1.79 0
+20251129-DSC01781.jpg-q100 new 174456 5.05 0
+20251129-DSC01781.jpg-q100 old 210852 5.17 0
+20251129-DSC01781.jpg-q100 new 174640 6.11 0
+20251129-DSC01781.jpg-q100 old 210200 3.68 0
+20251129-DSC01781.jpg-q100 new 174480 2.52 0
+20251129-DSC01781.jpg-q100 old 210644 2.40 0
+20251129-DSC01781.jpg-q100 new 174328 2.48 0
+20260112-DSC02710.jpg-q100 old 211160 2.48 0
+20260112-DSC02710.jpg-q100 new 176048 2.66 0
+20260112-DSC02710.jpg-q100 old 210976 2.45 0
+20260112-DSC02710.jpg-q100 new 176448 2.53 0
+20260112-DSC02710.jpg-q100 old 210968 2.42 0
+20260112-DSC02710.jpg-q100 new 176404 2.58 0
+20260112-DSC02710.jpg-q100 old 210820 2.43 0
+20260112-DSC02710.jpg-q100 new 176404 2.06 0
+20260112-DSC02710.jpg-q100 old 210604 1.81 0
+20260112-DSC02710.jpg-q100 new 176032 1.86 0
+20260207-DSC03232.jpg-q100 old 210712 1.80 0
+20260207-DSC03232.jpg-q100 new 175176 1.84 0
+20260207-DSC03232.jpg-q100 old 210948 1.80 0
+20260207-DSC03232.jpg-q100 new 175172 1.95 0
+20260207-DSC03232.jpg-q100 old 210724 1.79 0
+20260207-DSC03232.jpg-q100 new 175668 1.84 0
+20260207-DSC03232.jpg-q100 old 210936 1.92 0
+20260207-DSC03232.jpg-q100 new 175592 1.87 0
+20260207-DSC03232.jpg-q100 old 210864 1.80 0
+20260207-DSC03232.jpg-q100 new 175136 1.97 0
+20260411-DSC05818.jpg-q100 old 211128 1.87 0
+20260411-DSC05818.jpg-q100 new 176080 2.06 0
+20260411-DSC05818.jpg-q100 old 210672 1.86 0
+20260411-DSC05818.jpg-q100 new 176288 1.91 0
+20260411-DSC05818.jpg-q100 old 210952 1.87 0
+20260411-DSC05818.jpg-q100 new 176344 1.91 0
+20260411-DSC05818.jpg-q100 old 210660 1.88 0
+20260411-DSC05818.jpg-q100 new 176568 1.92 0
+20260411-DSC05818.jpg-q100 old 210800 1.85 0
+20260411-DSC05818.jpg-q100 new 176028 1.91 0
+_DSC1686-Enhanced-NR-1.jpg-q100 old 211008 1.93 0
+_DSC1686-Enhanced-NR-1.jpg-q100 new 178644 1.95 0
+_DSC1686-Enhanced-NR-1.jpg-q100 old 210512 1.84 0
+_DSC1686-Enhanced-NR-1.jpg-q100 new 179076 1.95 0
+_DSC1686-Enhanced-NR-1.jpg-q100 old 210728 1.88 0
+_DSC1686-Enhanced-NR-1.jpg-q100 new 179156 1.95 0
+_DSC1686-Enhanced-NR-1.jpg-q100 old 211180 1.84 0
+_DSC1686-Enhanced-NR-1.jpg-q100 new 178972 1.96 0
+_DSC1686-Enhanced-NR-1.jpg-q100 old 210972 1.84 0
+_DSC1686-Enhanced-NR-1.jpg-q100 new 178768 1.95 0
+noise-rgb.png-q90 old 64540 0.46 0
+noise-rgb.png-q90 new 44676 0.43 0
+noise-rgb.png-q90 old 64388 0.46 0
+noise-rgb.png-q90 new 44584 0.43 0
+noise-rgb.png-q90 old 64508 0.45 0
+noise-rgb.png-q90 new 44372 0.42 0
+noise-rgb.png-q90 old 64452 0.45 0
+noise-rgb.png-q90 new 44208 0.43 0
+noise-rgb.png-q90 old 64724 0.44 0
+noise-rgb.png-q90 new 44524 0.42 0
+noise-rgb.png-q100 old 66852 0.50 0
+noise-rgb.png-q100 new 44528 0.41 0
+noise-rgb.png-q100 old 66672 0.50 0
+noise-rgb.png-q100 new 44500 0.41 0
+noise-rgb.png-q100 old 66836 0.49 0
+noise-rgb.png-q100 new 44256 0.41 0
+noise-rgb.png-q100 old 66496 0.51 0
+noise-rgb.png-q100 new 44192 0.41 0
+noise-rgb.png-q100 old 66896 0.49 0
+noise-rgb.png-q100 new 43788 0.40 0
+               total        used        free      shared  buff/cache   available
+Mem:              62          10          26           5          30          51
+Swap:              7           0           7
+               total        used        free      shared  buff/cache   available
+Mem:              62          10          26           5          30          51
+Swap:              7           0           7
+```
+
+#### Step 7: 後片付け
+
+worktree の `$SCRATCH/base`（main `ad1455f`）と `$SCRATCH/t5`（`fe545b4`）を消した。
+
