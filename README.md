@@ -32,14 +32,15 @@ Instagram投稿用の画像一括変換ツール。写真を4:5アスペクト�
 
 #### Windows での AVIF デコーダのビルド
 
-> **未検証**: この手順は設計に基づいて書いたもので、Windows の実機ではまだ試していません。
-> 通らなかった場合は、下の各項目（特に pkg-config とネットワーク）を疑ってください。
-
-Windows では libdav1d を `dav1d-sys` クレートが内部でビルドします（dav1d を git clone し、meson と ninja で静的ライブラリにする）。
-そのため次が要ります。
+Windows では、`dav1d-sys` クレートが libdav1d を内部でビルドします。dav1d を git clone し、meson と ninja で静的ライブラリにします。
+この手順は Windows 11 の実機で確かめました（2026-11-07。`make release` と `jxl_avif_input` が通ることを確認）。
+Developer Command Prompt で開く必要はありません。meson が MSVC を自分で見つけます。
+ビルドには次が要ります。
 
 - meson、ninja、git、NASM（上記）、C コンパイラ（MSVC）
-- **pkg-config の実行ファイル**（内部ビルドの最後で pkg-config を呼ぶため、Windows の標準環境では別途導入が要る）
+  - meson と ninja の導入例: `uv tool install meson` と `uv tool install ninja`（`pip install meson ninja` でもよい）
+- **pkg-config の実行ファイル**。内部ビルドの最後で pkg-config を呼ぶためです。Windows の標準環境には無いので、別途導入します
+  - 例: `winget install bloodrock.pkg-config-lite`。PATH は新しいシェルから有効になります
 - **ビルド時のネットワーク接続**（`code.videolan.org` から dav1d を取得する）
 
 環境変数 `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always` を、**ビルドのたびに**ビルドするシェルで設定します。
@@ -51,6 +52,9 @@ cargo build --release
 ```
 
 `.cargo/config.toml` の `[env]` には置きません。`[env]` は OS で分岐できず、Linux の動的リンクと両立しないためです。
+
+`dav1d-sys` の build.rs が panic して `The pkg-config command could not be found` と出たときは、まず次の 2 つを確かめてください。
+環境変数が設定されていない（この場合はシステムの dav1d を探しに行く）か、pkg-config が PATH に無いかのどちらかです。
 
 ビルドが「pkg-config が dav1d を見つけない」という趣旨のエラーで止まったときは、その表示を信用せず、
 **ビルドログを遡って git や meson の失敗を探してください**。`dav1d-sys` のビルドスクリプトは外部コマンドの

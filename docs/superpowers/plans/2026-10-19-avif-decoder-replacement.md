@@ -242,7 +242,7 @@ dumpbin /dependents target\debug\dav1d-probe.exe
 
 Expected: `ok: 64x32` が出る。`dumpbin` の一覧に `dav1d.dll` がない（静的リンク）。
 
-- [ ] **Step 3: 結果を実施メモに記録する**
+- [x] **Step 3: 結果を実施メモに記録する**
 
 「実施メモ / Task 1」に、通ったか、導入したもの（実際に要ったものと版）、Developer Command Prompt の外で通ったか、
 失敗したときのエラーを書く。**Task 6 の README の Windows 手順はこの記録を出典にする**（推測で書かない）。
@@ -813,7 +813,7 @@ Run: `uv run --no-project python core/tests/fixtures/fuzz_avif.py target/debug/e
 Expected: abort・signal・timeout が **0 件**。Ok / Err の件数と種を実施メモ「Task 8: ファズ」に貼る。
 0 件でなければ、そのファイルを残して原因を調べる（完了にしない）
 
-- [ ] **Step 2: 完了条件を確かめる**
+- [x] **Step 2: 完了条件を確かめる**
 
 - `cargo tree -p picture-tool-core -i rav1d` → 空
 - `make check` → exit 0
@@ -862,7 +862,21 @@ Expected: abort・signal・timeout が **0 件**。Ok / Err の件数と種を�
 
 ### Task 1: Windows での内部ビルド
 
-未実施。利用者が Windows で確認できない状況のため、確認なしで進めた（利用者判断 2026-10-19）。README の Windows 手順は spec の記述から書き、未検証と明記した。spec の完了条件「利用者が Windows で `jxl_avif_input` を通す」は未達。
+2026-10-19 の時点では未実施だった。利用者が Windows で確認できない状況だったため、確認せずに Task 4 以降へ進めた（利用者判断）。README の Windows 手順は spec の記述をもとに書き、未検証と明記していた。
+
+**2026-11-07、Windows 実機で確認して通った。** Step 1・2 の probe クレートは作っていない。代わりに本体で
+`make release` と完了条件の `jxl_avif_input` を通しており、probe が確かめる内容（内部ビルド・1 フレームのデコード・静的リンク）はそれで包含される。
+
+- 環境: Windows 11 Pro（10.0.26300）、`13th Gen Intel(R) Core(TM) i9-13900H`、rustc / cargo 1.99.1（MSVC）、Visual Studio 2026 Community（MSVC 14.51.36231）、git、main の `ad1455f`
+- 実際に導入したもの:
+  - meson 1.12.1 と ninja 1.13.2。`uv tool install meson`、`uv tool install ninja` で入れた（`~/.local/bin`）
+  - pkg-config-lite 0.28。`winget install bloodrock.pkg-config-lite` で入れた。winget のコマンドエイリアス（`WinGet\Links`）は作られなかった。実体は `%LOCALAPPDATA%\Microsoft\WinGet\Packages\bloodrock.pkg-config-lite_*\pkg-config-lite-0.28-1\bin`
+  - NASM。導入済みだったが、`%LOCALAPPDATA%\bin\NASM` に PATH が通っていなかった
+- 最初の失敗: `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL` が未設定だった。このため dav1d-sys がシステムの dav1d を pkg-config で探し、`dav1d-sys-0.8.3\build.rs:82` で `The pkg-config command could not be found` の panic になった
+- Developer Command Prompt の外でも通った。Git Bash から `make release` を実行し、`cl` は PATH に無い状態。meson が MSVC を自分で見つけた
+- `make release` は exit 0 だった（cargo の release ビルドは 3m36s）。MSI（`Picture Tool_0.1.0_x64_en-US.msi`）と NSIS（`Picture Tool_0.1.0_x64-setup.exe`）が出力された
+- `cargo test -p picture-tool-core --test jxl_avif_input` は **24 passed**（5.38 秒）。画素一致の `avif_pixels_match_the_recorded_output` を含む。Linux で記録したハッシュが Windows の CPU でも一致した
+- 静的リンクの確認: `dumpbin /dependents` を `picture-tool.exe` と `picture-tool-gui.exe` に当てた。どちらにも `dav1d.dll` は無い
 
 ### Task 2: 差し替え前の確認
 
@@ -934,7 +948,9 @@ Expected: abort・signal・timeout が **0 件**。Ok / Err の件数と種を�
 - `cargo tree -p picture-tool-core -i rav1d` → `error: package ID specification 'rav1d' did not match any packages`（rav1d はどこからも引かれていない）
 - `make check` → exit 0
 - `cd gui-frontend && bun run e2e` → 110 passed（2.0m）
-- **未実施**: push して CI（内部ビルドを含む）が通ること / 利用者が Windows で `jxl_avif_input` を通すこと（Task 1 と同じ理由で未実施）。画素一致が Windows の CPU でも同じハッシュになるかは未確認
+- 2026-10-19 の時点では、次の 2 つが未実施だった: push して CI（内部ビルドを含む）が通ること / 利用者が Windows で `jxl_avif_input` を通すこと
+- **CI**: その後 main への push で通っている（例: run 40657569040、2026-10-28、`ad1455f`、success）
+- **Windows**: 2026-11-07 に 24 passed。画素一致のハッシュも一致した（実施メモ「Task 1」）。これで spec の完了条件はすべて満たした
 
 ### spec と食い違った点
 
@@ -944,4 +960,4 @@ Expected: abort・signal・timeout が **0 件**。Ok / Err の件数と種を�
 - **crash.avif の位置**: spec は frame OBU ペイロード先頭の 2 バイト（spike では 299・300）。今のベース（Pillow 12.3.0 / libavif 1.4.2）ではどちらも `Ok` で、abort するのはタイルデータの書き換え（340・341、元 0x18,0xEF）。同じ rav1d `decode.rs:4997` の箇所で落ちる。crash.avif はタイルデータにした
 - **アルファの寸法の検査**: spec どおり幅と高さの両方を比べる。avif-decode は行の幅だけを比べていた（高さが違っても Err にならず残りの行は仮置きのアルファ）。意図した違いで、正常なファイルには影響しない
 - **`drain` の後段エラー**: 既に 1 枚取れた後に `get_picture` が `Again` 以外のエラーを返すと `Err` にする（avif-decode は取れていた最後の 1 枚を `Ok` で返していた）。spec「dav1d が返す他のエラーはすべて `Err`」どおりで、壊れた後段レイヤーを黙って返さないため意図どおり
-- **Windows の確認（Task 1）は未実施**（利用者判断）。spec の完了条件は未達
+- **Windows の確認（Task 1）は本体より先にやる予定だったが、後回しにした**（利用者判断）。2026-11-07 に本体で確認して通った。probe クレートは作っていない（実施メモ「Task 1」）
