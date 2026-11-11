@@ -390,8 +390,8 @@ fn write_inner(path: &Path, values: &EditableMetadata) -> Result<Vec<String>> {
 /// XMP パケットは **`little_exif` を通す前の原本から**取り出す。順序を逆にすると、
 /// EXIF の書き込みが XMP セグメントに何をするかに依存してしまう。
 fn build(original: &[u8], values: &EditableMetadata) -> Result<Vec<u8>> {
-    // 写真 1 枚が数十 MB になりうるので、原本の複製は 2 つに抑える
-    // （`buffer` は Exif の書き込み先を兼ねる）
+    // 写真 1 枚が数十 MB になりうる。ここで作る原本の複製は `buffer`（Exif の
+    // 書き込み先を兼ねる）と `jpeg` の 2 つで、戻り値の `to_vec` がもう 1 つ足す
     let mut buffer = original.to_vec();
     let jpeg = Jpeg::from_bytes(Bytes::from(original.to_vec())).context("JPEG として読めません")?;
     let packet = match xmp::extract(&jpeg)

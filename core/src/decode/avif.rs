@@ -97,6 +97,16 @@ pub(super) fn read_layout(mut r: impl Read + Seek) -> Result<Layout> {
             _ => {}
         }
     }
+    // 変換は 1 個ごとに画像全体を作り直す。MIAF は irot / imir を各 1 個までとするので、
+    // それを超えるファイルは読まない（数 KB の ipma で処理時間を際限なく増やせる）
+    let rotations = transforms
+        .iter()
+        .filter(|t| matches!(t, Transform::Rotate(_)))
+        .count();
+    ensure!(
+        rotations <= 1 && transforms.len() - rotations <= 1,
+        "AVIF primary item has more than one rotation or mirror"
+    );
     let (width, height) = size.context("AVIF primary item has no size (ispe)")?;
     Ok(Layout {
         width,
@@ -350,6 +360,42 @@ mod tests {
         assert!(read_layout(std::io::Cursor::new(no_ispe)).is_err());
         let no_meta = [boxed(b"ftyp", b"avif\0\0\0\0"), boxed(b"mdat", b"")].concat();
         assert!(read_layout(std::io::Cursor::new(no_meta)).is_err());
+    }
+
+    /// 仕様: 1 つの項目に付く `irot` / `imir` は各 1 個まで（MIAF）。変換は 1 個ごとに
+    /// 画像全体を作り直すので、個数を縛らないと小さなファイルで処理時間を増幅できる
+    #[test]
+    fn repeated_rotations_or_mirrors_are_an_error() {
+        let pitm = || full_box(b"pitm", 0, 0, &[0, 1]);
+        // 項目 1 に、性質 `indices` を結びつける
+        let ipma = |indices: &[u8]| {
+            let mut body = [&1u32.to_be_bytes()[..], &[0, 1, indices.len() as u8]].concat();
+            body.extend(indices);
+            full_box(b"ipma", 0, 0, &body)
+        };
+        // 性質: 1=ispe 2=irot 3=imir
+        let ipco = [ispe(64, 32), boxed(b"irot", &[1]), boxed(b"imir", &[1])];
+
+        // 前提: 各 1 個なら読める
+        assert!(
+            read_layout(std::io::Cursor::new(file(
+                pitm(),
+                &ipco,
+                &[ipma(&[1, 2, 3])]
+            )))
+            .is_ok()
+        );
+
+        for indices in [&[1, 2, 2][..], &[1, 3, 3], &[1, 2, 3, 2]] {
+            let data = file(pitm(), &ipco, &[ipma(indices)]);
+            assert!(
+                read_layout(std::io::Cursor::new(data)).is_err(),
+                "{indices:?} が読めてしまう"
+            );
+        }
+        // 複数の ipma に分けて書いても同じ
+        let split = file(pitm(), &ipco, &[ipma(&[1, 2]), ipma(&[2])]);
+        assert!(read_layout(std::io::Cursor::new(split)).is_err());
     }
 
     const TEMPORAL_DELIMITER: &[u8] = &[0x12, 0x00];

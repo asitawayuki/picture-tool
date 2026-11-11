@@ -261,6 +261,9 @@
     // 選択は常に現在のフォルダー内に閉じる。SelectionList を廃止したので
     // 画面外の選択を可視化・解除する窓口がもう無い（spec §3-2 / §5-1）
     selectedPaths.clear();
+    // 前のフォルダーの一覧は応答を待たずに消す。残しておくと、待っている間に
+    // 押した写真が新しいフォルダーの選択・編集対象として持ち越される
+    images = [];
     // 初回 1 画面分の目安。正確な可視枚数は PhotoGrid が出すが、
     // ここでは「上から順に流す枚数」の見積もりで足りる
     thumbnails.resetForFolder(30);
@@ -273,6 +276,30 @@
       if (token !== listImagesToken) return;
       images = [];
       toast.error(`フォルダーを開けませんでした: ${describeError(e)}`);
+    }
+  }
+
+  /**
+   * 変換の後に一覧を読み直す。元ファイルを消す設定なら写真が減り、
+   * 出力先が同じフォルダーなら増える。フォルダーは変わっていないので、
+   * 残っている写真の選択・フォーカスは保ち、消えた写真の分だけ外す
+   */
+  async function refreshFolder() {
+    if (currentFolder === "") return;
+    const token = ++listImagesToken;
+    try {
+      const result = await listImages(currentFolder);
+      if (token !== listImagesToken) return;
+      images = result;
+      const present = new Set(result.map((img) => img.path));
+      for (const path of [...selectedPaths]) {
+        if (!present.has(path)) selectedPaths.delete(path);
+      }
+      if (focusedPath !== null && !present.has(focusedPath)) focusedPath = null;
+      if (editingPath !== null && !present.has(editingPath)) editingPath = null;
+    } catch (e) {
+      if (token !== listImagesToken) return;
+      toast.error(`フォルダーを読み直せませんでした: ${describeError(e)}`);
     }
   }
 
@@ -527,7 +554,10 @@
     requested={convert.result.requested}
     response={convert.result.response}
     cancelled={convert.result.cancelled}
-    onClose={convert.dismissResult}
+    onClose={() => {
+      convert.dismissResult();
+      void refreshFolder();
+    }}
   />
 {/if}
 

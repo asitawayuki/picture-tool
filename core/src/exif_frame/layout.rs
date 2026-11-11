@@ -485,48 +485,13 @@ mod tests {
         }
     }
 
-    // 追加テスト: 縮小率20%超でスキップ
+    /// 仕様: 短辺が下限（200px）の写真でもフレームは付く。バーは最小 30px なので
+    /// 縮小は 15% で、打ち切りの 20% に届かない
     #[test]
-    fn excessive_shrink_skips_exif() {
-        // 4:5より少し横長な写真 → Bottomに配置しようとすると余白がほぼゼロ
-        // 短辺*0.06を収めるためには20%以上縮小が必要なケース
-        // 4:5 = 800x1000, short_side = 800, exif_bar = 48px
-        // パディングはゼロなので48px全部縮める必要がある → 48/800 = 6% < 20%
-        // → skip にならない（縮小は正常範囲内）
-        // 正方形 300x300 → 短辺300, exif_bar=18→30(最小), pad_h = 4:5のpadding = 375-300 = 75 >= 30
-        // → shrinkは不要 → skip にならない
-        // では非常に縦長な写真でRightに配置する場合は?
-        // 200x2000 → short=200, exif_bar=12→30
-        // fit_to_4_5: w*5=1000 < h*4=8000 → 縦長基準
-        // canvas_h=2000, canvas_w=1600 → pad_w=1400 >> 30 → shrinkなし
-        // スキップされるケースを作るには...
-        // ほぼ正方形で exif bar が相対的に大きいケース:
-        // 4:5ほぼピッタリな縦長画像: 400x500 short=400, exif=24→30
-        // fit_to_4_5: 400*5=2000 == 500*4=2000 → ぴったり4:5
-        // → pad_h = 0, pad_w = 0 → 30px不足
-        // shrink_photo_for_exif(400, 500, 30, Bottom) → new_h=470, new_w=376
-        // shrink_ratio = 30/500 = 6% < 20% → skip_exifにはならない
-        // これは正常なので別の方法でテスト: MAX_SHRINK_RATIOを超えるケースは
-        // 実際には fit_to_4_5 が常に写真より大きいキャンバスを返すため
-        // 直接的にテストするのが難しい。代わりにdeficitが大きいことをshrink関数でテスト
+    fn the_smallest_accepted_photo_still_gets_a_frame() {
         let config = crate::exif_frame::ExifFrameConfig::default();
-        // 写真がぴったり4:5 (portrait) で exif bar を入れると20%超縮小が必要なケース:
-        // short_side=200 → min値ギリギリ, exif_bar=12→30px
-        // 200x250がぴったり4:5, pad=0, deficit=30, shrink=30/250=12% < 20% → OK
-        // 実際に20%超になるのは fit_to_4_5 の余白がゼロかつ exif_bar/short_side > 0.2 のとき
-        // EXIF_BAR_RATIO = 0.06 < MAX_SHRINK_RATIO = 0.20 なので
-        // 単純には起こらないが、Bottom配置で縦長写真の場合は
-        // photo_h が基準なので exif_bar/photo_h = 0.06*short_side/photo_h
-        // 縦長(short=w)なら exif_bar = w*0.06, deficit = exif_bar (pad_hがゼロの場合)
-        // shrink = deficit / photo_h = w*0.06 / photo_h
-        // w << photo_h の極端な縦長写真ならこの比は小さい
-        // 現実的に20%超のshrinkが起きるケースは存在しないかもしれないが
-        // コードパスとして処理は正しいことを確認
+        // 200x250 はぴったり 4:5 で余白が無く、バーの 30px をすべて縮小で作る
         let result = calculate_pad_exif_layout(200, 250, &config);
-        // 200x250はぴったり4:5、portait → Right配置
-        // pad_w=0, exif_bar=12→30, deficit=30
-        // shrink_photo_for_exif(200,250,30,Right) → new_w=170, new_h=213
-        // shrink_ratio = 30/200 = 15% < 20% → skip にならない
         assert!(
             !result.skip_exif,
             "200x250 should not skip exif (shrink is within 20%)"

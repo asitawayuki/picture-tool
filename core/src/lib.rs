@@ -466,8 +466,9 @@ fn process_image_unbudgeted(
     let exif = match read_exif_info(input_path) {
         Ok(info) => info,
         Err(e) => {
-            // 「EXIF が無い」は read_exif_info が default を返す正常系。
-            // ここに来るのは破損・I/O エラーなので黙って握りつぶさない。
+            // 「EXIF が無い」「EXIF を解析できない」は read_exif_info が default を返す。
+            // ここに来るのはファイルを開けない・形式を判定できない場合だけなので、
+            // 黙って握りつぶさない（壊れた EXIF は下の output_exif::load が警告する）。
             warnings.push(format!(
                 "Failed to read EXIF from {}: {}",
                 input_path.display(),
@@ -594,7 +595,8 @@ fn process_image_unbudgeted(
         }
     });
 
-    let max_size_bytes = config.max_size_mb * 1024 * 1024;
+    // 換算は見積もりと同じ `max_bytes` に任せる（別に掛け算すると片方だけ溢れる）
+    let max_size_bytes = usize::try_from(max_bytes(config)).unwrap_or(usize::MAX);
     let encoded = converted.with_pixels(|pixels| {
         encode::encode_within_size_limit(
             pixels,
@@ -1937,6 +1939,26 @@ mod tests {
             result.final_size_mb,
             result.final_quality
         );
+    }
+
+    /// 仕様: 上限が大きいほど品質は下がらない。`validate_config` は上限の上側を
+    /// 縛らないので、バイトへの換算で溢れる値でも「上限なし」と同じに振る舞う
+    #[test]
+    fn an_enormous_size_limit_never_lowers_the_quality() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let input = dir.path().join("small.jpg");
+        create_test_image(&input, 400, 500);
+
+        let config = ProcessingConfig {
+            max_size_mb: usize::MAX,
+            ..test_config()
+        };
+        let result = process_image(&input, out.path(), &config, None, None).unwrap();
+
+        // `final_quality` は品質を下げたときだけ `Some`
+        assert_eq!(result.final_quality, None);
+        assert!(!result.size_limit_exceeded);
     }
 
     // =========================================================

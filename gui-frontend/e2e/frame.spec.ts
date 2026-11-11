@@ -98,8 +98,11 @@ test.describe("フレームモード", () => {
 
   test("組み込みプリセットは削除も改名もできない", async ({ page }) => {
     // 組み込みはユーザーファイルが無くても常に存在する必要がある
+    // 前提条件: 一覧が描かれていること。描かれる前は削除ボタンが無いのが当たり前
+    const builtin = page.getByRole("button", { name: "default", exact: true });
+    await expect(builtin).toBeVisible();
     await expect(page.getByRole("button", { name: "default を削除" })).toHaveCount(0);
-    await page.getByRole("button", { name: "default", exact: true }).dblclick();
+    await builtin.dblclick();
     await expect(page.getByRole("textbox", { name: "プリセット名" })).toHaveCount(0);
   });
 

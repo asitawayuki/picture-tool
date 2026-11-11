@@ -104,7 +104,9 @@ export function createConvertRun() {
       let disposed = false;
 
       listen<ProgressPayload>("processing-progress", (event) => {
-        progress = event.payload;
+        // イベントは invoke の応答とは別の経路で届く。変換が終わった後に届いた分を
+        // 受けると、閉じられない進捗ダイアログが残る
+        if (processing) progress = event.payload;
       })
         .then((fn) => {
           if (disposed) fn();

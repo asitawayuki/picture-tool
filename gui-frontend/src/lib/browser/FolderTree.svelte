@@ -96,22 +96,15 @@
     node.expanded = true;
   }
 
-  function toggleNode(node: TreeNode) {
-    if (node.expanded) {
-      node.expanded = false;
-      return;
-    }
-    // 前回失敗したノードは再度開いた時にやり直す
-    if (node.error !== null) node.children = null;
-    expandNode(node);
-  }
-
   function selectFolder(node: TreeNode) {
     // ハイライトは自分の state ではなく currentFolder（親から渡る、guarded 済みの
     // 実際の選択結果）から導く。ここで先に自分の state を動かすと、
     // onSelectFolder がガードでキャンセルされてもハイライトだけ移ってしまう
     onSelectFolder(node.entry.path);
-    if (!node.expanded) toggleNode(node);
+    // 前回失敗したノードは、もう一度押したときにやり直す。失敗しても
+    // expanded は立つので、expanded だけを見ると二度と読み直せない
+    if (node.error !== null) node.children = null;
+    if (!node.expanded || node.children === null) expandNode(node);
   }
 
   function getFolderName(path: string): string {

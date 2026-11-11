@@ -14,7 +14,9 @@ use tauri_plugin_store::StoreExt;
 /// 各コマンドはこの関数を通したパスだけを触る。理由は `security` モジュール参照。
 ///
 /// フォルダーツリーの子を返す。**ファイルは返さない**（ツリーが使わない）。
-#[tauri::command]
+// `async` を付けないコマンドはメインスレッドで走る。応答しないネットワーク
+// ドライブを開くとウィンドウごと固まるので、ファイルを触るものはスレッドプールへ回す
+#[tauri::command(async)]
 pub fn list_directory(path: String) -> Result<Vec<FolderEntry>, String> {
     let dir = security::existing_dir(&path)?;
 
@@ -54,7 +56,7 @@ pub fn list_directory(path: String) -> Result<Vec<FolderEntry>, String> {
     Ok(entries)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_drives() -> Result<Vec<String>, String> {
     #[cfg(target_os = "windows")]
     {
@@ -518,7 +520,7 @@ fn confirm_delete_originals(app_handle: &tauri::AppHandle, inputs: &[PathBuf]) -
 const FAVORITES_STORE: &str = "favorites.json";
 const FAVORITES_KEY: &str = "favorites";
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_favorites(app_handle: tauri::AppHandle) -> Result<Vec<String>, String> {
     let store = app_handle
         .store(FAVORITES_STORE)
@@ -533,7 +535,7 @@ pub fn load_favorites(app_handle: tauri::AppHandle) -> Result<Vec<String>, Strin
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_favorites(app_handle: tauri::AppHandle, favorites: Vec<String>) -> Result<(), String> {
     // 保存するのは実在するディレクトリの実体パスだけ。
     let validated: Vec<String> = favorites

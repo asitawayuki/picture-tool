@@ -166,7 +166,10 @@ mod tests {
     fn max_width_rounds_down_at_the_smallest_accepted_value() {
         // 下限は 4。5 は 4 へ落ちる（切り上げると指定値を超えてしまう）
         let warning = max_width_warning(ConversionMode::Pad, Some(5)).expect("5 は 4 へ落ちる");
-        assert!(warning.contains('4'), "実効値を示す: {warning}");
+        assert!(
+            warning.contains("rounded down to 4 ("),
+            "実効値を示す: {warning}"
+        );
     }
 
     #[test]
