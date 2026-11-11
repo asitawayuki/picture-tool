@@ -84,7 +84,7 @@ impl SymbolStream {
     /// 塊の一覧（外側の `Vec`）を伸ばすなら、その増分も数える（伸ばす量はここで決めて `reserve_exact` する）。
     /// 残りに 1 シンボルも入らなければ `None`
     fn new_chunk(&mut self, budget: &mut Budget) -> Option<Vec<Symbol>> {
-        let remaining = budget.limit - budget.allocated;
+        let remaining = budget.limit.saturating_sub(budget.allocated);
 
         let outer = self.chunks.capacity();
         let outer_growth = if self.chunks.len() == outer {

@@ -174,6 +174,7 @@ make test-frontend  # フロントエンドの単体テスト（bun test）
 picture-tool-rust/
 ├── core/           # 画像処理ライブラリ（CLI/GUI共有）
 ├── cli/            # CLIバイナリ
+├── jpeg/           # 取り込んだ jpeg-encoder 0.7.1（改変版）
 ├── gui/            # Tauri v2 バックエンド
 ├── gui-frontend/   # Svelte 5 フロントエンド
 └── Makefile
