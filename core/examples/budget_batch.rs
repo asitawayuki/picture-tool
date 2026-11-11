@@ -15,7 +15,8 @@
 //!   `--exif-frame` は既定のフレーム設定と既定の素材
 //!
 //! CLI はプロセス全体の予算（物理メモリの半分）しか使わないので、8GB の PC 相当の予算で測るにはこれを使う。
-//! 結果は `docs/superpowers/plans/2026-10-28-memory-budget.md` の実施メモにある。
+//! 結果は `docs/superpowers/plans/2026-10-28-memory-budget.md` の実施メモと、
+//! `docs/superpowers/plans/2026-10-28-jpeg-encode-memory.md` の実施メモ「Task 8」にある。
 
 use picture_tool_core::exif_frame::{AssetDirs, ExifAssets, ExifFrameConfig};
 use picture_tool_core::{

@@ -553,7 +553,7 @@ spec「完了の確かめ方」1・2・4。**結果はすべて実施メモに�
 
 ### Task 4
 
-- `SYMBOL_BYTES_PER_100_PIXELS` は仮の 150（Task 5 の計測で決める）。`symbol_limit(pixels)` は `pixels × 150 ÷ 100` を `u128` で計算して切り捨て、`usize` に飽和する。
+- `SYMBOL_BYTES_PER_100_PIXELS` は仮の 150（Task 5 の計測で決める。最終値 490 は Task 5 を参照）。`symbol_limit(pixels)` は `pixels × 150 ÷ 100` を `u128` で計算して切り捨て、`usize` に飽和する。
 - `encode_jpeg` → `encode_jpeg_with_report` → `encode_with_limit(.., limit)`（テストと計測の `unlimited` が上限を変えるために分けた。`encode_jpeg_with_report_unlimited` は `usize::MAX` を渡す薄い入口）。
 - `measure_encode` は `process_image_unbudgeted` と同じ順（probe → 開く → 向き → 白で `flatten_alpha` → モード）。`max_width` の縮小は含めない（原寸のまま測る）。
   向きは `read_exif_info` が失敗したら適用しない（警告は捨てる。計測用）。

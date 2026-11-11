@@ -10,7 +10,7 @@
 //! 代わりに縦横両方の向きで見積もり、大きいほうを取る。JPEG XL・AVIF の寸法は向き適用後。
 //!
 //! 係数の根拠は `docs/superpowers/plans/2026-10-28-memory-budget.md` の実施メモ「Task 3」の計測
-//! （エンコーダの項は `docs/superpowers/plans/2026-10-28-jpeg-encode-memory.md` の実施メモ「Task 5」）。
+//! （エンコーダの項は `docs/superpowers/plans/2026-10-28-jpeg-encode-memory.md` の実施メモ「Task 5」「Task 8」）。
 //! 再計測には `core/examples/jxl_alloc_probe.rs`・`core/examples/encode_probe.rs`・
 //! `core/examples/budget_batch.rs` を使う。
 

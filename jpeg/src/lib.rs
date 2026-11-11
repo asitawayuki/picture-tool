@@ -13,6 +13,7 @@
 //! - 経過を返す `Encoder::encode_image_with_report`・`Encoder::encode_with_report` と `EncodeReport` を足した
 //!   （`encode_image`・`encode` はこれらを呼ぶ）
 //! - シンボル列の上限 `Encoder::set_symbol_limit`（既定は上限なし）を足した。超えると 2 パスに切り替える（出力は同じ）
+//! - 上流の `writer.rs` の `write_bits` に `#[inline(always)]` を足した（2 パスの写真の速さのため。出力は同じ）
 //! - `impl ImageBuffer for &T` と、1 成分ぶんの行を作る `ImageBuffer::fill_buffer`（既定の実装つき。
 //!   `RgbImage`・`RgbaImage`・`BgrImage`・`BgraImage` は書く成分だけを足すよう上書き）を足した
 //!
