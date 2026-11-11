@@ -456,7 +456,7 @@ spec「完了の確かめ方」1・2・4。**結果はすべて実施メモに�
   - `README.md` のライセンス（258 行目付近）: `jpeg-encoder` 0.7.1 を `jpeg/` に取り込んで改変していること、そのライセンス（`(MIT OR Apache-2.0) AND IJG`、`jpeg/LICENSE-*`）と IJG の一文
   - `core/src/encode/mod.rs` 冒頭: 取り込んだエンコーダを使うこと、シンボル列の上限 `c` と 2 パス、出力を塊で持つこと、pad は `PaddedRgb` を渡すこと
   - `estimate.rs` 冒頭: 係数の根拠に本計画の実施メモ「Task 5」「Task 8」を足し、再計測に `core/examples/encode_probe.rs` を足す
-  - `jpeg/src/lib.rs` 冒頭の変更点の一覧が、Task 2・3 で足したもの（新しい経路・`EncodeReport`・`set_symbol_limit`・`fill_buffer`・`&T` の `ImageBuffer`）を含むこと
+  - `jpeg/src/lib.rs` 冒頭の変更点の一覧が、Task 2・3 で足したもの（新しい経路・`EncodeReport`・`set_symbol_limit`・`fill_buffer`・`&T` の `ImageBuffer`）を含むこと。加えて Task 9 Step 6 で上流の `writer.rs` の `write_bits` に足した `#[inline(always)]`（`1948c32`）
   - メモリ予算 spec の「やらないこと」の該当行（725MB の件）から本 spec へのリンク
   - 本 spec 冒頭の「状態」を「実装済み（計画: 本計画へのリンク）」にする
   - `docs/README.md`: 現行仕様の表の先頭に本 spec、直近の実装計画の表の先頭に本計画を、既存の行と同じ粒度で足す
