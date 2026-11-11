@@ -1,0 +1,16 @@
+[package]
+name = "picture-tool-jpeg"
+version = "0.1.0"
+edition = "2024"
+description = "vstroebel/jpeg-encoder 0.7.1 を取り込んだ JPEG エンコーダ（picture-tool 用）"
+# 取り込み元は (MIT OR Apache-2.0) と IJG（量子化・Huffman 周りの IJG 由来部分）。
+# ワークスペースの MIT を継承しない
+license = "(MIT OR Apache-2.0) AND IJG"
+
+[features]
+default = ["std"]
+std = []
+
+[dev-dependencies]
+# 出力のバイト一致を比べる基準（取り込んだ版そのもの）
+jpeg-encoder = "=0.7.1"

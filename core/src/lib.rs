@@ -440,7 +440,13 @@ fn convert_work(
         exif_frame: exif_frame_config.is_some()
             && assets.is_some()
             && config.mode == ConversionMode::Pad,
+        max_bytes: max_bytes(config),
     }
+}
+
+/// 採用候補の大きさの上限（`max_size_mb` をバイトに）。見積もりの採用候補の項を押さえる
+fn max_bytes(config: &ProcessingConfig) -> u64 {
+    (config.max_size_mb as u64).saturating_mul(1024 * 1024)
 }
 
 /// [`process_image`] の借りない版
@@ -520,7 +526,7 @@ fn process_image_unbudgeted(
     // move しないと原寸の画像がエンコード（最も長い区間）の間も残り、並列処理では
     // その分がコア数倍になる
     let converted = match (config.mode, img) {
-        (ConversionMode::Crop, img) => convert_aspect_ratio_crop(img),
+        (ConversionMode::Crop, img) => Converted::Image(convert_aspect_ratio_crop(img)),
         (ConversionMode::Pad, img) => {
             if let (Some(ef_config), Some(assets)) = (exif_frame_config, assets) {
                 match exif_frame::render_exif_frame(
@@ -533,13 +539,14 @@ fn process_image_unbudgeted(
                     Ok(framed) => {
                         // core は自ら出力しない。フレームを諦めた等の事象は呼び出し元へ運ぶ。
                         warnings.extend(framed.warnings);
-                        framed.image
+                        Converted::Image(framed.image)
                     }
                     Err(e) => {
                         warnings.push(format!(
                             "Exif frame failed, falling back to pad only: {}",
                             e
                         ));
+                        // フレームなしの pad と同じく、キャンバスを作らずに行を都度作る経路に渡す
                         convert_aspect_ratio_pad(img, config.bg_color)
                     }
                 }
@@ -547,15 +554,21 @@ fn process_image_unbudgeted(
                 convert_aspect_ratio_pad(img, config.bg_color)
             }
         }
-        (ConversionMode::Quality, img) => img,
+        (ConversionMode::Quality, img) => Converted::Image(img),
     };
 
     // 最終: crop には前段が無いのでここがすべてを担う。pad では no-op になるが、
     // それはレイアウト実装に依存した不変条件なので、契約としてモードを問わず適用する。
     // 比較だけなので効いていないときの実行コストは無い（spec §4）。
+    // pad でこれが効くときは、今と同じキャンバスを画素として作ってから縮める
+    // （写真だけを縮めてから置くと画素が変わる / spec 2026-10-28 §2）。
     let converted = match target {
         Some((target_w, target_h)) if converted.width() > target_w => {
-            converted.resize_exact(target_w, target_h, image::imageops::FilterType::Lanczos3)
+            Converted::Image(converted.into_image().resize_exact(
+                target_w,
+                target_h,
+                image::imageops::FilterType::Lanczos3,
+            ))
         }
         _ => converted,
     };
@@ -582,15 +595,17 @@ fn process_image_unbudgeted(
     });
 
     let max_size_bytes = config.max_size_mb * 1024 * 1024;
-    let encoded = encode::encode_within_size_limit(
-        &converted.into_rgb8(),
-        config.quality,
-        max_size_bytes,
-        &encode::Embed {
-            icc: Some(color::srgb_icc()),
-            exif: output_exif.as_deref(),
-        },
-    )?;
+    let encoded = converted.with_pixels(|pixels| {
+        encode::encode_within_size_limit(
+            pixels,
+            config.quality,
+            max_size_bytes,
+            &encode::Embed {
+                icc: Some(color::srgb_icc()),
+                exif: output_exif.as_deref(),
+            },
+        )
+    })?;
     let output_path = write_new_output_file(input_path, output_folder, &encoded.bytes)?;
 
     let final_size_mb = encoded.bytes.len() as f64 / (1024.0 * 1024.0);
@@ -624,6 +639,58 @@ fn process_image_unbudgeted(
         },
         size_limit_exceeded: !encoded.within_limit,
         warnings,
+    })
+}
+
+/// [`measure_encode`] の結果
+#[doc(hidden)]
+pub struct EncodeMeasure {
+    /// エンコードした画像の寸法
+    pub width: u32,
+    pub height: u32,
+    /// 2 パスに入ったか
+    pub two_pass: bool,
+    /// シンボル列の大きさ（バイト）
+    pub symbol_bytes: usize,
+    pub output_bytes: usize,
+}
+
+/// 1 枚をエンコードしてシンボル列と出力の大きさを測る。
+///
+/// 計測用（`core/examples/encode_probe.rs`）。CLI・GUI からは使わない。予算を借りない。
+/// 処理は `process_image_unbudgeted` と同じ順（probe → 開く → 向き → 背景を白として透過を合成 →
+/// モードの変換）で、`Embed::NONE` で書く。`unlimited` ならシンボル列の上限を外す。
+#[doc(hidden)]
+pub fn measure_encode(
+    path: &Path,
+    mode: ConversionMode,
+    quality: u8,
+    unlimited: bool,
+) -> Result<EncodeMeasure> {
+    let header = decode::probe(path)?;
+    let (img, _warnings) = decode::open_with_warnings(path, &header)?;
+    let orientation = read_exif_info(path).ok().and_then(|e| e.orientation);
+    let img = apply_orientation(img, orientation);
+    let img = flatten_alpha(img, BackgroundColor::White);
+    let converted = match mode {
+        ConversionMode::Crop => Converted::Image(convert_aspect_ratio_crop(img)),
+        ConversionMode::Pad => convert_aspect_ratio_pad(img, BackgroundColor::White),
+        ConversionMode::Quality => Converted::Image(img),
+    };
+    let (width, height) = (converted.width(), converted.height());
+    let (bytes, report) = converted.with_pixels(|pixels| {
+        if unlimited {
+            encode::encode_jpeg_with_report_unlimited(pixels, quality, &encode::Embed::NONE)
+        } else {
+            encode::encode_jpeg_with_report(pixels, quality, &encode::Embed::NONE)
+        }
+    })?;
+    Ok(EncodeMeasure {
+        width,
+        height,
+        two_pass: report.two_pass,
+        symbol_bytes: report.symbol_bytes,
+        output_bytes: bytes.len(),
     })
 }
 
@@ -711,6 +778,7 @@ pub fn estimate_conversion(
         mode: config.mode,
         max_width: config.max_width,
         exif_frame: exif_frame && config.mode == ConversionMode::Pad,
+        max_bytes: max_bytes(config),
     };
     Ok(estimate(&decode::probe(path)?, &work))
 }
@@ -822,10 +890,10 @@ pub fn generate_thumbnail_base64(path: &Path, max_dimension: u32) -> Result<Stri
         } else {
             img
         };
-        encode::encode_jpeg(&thumbnail.into_rgb8(), 75, &encode::Embed::NONE)
+        encode::encode_jpeg((&thumbnail.into_rgb8()).into(), 75, &encode::Embed::NONE)
     })?;
 
-    Ok(base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes))
+    Ok(base64::engine::general_purpose::STANDARD.encode(jpeg_bytes.into_vec()))
 }
 
 /// `generate_exif_frame_preview_base64` の結果
@@ -890,10 +958,11 @@ pub fn generate_exif_frame_preview_base64(
 
     let framed =
         exif_frame::render_exif_frame(&source.image, &source.exif, config, bg_color, assets)?;
-    let jpeg_bytes = encode::encode_jpeg(&framed.image.into_rgb8(), 85, &encode::Embed::NONE)?;
+    let jpeg_bytes =
+        encode::encode_jpeg((&framed.image.into_rgb8()).into(), 85, &encode::Embed::NONE)?;
 
     Ok(ExifFramePreview {
-        base64: base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes),
+        base64: base64::engine::general_purpose::STANDARD.encode(jpeg_bytes.into_vec()),
         warnings: framed.warnings,
     })
 }
@@ -933,10 +1002,10 @@ pub fn generate_full_image_base64(path: &Path, max_width: u32, max_height: u32) 
             img
         };
 
-        encode::encode_jpeg(&resized.to_rgb8(), 90, &encode::Embed::NONE)
+        encode::encode_jpeg((&resized.to_rgb8()).into(), 90, &encode::Embed::NONE)
     })?;
 
-    Ok(base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes))
+    Ok(base64::engine::general_purpose::STANDARD.encode(jpeg_bytes.into_vec()))
 }
 
 // --- プライベートヘルパー ---
@@ -986,25 +1055,67 @@ fn convert_aspect_ratio_crop(img: DynamicImage) -> DynamicImage {
 /// 自前計算し、比率差 0.001 未満は素通りしていたため、「pad が作るキャンバス幅」の
 /// 答えが2つあった。`--max-width` の前段スケールはこの値に依存するので、
 /// 食い違うと上限の保証が崩れる（spec 2026-08-12 §4）。
-fn convert_aspect_ratio_pad(img: DynamicImage, bg_color: BackgroundColor) -> DynamicImage {
+///
+/// キャンバスは画素として作らない（[`encode::PaddedRgb`] が行をエンコーダへ都度渡す。
+/// spec 2026-10-28 §2）。
+fn convert_aspect_ratio_pad(img: DynamicImage, bg_color: BackgroundColor) -> Converted {
     let (width, height) = img.dimensions();
     let (new_width, new_height) = exif_frame::layout::fit_to_4_5(width, height);
 
-    // 既に厳密な 4:5 ならコピーを作らない
+    // 既に厳密な 4:5 なら余白は無い。元の画像のまま渡す
     if (new_width, new_height) == (width, height) {
-        return img;
+        return Converted::Image(img);
     }
 
-    // 入力は `flatten_alpha` 済みで不透明なので、RGB のまま貼るだけでよい（合成は要らない）
+    // 入力は `flatten_alpha` 済みで不透明なので、RGB のまま置くだけでよい（合成は要らない）。
+    // 16bit もここで RGB8 にする（エンコーダへは RGB8 で渡すので、変換は今と同じ `into_rgb8` 1 回）
     let [r, g, b, _] = bg_color.to_rgba().0;
-    let mut canvas = image::RgbImage::from_pixel(new_width, new_height, image::Rgb([r, g, b]));
+    Converted::Padded(encode::PaddedRgb::new(
+        img.into_rgb8(),
+        new_width,
+        new_height,
+        [r, g, b],
+    ))
+}
 
-    let x = (new_width.saturating_sub(width)) / 2;
-    let y = (new_height.saturating_sub(height)) / 2;
+/// モードの変換の結果
+enum Converted {
+    /// 画素として持っている画像（crop・quality・Exif フレーム・厳密な 4:5 の pad）
+    Image(DynamicImage),
+    /// 余白のある pad。キャンバスの画素は持たない
+    Padded(encode::PaddedRgb),
+}
 
-    image::imageops::replace(&mut canvas, &img.into_rgb8(), x.into(), y.into());
+impl Converted {
+    fn width(&self) -> u32 {
+        match self {
+            Converted::Image(img) => img.width(),
+            Converted::Padded(p) => p.width(),
+        }
+    }
 
-    DynamicImage::ImageRgb8(canvas)
+    fn height(&self) -> u32 {
+        match self {
+            Converted::Image(img) => img.height(),
+            Converted::Padded(p) => p.height(),
+        }
+    }
+
+    /// 画素として持つ画像にする（pad はここで初めてキャンバスを作る）
+    fn into_image(self) -> DynamicImage {
+        match self {
+            Converted::Image(img) => img,
+            Converted::Padded(p) => DynamicImage::ImageRgb8(p.into_rgb_image()),
+        }
+    }
+
+    /// エンコーダへ渡す形にして `f` を呼ぶ。画像は RGB8 にしてから渡す
+    fn with_pixels<R>(self, f: impl FnOnce(encode::Pixels<'_>) -> R) -> R {
+        match self {
+            Converted::Image(img) => f(encode::Pixels::Rgb(&img.into_rgb8())),
+            Converted::Padded(p) => f(encode::Pixels::Padded(&p)),
+        }
+    }
 }
 
 /// 出力ファイルを新規作成し、内容を書き込んで確定したパスを返す（重複時は連番）
@@ -1013,7 +1124,11 @@ fn convert_aspect_ratio_pad(img: DynamicImage, bg_color: BackgroundColor) -> Dyn
 /// `sub1/photo.jpg` と `sub2/photo.jpg` を処理する2スレッドが同じ `photo_processed.jpg` を
 /// 掴んで片方を破壊しうる。`create_new(true)` は「作成」と「不在の確認」を OS 側で
 /// 不可分に行うため、勝者が1スレッドに定まる。
-fn write_new_output_file(input_path: &Path, output_folder: &Path, bytes: &[u8]) -> Result<PathBuf> {
+fn write_new_output_file(
+    input_path: &Path,
+    output_folder: &Path,
+    bytes: &encode::JpegBytes,
+) -> Result<PathBuf> {
     // to_string_lossy は非UTF-8名を U+FFFD に丸め、異なる元ファイルを同じ stem に潰す。
     // OsString のまま組み立てて元の名前を保つ。
     let stem = input_path
@@ -1054,9 +1169,11 @@ fn write_new_output_file(input_path: &Path, output_folder: &Path, bytes: &[u8]) 
     }
 }
 
-fn write_all_and_flush(file: File, bytes: &[u8]) -> std::io::Result<()> {
+fn write_all_and_flush(file: File, bytes: &encode::JpegBytes) -> std::io::Result<()> {
     let mut writer = BufWriter::new(file);
-    writer.write_all(bytes)?;
+    for chunk in bytes.chunks() {
+        writer.write_all(chunk)?;
+    }
     writer.flush()
 }
 
@@ -1378,6 +1495,21 @@ mod tests {
             "800x1001 が収まる最小の 4:5 キャンバスは k=201"
         );
         assert_eq!(w * 5, h * 4, "canvas must be exactly 4:5");
+    }
+
+    /// 仕様: 既に厳密な 4:5（余白なし）の写真は、行を都度作る経路に入れず元の画像のまま渡す
+    /// （spec 2026-10-28 §2）
+    #[test]
+    fn padded_is_not_built_for_an_exact_4_5_photo() {
+        let pad = |w, h| {
+            convert_aspect_ratio_pad(
+                DynamicImage::ImageRgb8(image::RgbImage::new(w, h)),
+                BackgroundColor::White,
+            )
+        };
+        // 前提: 余白があれば行を都度作る経路に入る
+        assert!(matches!(pad(400, 499), Converted::Padded(_)));
+        assert!(matches!(pad(400, 500), Converted::Image(_)));
     }
 
     // =========================================================

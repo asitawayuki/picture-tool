@@ -65,8 +65,10 @@ brotli-decompressor = "5"
 # 出力 JPEG のエンコーダ（spec 2026-10-20「エンコーダ」）。量子化テーブル・ハフマン最適化・サンプリングを
 # 自分で決めるため（`image` の JpegEncoder はどれも決められない）。既定（品質 90 未満で 4:2:0・`Nearest`・
 # Annex K テーブル）には頼らず、`core/src/encode/mod.rs` で毎回明示する。`Custom` テーブルの受け取り方や
-# APP セグメントの長さの判定に依存しているので版を固定する。ライセンスに IJG を含む（README）
-jpeg-encoder = "=0.7.1"
+# APP セグメントの長さの判定に依存しているので版を固定する。ライセンスに IJG を含む（README）。
+# メモリを減らすためワークスペースに取り込んだ（jpeg-encoder 0.7.1 のコピー。出力のバイトは上流と同じ。
+# docs/superpowers/specs/2026-10-28-jpeg-encode-memory-design.md）
+picture-tool-jpeg = { path = "../jpeg" }
 # 入力の ICC を sRGB へ変換し、出力に埋め込む sRGB の ICC を作る（spec 2026-10-20「5」、`core/src/color.rs`）。
 # `image` 0.25.10 が既定の feature で依存している版と同じ。SIMD 経路は `image` 側の feature で有効になって
 # いて core からは切れないので、テストは許容差つきで書く。丸めが変わると出力が変わるので版を固定する
@@ -82,3 +84,5 @@ tempfile = "3"
 libc = "0.2"
 # 統合テストから base64 のプレビュー出力をデコードして検証するため
 base64 = "0.23"
+# 取り込んだエンコーダの出力と比べるため
+jpeg-encoder = "=0.7.1"

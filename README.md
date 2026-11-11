@@ -178,6 +178,7 @@ make test-frontend  # フロントエンドの単体テスト（bun test）
 picture-tool-rust/
 ├── core/           # 画像処理ライブラリ（CLI/GUI共有）
 ├── cli/            # CLIバイナリ
+├── jpeg/           # 取り込んだ jpeg-encoder 0.7.1（改変版）
 ├── gui/            # Tauri v2 バックエンド
 ├── gui-frontend/   # Svelte 5 フロントエンド
 └── Makefile
@@ -259,7 +260,8 @@ picture-tool-rust/
 
 ### 使用しているライブラリ
 
-JPEG の書き出しに `jpeg-encoder` を使っています。
+JPEG の書き出しに `jpeg-encoder` 0.7.1 を `jpeg/` に取り込み、メモリ使用量を減らすために改変して使っています
+（出力は上流と同じバイト列）。ライセンスは `(MIT OR Apache-2.0) AND IJG` で、全文は `jpeg/LICENSE-MIT`・`jpeg/LICENSE-APACHE`・`jpeg/LICENSE-IJG` にあります。
 This software is based in part on the work of the Independent JPEG Group.
 
 ### 商標について

@@ -3,18 +3,20 @@
 //! 使い方:
 //!
 //! ```text
-//! budget_batch <input_dir> <output_dir> --budget <bytes> [--limit <bytes>] [--mode crop|pad] [--exif-frame] [--log <csv>]
-//! budget_batch --estimate <file>... [--mode crop|pad] [--exif-frame]
+//! budget_batch <input_dir> <output_dir> --budget <bytes> [--limit <bytes>] [--mode crop|pad] [--exif-frame] [--max-size <MB>] [--log <csv>]
+//! budget_batch --estimate <file>... [--mode crop|pad] [--exif-frame] [--max-size <MB>]
 //! ```
 //!
 //! - 一括変換: 1 枚ごとに `Ok <path>` か `Err <path>: <理由>` を出し、最後に
 //!   `max_in_use=<bytes> files=<n> failed=<n>` を出す。`--limit` の既定は予算の 3/2
 //!   （物理メモリの 1/2 : 3/4 の比を保つ）。`--log` には借用の記録を `at_ms,kind,estimate,in_use,holders` の CSV で書く
 //! - `--estimate`: 各ファイルの変換の見積もりを `<bytes> <path>` で出す
-//! - 品質 90・最大 8MB は CLI の既定と同じ。`--exif-frame` は既定のフレーム設定と既定の素材
+//! - 品質 90 は CLI の既定と同じ。`--max-size` も CLI と同じ意味で、既定は CLI と同じ 8。
+//!   `--exif-frame` は既定のフレーム設定と既定の素材
 //!
 //! CLI はプロセス全体の予算（物理メモリの半分）しか使わないので、8GB の PC 相当の予算で測るにはこれを使う。
-//! 結果は `docs/superpowers/plans/2026-10-28-memory-budget.md` の実施メモにある。
+//! 結果は `docs/superpowers/plans/2026-10-28-memory-budget.md` の実施メモと、
+//! `docs/superpowers/plans/2026-10-28-jpeg-encode-memory.md` の実施メモ「Task 8」にある。
 
 use picture_tool_core::exif_frame::{AssetDirs, ExifAssets, ExifFrameConfig};
 use picture_tool_core::{
@@ -26,7 +28,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: budget_batch <input_dir> <output_dir> --budget <bytes> [--limit <bytes>] \
-[--mode crop|pad] [--exif-frame] [--log <csv>]\n       budget_batch --estimate <file>... [--mode crop|pad] [--exif-frame]";
+[--mode crop|pad] [--exif-frame] [--max-size <MB>] [--log <csv>]\n       budget_batch --estimate <file>... [--mode crop|pad] [--exif-frame] [--max-size <MB>]";
 
 struct Args {
     positional: Vec<PathBuf>,
@@ -35,6 +37,7 @@ struct Args {
     limit: Option<u64>,
     mode: ConversionMode,
     exif_frame: bool,
+    max_size_mb: usize,
     log: Option<PathBuf>,
 }
 
@@ -46,6 +49,7 @@ fn parse() -> Result<Args, String> {
         limit: None,
         mode: ConversionMode::Crop,
         exif_frame: false,
+        max_size_mb: 8,
         log: None,
     };
     let mut it = std::env::args().skip(1);
@@ -67,6 +71,10 @@ fn parse() -> Result<Args, String> {
                 }
             }
             "--exif-frame" => args.exif_frame = true,
+            "--max-size" => {
+                args.max_size_mb =
+                    usize::try_from(bytes(it.next())?).map_err(|e| format!("bad number: {e}"))?
+            }
             "--log" => args.log = Some(it.next().ok_or("missing value")?.into()),
             _ if arg.starts_with("--") => return Err(format!("unknown option {arg}")),
             _ => args.positional.push(arg.into()),
@@ -87,7 +95,7 @@ fn main() -> ExitCode {
         mode: args.mode,
         bg_color: BackgroundColor::White,
         quality: 90,
-        max_size_mb: 8,
+        max_size_mb: args.max_size_mb,
         delete_originals: false,
         max_width: None,
     };
