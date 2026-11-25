@@ -39,6 +39,11 @@ import type {
   ProcessResult,
   ProcessingConfig,
   ProgressPayload,
+  SortFolder,
+  SortPlan,
+  SortProgressEvent,
+  SortReport,
+  SortSettings,
 } from "./types";
 
 /** フォルダーツリーの 1 行 */
@@ -266,6 +271,185 @@ export const backgroundColors: ProcessingConfig["bg_color"][] = ["white", "black
 
 /** Exif フレームの配置位置の綴り */
 export const exifPositions: ExifPosition[] = ["auto", "bottom", "top", "right", "left"];
+
+/** 振り分けの登録（load_sort_settings などの戻り値） */
+export const sortSettings: SortSettings = {
+  cutoff_hour: 4,
+  inbox: "/home/user/LrC",
+  quality: 90,
+  root: "/home/user/Pictures/ILCE-7RM6",
+};
+
+/** 未登録、または今は使えない登録（受け箱・ルートが null で来る） */
+export const sortSettingsUnregistered: SortSettings = {
+  cutoff_hour: 0,
+  inbox: null,
+  quality: 100,
+  root: null,
+};
+
+/** pick_sort_folder の target の綴り */
+export const sortFolders: SortFolder[] = ["inbox", "root"];
+
+/** preview_sort の戻り値。移す 2 通り（対の JPEG を移す / 作って上書き）と、残す理由を 1 つずつ */
+export const sortPlan: SortPlan = {
+  inbox: "/home/user/LrC",
+  items: [
+    {
+      action: {
+        folder: "261123",
+        jpeg: "paired",
+        kind: "move",
+        overwrite: false,
+      },
+      jxl_name: "20261123-DSC05534.jxl",
+      paired_jpeg_name: "20261123-DSC05534.jpg",
+      taken_at: "2026-11-23 23:41:00",
+    },
+    {
+      action: {
+        folder: "261124",
+        jpeg: "generate",
+        kind: "move",
+        overwrite: true,
+      },
+      jxl_name: "20261124-DSC05536.jxl",
+      paired_jpeg_name: null,
+      taken_at: "2026-11-24 09:30:00",
+    },
+    {
+      action: {
+        kind: "keep",
+        reason: {
+          kind: "no_capture_date",
+        },
+      },
+      jxl_name: "kept.jxl",
+      paired_jpeg_name: null,
+      taken_at: null,
+    },
+    {
+      action: {
+        kind: "keep",
+        reason: {
+          kind: "unreadable",
+          message: "Failed to read Exif",
+        },
+      },
+      jxl_name: "kept.jxl",
+      paired_jpeg_name: null,
+      taken_at: null,
+    },
+    {
+      action: {
+        kind: "keep",
+        reason: {
+          candidates: ["a.jpg", "a.JPEG"],
+          kind: "ambiguous_pair",
+        },
+      },
+      jxl_name: "kept.jxl",
+      paired_jpeg_name: null,
+      taken_at: null,
+    },
+    {
+      action: {
+        kind: "keep",
+        reason: {
+          kind: "hdr_without_pair",
+        },
+      },
+      jxl_name: "kept.jxl",
+      paired_jpeg_name: null,
+      taken_at: null,
+    },
+    {
+      action: {
+        kind: "keep",
+        reason: {
+          kind: "name_collision",
+          others: ["A.jxl"],
+        },
+      },
+      jxl_name: "kept.jxl",
+      paired_jpeg_name: null,
+      taken_at: null,
+    },
+    {
+      action: {
+        kind: "keep",
+        reason: {
+          kind: "overwrite_not_approved",
+        },
+      },
+      jxl_name: "kept.jxl",
+      paired_jpeg_name: null,
+      taken_at: null,
+    },
+    {
+      action: {
+        kind: "keep",
+        reason: {
+          kind: "trash_unavailable",
+          message: "ゴミ箱へ送れませんでした",
+        },
+      },
+      jxl_name: "kept.jxl",
+      paired_jpeg_name: null,
+      taken_at: null,
+    },
+    {
+      action: {
+        kind: "keep",
+        reason: {
+          kind: "failed",
+          message: "書き込めませんでした",
+        },
+      },
+      jxl_name: "kept.jxl",
+      paired_jpeg_name: null,
+      taken_at: null,
+    },
+  ],
+  root: "/home/user/Pictures/ILCE-7RM6",
+  warnings: ["受け箱の一部を読めませんでした"],
+};
+
+/** run_sort の戻り値（承認されたとき） */
+export const sortReport: SortReport = {
+  kept: [
+    {
+      jxl_name: "20261124-DSC05537.jxl",
+      reason: {
+        kind: "trash_unavailable",
+        message: "ゴミ箱へ送れませんでした",
+      },
+      warnings: [],
+    },
+  ],
+  moved: [
+    {
+      folder: "261124",
+      jpeg: "generate",
+      jxl_name: "20261124-DSC05536.jxl",
+      overwrote: true,
+      warnings: ["ICC を読めませんでした"],
+    },
+  ],
+  not_started: ["20261124-DSC05538.jxl"],
+  warnings: ["受け箱を同期できませんでした"],
+};
+
+/** 何も無かった場合（空配列で来る。フィールドごと欠けることはない） */
+export const sortReportEmpty: SortReport = {
+  kept: [],
+  moved: [],
+  not_started: [],
+  warnings: [],
+};
+
+/** 振り分けの進捗を流すイベント名（中身は ProgressPayload） */
+export const sortProgressEvent: SortProgressEvent = "sort-progress";
 
 /** OS のテーマ変更を流すイベント名（gui/src/theme.rs） */
 export const osColorSchemeChangedEvent: OsColorSchemeChangedEvent = "os-color-scheme-changed";

@@ -12,6 +12,9 @@ bundled-font = []
 # 公開 enum に `clap::ValueEnum` を derive する。CLI がモードの enum を
 # 複製せずに済ませるためのもの（S6-CLI-3）。GUI/ライブラリ利用では不要。
 clap = ["dep:clap"]
+# 公開 API の外から作れない値（`sort::SortItem`）を、境界の契約テストが代表値として組み立てるためのもの。
+# GUI の dev-dependency だけが有効にする（resolver 2 以降は配布物のビルドに波及しない）
+fixtures = []
 
 [dependencies]
 image.workspace = true

@@ -92,6 +92,28 @@ pub struct SortItem {
     pub(crate) paired_jpeg_path: Option<PathBuf>,
 }
 
+/// 表示用の値だけを持つ項目。**境界の契約テスト（GUI）が代表値を作るためだけのもの**で、
+/// 配布物には入らない（feature `fixtures`。GUI の dev-dependency だけが有効にする）。
+/// パスは空なので、これを詰めた計画を [`execute_sort`] に渡しても受け箱の写真には触れない
+#[cfg(feature = "fixtures")]
+impl SortItem {
+    pub fn fixture(
+        jxl_name: &str,
+        paired_jpeg_name: Option<&str>,
+        taken_at: Option<&str>,
+        action: SortAction,
+    ) -> Self {
+        Self {
+            jxl_name: jxl_name.to_string(),
+            paired_jpeg_name: paired_jpeg_name.map(str::to_string),
+            taken_at: taken_at.map(str::to_string),
+            action,
+            jxl_path: PathBuf::new(),
+            paired_jpeg_path: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SortAction {

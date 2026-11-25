@@ -158,3 +158,81 @@ export type OsColorSchemeChangedEvent = "os-color-scheme-changed";
 
 /** そのイベントのペイロードと、`set_window_theme` が受け付ける綴り */
 export type ColorSchemePayload = "light" | "dark";
+
+// 撮影日での振り分け（Rust: gui/src/types.rs の SortSettings / SortFolder と core::sort）
+
+/**
+ * 振り分けの登録と設定。受け箱とルートは**表示用**で、Rust 側が保存し Rust 側が読む。
+ * 今は無い・入れ子になったフォルダーは null で来る（保存値は消えていない）
+ */
+export interface SortSettings {
+  inbox: string | null;
+  root: string | null;
+  /** この時刻より前の撮影は前日のフォルダーへ（0〜23） */
+  cutoff_hour: number;
+  /** 配布用 JPEG の品質（1〜100） */
+  quality: number;
+}
+
+/** `pick_sort_folder` の target */
+export type SortFolder = "inbox" | "root";
+
+/** 配布用 JPEG の用意の仕方。対の JPEG を移すか、JPEG XL から作るか */
+export type JpegSource = "paired" | "generate";
+
+/** 受け箱に残す理由 */
+export type KeepReason =
+  | { kind: "no_capture_date" }
+  | { kind: "unreadable"; message: string }
+  | { kind: "ambiguous_pair"; candidates: string[] }
+  | { kind: "hdr_without_pair" }
+  | { kind: "name_collision"; others: string[] }
+  | { kind: "overwrite_not_approved" }
+  | { kind: "trash_unavailable"; message: string }
+  | { kind: "failed"; message: string };
+
+export type SortAction =
+  | { kind: "move"; folder: string; jpeg: JpegSource; overwrite: boolean }
+  | { kind: "keep"; reason: KeepReason };
+
+export interface SortItem {
+  jxl_name: string;
+  paired_jpeg_name: string | null;
+  /** `2026-11-23 23:41:00`。読めなければ null */
+  taken_at: string | null;
+  action: SortAction;
+}
+
+/** `preview_sort` の戻り値 */
+export interface SortPlan {
+  inbox: string;
+  root: string;
+  items: SortItem[];
+  warnings: string[];
+}
+
+export interface MovedPhoto {
+  jxl_name: string;
+  folder: string;
+  jpeg: JpegSource;
+  overwrote: boolean;
+  warnings: string[];
+}
+
+export interface KeptPhoto {
+  jxl_name: string;
+  reason: KeepReason;
+  warnings: string[];
+}
+
+/** `run_sort` の戻り値（上書きの確認を拒否したときは null） */
+export interface SortReport {
+  moved: MovedPhoto[];
+  kept: KeptPhoto[];
+  /** 取り消しで着手しなかった写真（受け箱に元のまま残る） */
+  not_started: string[];
+  warnings: string[];
+}
+
+/** 振り分けの進捗を流すイベント名（中身は ProgressPayload）。Rust の `SORT_PROGRESS_EVENT` と同じ綴り */
+export type SortProgressEvent = "sort-progress";

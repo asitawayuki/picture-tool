@@ -1,7 +1,7 @@
 use crate::security::WritableRoots;
 use picture_tool_core::ExifFramePreviewSource;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -34,6 +34,12 @@ pub struct ProcessingState {
     /// 終了確認のダイアログを表示中か。
     /// **表示中にもう一度 `CloseRequested` が来うる**ので抑止に使う（刷新 spec §3-4）
     pub close_prompt_open: AtomicBool,
+    /// 変換（`process_images`）か振り分け（`run_sort`）が実行中か。**両者で 1 本を共有する**
+    /// （同時に走らせない。spec §8）。取るのは [`BusyGuard::acquire`] だけ
+    pub busy: AtomicBool,
+    /// 振り分けの取り消し。変換の `cancel_flag` とは**分けてある** ── `process_images` は
+    /// 開始時に `cancel_flag` を戻すので、共有すると互いの取り消しが消えたり伝わったりする
+    pub sort_cancel: Arc<AtomicBool>,
 }
 
 impl ProcessingState {
@@ -45,12 +51,71 @@ impl ProcessingState {
             metadata_roots: WritableRoots::default(),
             unsaved: AtomicBool::new(false),
             close_prompt_open: AtomicBool::new(false),
+            busy: AtomicBool::new(false),
+            sort_cancel: Arc::new(AtomicBool::new(false)),
         }
+    }
+}
+
+/// `busy` を必ず降ろす RAII ガード（`main.rs` の `PromptGuard` と同じ形）。
+/// 実行の途中で `?` で抜けても panic で巻き戻っても `Drop` で戻る。
+/// **戻していないと、以後は変換も振り分けも再起動するまで始められなくなる**
+pub struct BusyGuard<'a>(&'a AtomicBool);
+
+impl<'a> BusyGuard<'a> {
+    /// 空いていれば取る。誰かが持っていれば `Err`（待たない）
+    pub fn acquire(busy: &'a AtomicBool) -> Result<Self, String> {
+        busy.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| Self(busy))
+            .map_err(|_| "変換または振り分けを実行中です".to_string())
+    }
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
 impl Default for ProcessingState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 変換と振り分けは同時に走らせない（spec §8）。片方が持っている間はもう片方が取れず、
+    /// 終われば（ガードを落とせば）また取れる。**panic で巻き戻っても戻る** ──
+    /// 戻らないと、以後は変換も振り分けもアプリを再起動するまで始められなくなる
+    #[test]
+    fn busy_rejects_a_second_job_and_is_released_on_drop() {
+        let state = ProcessingState::new();
+
+        let first = BusyGuard::acquire(&state.busy).expect("空いていれば取れる");
+        let second = BusyGuard::acquire(&state.busy);
+        assert_eq!(
+            second.err().as_deref(),
+            Some("変換または振り分けを実行中です"),
+            "持っている間は 2 回目を拒否する"
+        );
+
+        drop(first);
+        let again = BusyGuard::acquire(&state.busy);
+        assert!(again.is_ok(), "落とした後は取れる");
+        drop(again);
+
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = BusyGuard::acquire(&state.busy).unwrap();
+            panic!("実行中に panic した");
+        }));
+        // 前提条件: 本当に panic で抜けている（正常に抜けたのではない）
+        assert!(unwound.is_err());
+        assert!(
+            BusyGuard::acquire(&state.busy).is_ok(),
+            "panic で巻き戻った後も取れる"
+        );
     }
 }

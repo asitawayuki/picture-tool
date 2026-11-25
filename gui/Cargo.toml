@@ -22,6 +22,8 @@ gio = "0.18"
 
 [dev-dependencies]
 tempfile = "3"
+# 振り分けの計画（`SortItem`）を契約テストと確認文面のテストで組み立てるため（core/Cargo.toml の `fixtures`）
+picture-tool-core = { path = "../core", features = ["fixtures"] }
 # パス検証のテストで「中身も本物の画像」を用意するためだけに使う（バイナリには入らない）
 image.workspace = true
 # 保存の警告（MakerNote の位置の変化）が境界を通って届くかのテストで、MakerNote 付きの
