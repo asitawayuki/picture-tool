@@ -21,12 +21,16 @@
 | 変換完了後に届いた進捗イベントで進捗ダイアログが残りうる | 変換中だけ進捗を受ける | `1a2dacc` |
 | フレームプレビューに古い応答が入りうる | 最新の依頼の応答だけを入れる | `1a2dacc` |
 | 他アプリの除外（`xmp:Rating="-1"`）が★なしの保存で消える | ★なしの保存では残す（規則はメタデータ編集 spec の「レーティングの値変換」） | `6cd165e` |
+| 到達しない分岐 2 つ: `layout.rs` の `MAX_SHRINK_RATIO` 判定、`gridMetrics.ts` の「行高 ≤ 0」 | 消す。`gridMetrics.test.ts` の「行高が 0 になっても」は行高 26 の経路しか通っていなかったので、幅も高さも 0 の初回描画で要素の範囲内の空でない範囲を返すかの検査に直した | `cccd685` |
+| 呼び出し元がないもの: `MemoryBudget::limit()`、`theme.svelte.ts` の `resolved`、`grants.svelte.ts` の `roots`、`frameDraft.svelte.ts` の `renamedFrom`、`PhotoGrid.svelte` の `GRID_GAP` の import | 消す | `cccd685` |
+| 1 行の包み `decode::jxl_raw_exif` | 唯一の呼び出し元（`read_exif_info`）に `jxl_exif(..).ok().flatten()` として畳む | `cccd685` |
+| 同じ事実の二重定義 3 件 | JXL コンテナ署名は `jxl.rs` の `CONTAINER_SIGNATURE` に、フォント拡張子は `security::has_font_extension`（`readable_font` と `scan_user_fonts` が使う）に、プリセット名 `"default"` は `BUNDLED_PRESET_NAME` に寄せる | `cccd685` |
 
 あわせて、食い違っていたコメント 4 か所と、検査になっていなかったテスト 3 件を直した（`1a2dacc` の本文）。
 
 ## 残っているもの（未着手）
 
-どれも仕様か見た目の判断が要るため、直していない。
+「判断が要るバグ」は、どれも仕様か見た目の判断が要るため、直していない。
 
 ### 判断が要るバグ
 
@@ -44,16 +48,16 @@
   「画素データが変化した」という誤った理由で保存を拒否される。元ファイルは無傷
 - **理由のない握りつぶし** — `atomic.rs:109` の `set_permissions` の失敗
 
-### 消せるコード（挙動は変わらない）
+### 消せるコードとして挙げたが残したもの
 
-- 到達しない分岐: `core/src/exif_frame/layout.rs:188-200` の `MAX_SHRINK_RATIO` 判定（コメント自身が到達しないと書いている）、
-  `gui-frontend/src/lib/browser/gridMetrics.ts:82-93` の「行高 ≤ 0」（行高は常に 26 以上。`gridMetrics.test.ts:160-167` もこの分岐を通っていない）
-- 呼び出し元がないもの: `MemoryBudget::limit()`、`theme.svelte.ts` の `resolved`、`grants.svelte.ts` の `roots`、
-  `frameDraft.svelte.ts` の `renamedFrom`、`PhotoGrid.svelte` の `GRID_GAP` の import、
-  CSS トークン 2 個（`surface-container-lowest`、`easing-emphasized-decelerate`）
-- 1 行の包み: `decode::jxl_raw_exif`（呼び出しは 1 箇所）
-- 同じ事実の二重定義: JXL コンテナ署名（`decode/mod.rs:86` と `jxl.rs:15`）、フォント拡張子の判定（`gui/src/commands.rs:697` と `security.rs:152`）、
-  JPEG 拡張子の判定（`core/src/metadata/mod.rs:269` と `gui/src/security.rs:191`）、プリセット名 `"default"`（`presets.svelte.ts:11,18` と `frameDraft.svelte.ts:5`）
+- **CSS トークン 2 個（`surface-container-lowest`、`easing-emphasized-decelerate`）** — 呼び出し元は無いが、
+  GUI 再設計 spec が「使う」と決めた集合の一部（§1-1 の 21 ロール、§1-6 の easing 2 種）。前者は
+  `scripts/generate-color-tokens.ts` が生成し、`contrast.test.ts` が 21 ロールが揃うことを検査している。
+  消すのはコードの掃除ではなく spec の変更になる
+- **JPEG 拡張子の判定の二重定義**（`core/src/metadata/mod.rs` の `has_jpeg_extension` と
+  `gui/src/security.rs` の `readable_jpeg`） — 寄せられる向きは「`security.rs` が core の関数を呼ぶ」だけ
+  （core は gui に依存できない）。そうすると core が判定を広げた瞬間に、メタデータ書き込みを許す
+  ファイルの範囲が GUI 側で無警告に広がる。`security::preset_name` と同じく、境界の契約は境界に書いておく
 
 jpeg crate の未使用機能（progressive、他の色型など）は、JPEG 書き出しのメモリ削減の計画 D-1 で残すと決めたので候補にしない。
 
