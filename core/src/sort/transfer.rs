@@ -30,6 +30,8 @@ pub(crate) enum Stage {
     Discard,
     PlaceJpeg,
     PlaceJxl,
+    /// 置いたフォルダーを書き出す（Unix だけ実際に同期する）。失敗したら受け箱から消さない
+    SyncDestination,
     RemoveInbox,
 }
 
@@ -66,6 +68,7 @@ fn temp_name(name: &OsStr) -> OsString {
 }
 
 struct Paths<'a> {
+    root: &'a Path,
     day: PathBuf,
     jpeg_dir: PathBuf,
     jxl_name: &'a OsStr,
@@ -111,6 +114,7 @@ pub(crate) fn transfer(
     let paths = Paths {
         tmp_jxl: day.join(temp_name(jxl_name)),
         tmp_jpeg: jpeg_dir.join(temp_name(&jpeg_name)),
+        root,
         day,
         jpeg_dir,
         jxl_name,
@@ -171,10 +175,13 @@ fn run(
         (JpegSource::Paired, None, _) => Err(anyhow!("No paired JPEG for {}", item.jxl_name)),
         (JpegSource::Generate, _, None) => Err(anyhow!("No header for {}", item.jxl_name)),
     }
+    .and_then(|()| sync_file(&p.tmp_jpeg))
     .map_err(failed)?;
 
     before(Stage::CopyJxl).map_err(failed)?;
-    copy_verified(&item.jxl_path, &p.tmp_jxl).map_err(failed)?;
+    copy_verified(&item.jxl_path, &p.tmp_jxl)
+        .and_then(|()| sync_file(&p.tmp_jxl))
+        .map_err(failed)?;
 
     // 計画の後に行き先へ現れたものも拾うため、ここで探し直す。古い JPEG・古い JXL の順
     let mut old = Vec::new();
@@ -191,6 +198,8 @@ fn run(
     before(Stage::Discard).map_err(trash_unavailable)?;
     discard_old(&old, hooks.discard, warnings)?;
 
+    // 残る競合: 探し直してから rename までの間に別のプロセスが同じ名前を作ると、それを置き換える
+    // （rename は既存を黙って置き換える）。hard_link による上書きしない置き方は FAT/exFAT で使えないので採らない
     before(Stage::PlaceJpeg).map_err(failed)?;
     fs::rename(&p.tmp_jpeg, p.jpeg_dir.join(&p.jpeg_name))
         .with_context(|| format!("Failed to place the JPEG in {}", p.jpeg_dir.display()))
@@ -212,6 +221,20 @@ fn run(
             p.jpeg_dir.display()
         ));
         return Err(failed(e));
+    }
+
+    // 置き換え（rename）がディスクに届く前に受け箱の元を消すと、電源断などで両方を失いうる
+    let synced = before(Stage::SyncDestination).and_then(|()| {
+        [p.root, &p.day, &p.jpeg_dir]
+            .into_iter()
+            .try_for_each(sync_dir)
+    });
+    if let Err(e) = synced {
+        warnings.push(format!(
+            "{} was kept in the inbox because the destination could not be flushed: {e:#}",
+            item.jxl_name
+        ));
+        return Ok(!old.is_empty());
     }
 
     let removed = before(Stage::RemoveInbox).and_then(|()| {
@@ -272,6 +295,27 @@ fn same_name_in(dir: &Path, name: &OsStr) -> Result<Option<PathBuf>> {
         }
     }
     Ok(None)
+}
+
+/// 書いた中身をディスクへ書き出す。Windows の FlushFileBuffers は書き込み権限のハンドルを要るので write で開く
+fn sync_file(path: &Path) -> Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.sync_all())
+        .with_context(|| format!("Failed to flush {}", path.display()))
+}
+
+/// フォルダーの中の名前の変更（作成・rename）をディスクへ書き出す。
+/// Windows ではフォルダーをこの方法で開けないので何もしない
+fn sync_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    File::open(dir)
+        .and_then(|f| f.sync_all())
+        .with_context(|| format!("Failed to flush the folder {}", dir.display()))?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// `src` を `dest` へコピーし、中身が元と同じことをバイト比較で確かめる
@@ -679,6 +723,33 @@ mod tests {
         assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
         assert_eq!(read(&d.inbox.join("a.jxl")), jxl);
         assert_eq!(read(&d.inbox.join("a.jpg")), jpeg);
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    #[test]
+    fn failure_while_flushing_the_destination_keeps_the_inbox_originals() {
+        let d = dirs();
+        let item = planned(&d, "a.jxl", Some("a.jpg"));
+        let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.jpg")));
+        let (_, warnings) = moved(run(
+            &d,
+            &item,
+            false,
+            &NoTrash,
+            &fail_at(Stage::SyncDestination),
+        ));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w
+                    .contains("kept in the inbox because the destination could not be flushed")),
+            "{warnings:?}"
+        );
+        assert_eq!(read(&d.root.join(DAY).join("a.jxl")), jxl);
+        assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
+        assert_eq!(read(&d.inbox.join("a.jxl")), jxl);
+        assert_eq!(read(&d.inbox.join("a.jpg")), jpeg);
+        assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
         assert_photo_survives(&d, "a.jxl", &jxl);
     }
 
