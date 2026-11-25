@@ -52,7 +52,7 @@ impl Discard for OsTrash {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const PROBE_NAME: &str = ".picture-tool-trash-probe";
 
 /// `dir` に探り用のファイルを作ってごみ箱へ送り、ごみ箱に入ったなら消して `Ok`
@@ -62,17 +62,22 @@ fn probe(dir: &Path) -> Result<()> {
     let probe = dir.join(PROBE_NAME);
     std::fs::write(&probe, b"").with_context(|| format!("Failed to create {}", probe.display()))?;
     let _guard = trash_lock();
+    // 前回の探り用のファイルが消し損ねて残っていると、今回の delete が完全に削除しても見つかってしまう。
+    // 送る前の一覧と比べて、今回ごみ箱に入ったものだけを数える
+    let before = match trash::os_limited::list() {
+        Ok(before) => before,
+        Err(_) => {
+            let _ = std::fs::remove_file(&probe);
+            return Err(unavailable());
+        }
+    };
     if trash::delete(&probe).is_err() {
         // ごみ箱へ送れなかった探り用のファイルは、残っていれば消す
         let _ = std::fs::remove_file(&probe);
         return Err(unavailable());
     }
-    let want = comparable(dir);
-    let found: Vec<_> = trash::os_limited::list()
-        .map_err(|_| unavailable())?
-        .into_iter()
-        .filter(|item| item.name == PROBE_NAME && comparable(&item.original_parent) == want)
-        .collect();
+    let after = trash::os_limited::list().map_err(|_| unavailable())?;
+    let found = fresh_probes(&before, after, dir);
     if found.is_empty() {
         return Err(unavailable());
     }
@@ -81,10 +86,73 @@ fn probe(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `after` のうち、`dir` から送られた探り用のファイルで、`before` に無かった（今回ごみ箱に入った）もの
+#[cfg(any(windows, test))]
+fn fresh_probes(
+    before: &[trash::TrashItem],
+    after: Vec<trash::TrashItem>,
+    dir: &Path,
+) -> Vec<trash::TrashItem> {
+    let want = comparable(dir);
+    after
+        .into_iter()
+        .filter(|item| item.name == PROBE_NAME && comparable(&item.original_parent) == want)
+        .filter(|item| !before.iter().any(|old| old.id == item.id))
+        .collect()
+}
+
 /// ごみ箱が返す元の場所と比べるため、`\\?\` を外して小文字にする
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn comparable(path: &Path) -> String {
     let text = path.to_string_lossy();
     let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
     text.trim_end_matches('\\').to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use trash::TrashItem;
+
+    fn item(id: &str, name: &str, parent: &str) -> TrashItem {
+        TrashItem {
+            id: id.into(),
+            name: name.into(),
+            original_parent: PathBuf::from(parent),
+            time_deleted: 0,
+        }
+    }
+
+    fn ids(items: &[TrashItem]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| i.id.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    const DIR: &str = r"C:\Photos\261123";
+
+    #[test]
+    fn only_a_probe_that_entered_the_trash_now_counts() {
+        let stale = item("old", PROBE_NAME, DIR);
+        // 前提: 前回の残りも名前と元の親では一致する（id で除かなければ数えてしまう）
+        assert_eq!(
+            ids(&fresh_probes(&[], vec![stale.clone()], Path::new(DIR))),
+            ["old"]
+        );
+
+        // 今回の delete が完全に削除した（ごみ箱に増えていない）なら、前回の残りがあっても見つからない
+        let after = vec![stale.clone()];
+        assert!(fresh_probes(std::slice::from_ref(&stale), after, Path::new(DIR)).is_empty());
+
+        // 今回ごみ箱に入ったものだけを数える。別の名前・別のフォルダーは数えない
+        let after = vec![
+            stale.clone(),
+            item("new", PROBE_NAME, &format!(r"\\?\{}\", DIR.to_lowercase())),
+            item("other-name", "a.jxl", DIR),
+            item("other-dir", PROBE_NAME, r"C:\Photos\261124"),
+        ];
+        assert_eq!(ids(&fresh_probes(&[stale], after, Path::new(DIR))), ["new"]);
+    }
 }
