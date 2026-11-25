@@ -12,6 +12,9 @@ bundled-font = []
 # 公開 enum に `clap::ValueEnum` を derive する。CLI がモードの enum を
 # 複製せずに済ませるためのもの（S6-CLI-3）。GUI/ライブラリ利用では不要。
 clap = ["dep:clap"]
+# 公開 API の外から作れない値（`sort::SortItem`）を、境界の契約テストが代表値として組み立てるためのもの。
+# GUI の dev-dependency だけが有効にする（resolver 2 以降は配布物のビルドに波及しない）
+fixtures = []
 
 [dependencies]
 image.workspace = true
@@ -76,6 +79,9 @@ moxcms = "=0.8.1"
 # 物理メモリの総量だけを読む（メモリ予算。core/src/budget/mod.rs の `global`）。core に unsafe を書かずに
 # Windows でも総量を取るため。プロセス・ディスク・ネットワークなど他の機能は切る
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+# 上書きになる古い版を OS のゴミ箱へ送る（撮影日での振り分け。core/src/sort/trash.rs）。Linux は完全に削除せず、
+# ゴミ箱へ送れなければ Err を返す。挙動の調査がこの版に対してなので固定する
+trash = "=5.4.0"
 
 [dev-dependencies]
 tempfile = "3"

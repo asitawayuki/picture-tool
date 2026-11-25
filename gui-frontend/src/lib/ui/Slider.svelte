@@ -10,6 +10,8 @@
     /** 値の見せ方を変えたいとき（フレーム文字サイズの 0.025 → "2.5"） */
     format?: (value: number) => string;
     disabled?: boolean;
+    /** 値の確定（つまみを離した・キーを押した）。ドラッグ中の途中経過では呼ばれない */
+    onchange?: () => void;
   }
 
   let {
@@ -21,6 +23,7 @@
     suffix = "",
     format,
     disabled = false,
+    onchange,
   }: Props = $props();
 
   const id = $props.id();
@@ -32,7 +35,7 @@
     <label for={id}>{label}</label>
     <span class="value">{display}</span>
   </div>
-  <input {id} type="range" {min} {max} {step} {disabled} bind:value />
+  <input {id} type="range" {min} {max} {step} {disabled} bind:value onchange={() => onchange?.()} />
 </div>
 
 <style>

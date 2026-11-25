@@ -132,6 +132,7 @@ test.describe("総点検（spec §7-3）", () => {
         ["変換", "convert"],
         ["情報", "metadata"],
         ["フレーム", "frame"],
+        ["振り分け", "sort"],
       ] as const) {
         await rail.getByRole("button", { name: modeLabel }).click();
         // 撮る前に、そのモードが実際に立っていること。
@@ -150,6 +151,9 @@ test.describe("総点検（spec §7-3）", () => {
         // animations: "disabled" が無いと、パネル差し替えの 150ms フェード
         // （spec §3-3）の途中で撮れてしまい、右パネルが opacity 0 の
         // 真っ白として写る。有限のアニメーションは完了状態へ送られる
+        if (file === "sort") {
+          await expect(page.getByRole("table", { name: "振り分けの一覧" })).toBeVisible();
+        }
         await page.screenshot({
           path: `e2e/__screenshots__/${file}-${scheme}.png`,
           animations: "disabled",

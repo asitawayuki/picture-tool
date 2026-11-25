@@ -14,13 +14,14 @@
 //! | base64 出力（GUI 用） | [`generate_thumbnail_base64`], [`generate_full_image_base64`], [`generate_exif_frame_preview_base64`]（下地は [`ExifFramePreviewSource`]） |
 //! | Exif フレーム | [`exif_frame::render_exif_frame`], [`exif_frame::AssetDirs`], [`exif_frame::ExifAssets`], [`exif_frame::preset`] |
 //! | メタデータ編集 | [`metadata::read_metadata`], [`metadata::write_metadata`], [`metadata::EditableMetadata`] |
+//! | 撮影日での振り分け | [`sort::plan_sort`]（計画。何も書かない）→ [`sort::execute_sort`]（実行。古い版は OS のゴミ箱へ。[`ProgressCallback`] で進捗とキャンセル）, [`sort::SortConfig`], [`sort::SortReport`] |
 //! | 定数・型 | [`Cancelled`]（着手前にキャンセルされた印のエラー型）, [`THUMBNAIL_MAX_DIMENSION`] |
 //!
 //! # 呼び出し側が守ること
 //!
 //! - **画像を開く公開関数はメモリ予算を借りる**（spec 2026-10-28。[`process_image`]・[`process_batch`]・
 //!   [`open_image_oriented`]・[`generate_thumbnail_base64`]・[`generate_full_image_base64`]・
-//!   [`ExifFramePreviewSource::load`]）。**予算待ちで呼び出し元のスレッドが止まることがある。**
+//!   [`ExifFramePreviewSource::load`]・[`sort::execute_sort`]）。**予算待ちで呼び出し元のスレッドが止まることがある。**
 //!   予算は物理メモリの半分で、プロセス全体で 1 つ。上限（物理メモリの 3/4）を超える 1 枚は
 //!   `OverMemoryLimit` の `Err` になる
 //!
@@ -34,9 +35,11 @@
 //!   書くことは止められない（libdav1d のログ、`decode` の `guarded` が捕まえた panic の
 //!   既定 hook のメッセージ）。これは core の `eprintln!` ではなく、既知の制限として許容する。
 //! - **変換は元の画像ファイルを上書きしない。** 削除は `delete_originals` を
-//!   立てたときだけ。唯一の例外が [`metadata::write_metadata`] で、これは
+//!   立てたときだけ。例外の 1 つが [`metadata::write_metadata`] で、これは
 //!   元ファイルのメタデータセグメントのみを差し替える（画素は再エンコード
 //!   せずバイト単位で不変。読み戻し検証つきの原子的置換）。
+//!   もう 1 つの例外が振り分け（[`sort::execute_sort`]）で、検証済みの移動（コピーを確かめ、書き込みを済ませてから受け箱の元を消す）と、
+//!   上書き（古い版は OS のゴミ箱へ送り、送れないときは上書きせず受け箱に残す）をする。
 //! - 画像の読み込みに失敗したらスキップして次へ進む。1 枚の失敗でバッチを
 //!   止めない。
 
@@ -48,6 +51,7 @@ pub mod exif_frame;
 pub mod metadata;
 pub mod model_map;
 mod output_exif;
+pub mod sort;
 
 /// メモリ予算の型。**計測とテスト用**（`core/examples/budget_batch.rs`）。CLI・GUI からは使わず、
 /// 利用者向けの設定手段でもない（spec 2026-10-28 §6）。[`OverMemoryLimit`] は、上限を超えて弾かれた
@@ -577,7 +581,12 @@ fn process_image_unbudgeted(
 
     // 寸法が確定した後に組み立てる（PixelX/YDimension を出力の寸法にするため）
     let output_exif = source_exif.and_then(|src| {
-        match output_exif::build(&src, converted.width(), converted.height()) {
+        match output_exif::build(
+            &src,
+            converted.width(),
+            converted.height(),
+            output_exif::ExifPolicy::Share,
+        ) {
             Ok(Some(tiff)) if tiff.len() > output_exif::MAX_EXIF_TIFF_LEN => {
                 warnings.push(format!(
                     "Writing without EXIF: EXIF of {} bytes does not fit in a JPEG segment",
@@ -606,6 +615,7 @@ fn process_image_unbudgeted(
             &encode::Embed {
                 icc: Some(color::srgb_icc()),
                 exif: output_exif.as_deref(),
+                xmp: None,
             },
         )
     })?;
@@ -784,6 +794,22 @@ pub fn estimate_conversion(
         max_bytes: max_bytes(config),
     };
     Ok(estimate(&decode::probe(path)?, &work))
+}
+
+/// 配布用 JPEG（撮影日での振り分け）1 枚のピーク見積もり（バイト）。**計測用**（`core/examples/sort_peak.rs`）
+#[doc(hidden)]
+pub fn estimate_sort(path: &Path) -> Result<u64> {
+    Ok(estimate(&decode::probe(path)?, &Work::Sort))
+}
+
+/// 配布用 JPEG を 1 枚書く。予算は借りない。警告を返す。**計測用**（`core/examples/sort_peak.rs`）
+#[doc(hidden)]
+pub fn write_distribution_jpeg_for_measure(
+    path: &Path,
+    quality: u8,
+    dest: &Path,
+) -> Result<Vec<String>> {
+    sort::write_distribution_jpeg(path, &decode::probe(path)?, quality, dest)
 }
 
 /// [`process_batch`] の本体。予算と、プールのスレッド数（`None` で既定。テストだけが指定する）を受け取る

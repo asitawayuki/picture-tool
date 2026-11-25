@@ -125,6 +125,12 @@ fn main() {
             commands::write_image_metadata,
             commands::grant_metadata_editing,
             commands::set_unsaved_state,
+            commands::load_sort_settings,
+            commands::pick_sort_folder,
+            commands::save_sort_options,
+            commands::preview_sort,
+            commands::run_sort,
+            commands::cancel_sort,
             theme::os_color_scheme,
             theme::set_window_theme,
         ])

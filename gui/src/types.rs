@@ -37,6 +37,43 @@ pub struct ProgressPayload {
     pub file_name: String,
 }
 
+/// 振り分けの進捗を流すイベント名（中身は [`ProgressPayload`]）。変換の
+/// `processing-progress` と分けてあるのは、片方の購読がもう片方の進捗を拾わないため
+pub const SORT_PROGRESS_EVENT: &str = "sort-progress";
+
+/// 振り分けの登録（受け箱・ルート）と設定。store `sort.json` に Rust 側が保存し、Rust 側が読む。
+///
+/// 受け箱とルートは**表示用**。webview がこの値をコマンドへ送り返す経路は無い
+/// （振り分けのコマンドはどれもパスを引数に取らない。`security.rs` のモジュールコメント）。
+/// 読み出し時に、今は無い・入れ子になったフォルダーは `None` にして返す（保存値は消さない）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SortSettings {
+    pub inbox: Option<String>,
+    pub root: Option<String>,
+    pub cutoff_hour: u8,
+    pub quality: u8,
+}
+
+impl Default for SortSettings {
+    fn default() -> Self {
+        let config = core::sort::SortConfig::default();
+        Self {
+            inbox: None,
+            root: None,
+            cutoff_hour: config.cutoff_hour,
+            quality: config.quality,
+        }
+    }
+}
+
+/// `pick_sort_folder` でどちらを選ぶか
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortFolder {
+    Inbox,
+    Root,
+}
+
 /// 変換できなかったファイルと理由
 #[derive(Debug, Clone, Serialize)]
 pub struct ProcessFailure {
@@ -93,6 +130,9 @@ mod contract {
         DisplayItems, ExifFrameConfig, ExifPosition, FontConfig, FontInfo,
     };
     use picture_tool_core::metadata::{EditableMetadata, MetadataRead};
+    use picture_tool_core::sort::{
+        JpegSource, KeepReason, KeptPhoto, MovedPhoto, SortAction, SortItem, SortPlan, SortReport,
+    };
     use picture_tool_core::{BackgroundColor, ConversionMode, ExifInfo, ProcessingConfig};
     use serde::Serialize;
     use serde_json::Value;
@@ -134,6 +174,44 @@ mod contract {
                 .map(|v| serde_json::to_value(v).unwrap())
                 .collect(),
         )
+    }
+
+    /// 残す理由を 1 つずつ。**網羅を `match` で縛る** ── 理由が増えたのにここへ足し忘れると
+    /// コンパイルが落ちる（契約に載らない理由は、TS 側で表示できないまま実機で初めて出る）
+    fn every_keep_reason() -> Vec<KeepReason> {
+        let reasons = vec![
+            KeepReason::NoCaptureDate,
+            KeepReason::Unreadable {
+                message: "Failed to read Exif".to_string(),
+            },
+            KeepReason::AmbiguousPair {
+                candidates: vec!["a.jpg".to_string(), "a.JPEG".to_string()],
+            },
+            KeepReason::HdrWithoutPair,
+            KeepReason::NameCollision {
+                others: vec!["A.jxl".to_string()],
+            },
+            KeepReason::OverwriteNotApproved,
+            KeepReason::TrashUnavailable {
+                message: "ゴミ箱へ送れませんでした".to_string(),
+            },
+            KeepReason::Failed {
+                message: "書き込めませんでした".to_string(),
+            },
+        ];
+        for reason in &reasons {
+            match reason {
+                KeepReason::NoCaptureDate
+                | KeepReason::Unreadable { .. }
+                | KeepReason::AmbiguousPair { .. }
+                | KeepReason::HdrWithoutPair
+                | KeepReason::NameCollision { .. }
+                | KeepReason::OverwriteNotApproved
+                | KeepReason::TrashUnavailable { .. }
+                | KeepReason::Failed { .. } => {}
+            }
+        }
+        reasons
     }
 
     fn indent(level: usize) -> String {
@@ -502,6 +580,107 @@ mod contract {
                 ]),
             },
             entry(
+                "sortSettings",
+                "SortSettings",
+                "振り分けの登録（load_sort_settings などの戻り値）",
+                SortSettings {
+                    inbox: Some("/home/user/LrC".to_string()),
+                    root: Some("/home/user/Pictures/ILCE-7RM6".to_string()),
+                    cutoff_hour: 4,
+                    quality: 90,
+                },
+            ),
+            entry(
+                "sortSettingsUnregistered",
+                "SortSettings",
+                "未登録、または今は使えない登録（受け箱・ルートが null で来る）",
+                SortSettings {
+                    inbox: None,
+                    root: None,
+                    cutoff_hour: 0,
+                    quality: 100,
+                },
+            ),
+            Entry {
+                name: "sortFolders",
+                ts_type: "SortFolder[]",
+                note: "pick_sort_folder の target の綴り",
+                value: variants(&[SortFolder::Inbox, SortFolder::Root]),
+            },
+            entry(
+                "sortPlan",
+                "SortPlan",
+                "preview_sort の戻り値。移す 2 通り（対の JPEG を移す / 作って上書き）と、残す理由を 1 つずつ",
+                SortPlan {
+                    inbox: "/home/user/LrC".into(),
+                    root: "/home/user/Pictures/ILCE-7RM6".into(),
+                    items: {
+                        let mut items = vec![
+                            SortItem::fixture(
+                                "20261123-DSC05534.jxl",
+                                Some("20261123-DSC05534.jpg"),
+                                Some("2026-11-23 23:41:00"),
+                                SortAction::Move {
+                                    folder: "261123".to_string(),
+                                    jpeg: JpegSource::Paired,
+                                    overwrite: false,
+                                },
+                            ),
+                            SortItem::fixture(
+                                "20261124-DSC05536.jxl",
+                                None,
+                                Some("2026-11-24 09:30:00"),
+                                SortAction::Move {
+                                    folder: "261124".to_string(),
+                                    jpeg: JpegSource::Generate,
+                                    overwrite: true,
+                                },
+                            ),
+                        ];
+                        items.extend(every_keep_reason().into_iter().map(|reason| {
+                            SortItem::fixture("kept.jxl", None, None, SortAction::Keep { reason })
+                        }));
+                        items
+                    },
+                    warnings: vec!["受け箱の一部を読めませんでした".to_string()],
+                },
+            ),
+            entry(
+                "sortReport",
+                "SortReport",
+                "run_sort の戻り値（承認されたとき）",
+                SortReport {
+                    moved: vec![MovedPhoto {
+                        jxl_name: "20261124-DSC05536.jxl".to_string(),
+                        folder: "261124".to_string(),
+                        jpeg: JpegSource::Generate,
+                        overwrote: true,
+                        warnings: vec!["ICC を読めませんでした".to_string()],
+                    }],
+                    kept: vec![KeptPhoto {
+                        jxl_name: "20261124-DSC05537.jxl".to_string(),
+                        reason: KeepReason::TrashUnavailable {
+                            message: "ゴミ箱へ送れませんでした".to_string(),
+                        },
+                        warnings: Vec::new(),
+                    }],
+                    not_started: vec!["20261124-DSC05538.jxl".to_string()],
+                    warnings: vec!["受け箱を同期できませんでした".to_string()],
+                },
+            ),
+            entry(
+                "sortReportEmpty",
+                "SortReport",
+                "何も無かった場合（空配列で来る。フィールドごと欠けることはない）",
+                SortReport::default(),
+            ),
+            entry(
+                "sortProgressEvent",
+                "SortProgressEvent",
+                "振り分けの進捗を流すイベント名（中身は ProgressPayload）",
+                SORT_PROGRESS_EVENT,
+            ),
+            entry(
                 "osColorSchemeChangedEvent",
                 "OsColorSchemeChangedEvent",
                 "OS のテーマ変更を流すイベント名（gui/src/theme.rs）",
@@ -534,6 +713,11 @@ mod contract {
                 "ProcessResult",
                 "ProcessingConfig",
                 "ProgressPayload",
+                "SortFolder",
+                "SortPlan",
+                "SortProgressEvent",
+                "SortReport",
+                "SortSettings",
             ],
         )
     }

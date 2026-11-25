@@ -1,5 +1,5 @@
 use crate::security;
-use crate::state::{PreviewSourceCache, PreviewSourceKey, ProcessingState};
+use crate::state::{BusyGuard, PreviewSourceCache, PreviewSourceKey, ProcessingState};
 use crate::types::*;
 use picture_tool_core as core;
 use picture_tool_core::exif_frame::{self, AssetDirs, ExifFrameConfig, FontInfo};
@@ -254,6 +254,8 @@ pub async fn process_images(
     config: core::ProcessingConfig,
     exif_frame_config: Option<ExifFrameConfig>,
 ) -> Result<ProcessBatchResponse, String> {
+    // 振り分けと同時に走らせない（spec §8）。戻り値まで持ち、どの経路で抜けても戻る
+    let _busy = BusyGuard::acquire(&state.busy)?;
     core::validate_config(&config).map_err(|e| format!("{e:#}"))?;
 
     // 出力は利用者が明示的に許可したルート配下のみ。
@@ -397,7 +399,7 @@ async fn run_batch(
     // process_batch は rayon で並列処理するためブロッキング。
     // Tauri の async runtime をブロックしないよう spawn_blocking でオフロードする。
     tokio::task::spawn_blocking(move || {
-        let on_progress = progress_callback(app_handle, cancel_flag);
+        let on_progress = progress_callback(app_handle, "processing-progress", cancel_flag);
 
         // Exif アセットはバッチ全体で1回だけ構築する（画像ごとに model_map を
         // 読み直さないため）。Exif フレームを使わない場合は構築自体を行わない。
@@ -430,9 +432,11 @@ async fn run_batch(
     .map_err(|e| e.to_string())?
 }
 
-/// 進捗をフロントへ流し、キャンセル要求を返すコールバック
+/// 進捗を `event` でフロントへ流し、キャンセル要求を返すコールバック。
+/// 変換は `processing-progress` と `cancel_flag`、振り分けは `sort-progress` と `sort_cancel` を渡す
 fn progress_callback(
     app_handle: tauri::AppHandle,
+    event: &'static str,
     cancel_flag: Arc<AtomicBool>,
 ) -> core::ProgressCallback {
     // emit が失敗すると進捗が止まったように見える。原因を追えるよう記録するが、
@@ -447,7 +451,7 @@ fn progress_callback(
             .into_owned();
 
         if let Err(e) = app_handle.emit(
-            "processing-progress",
+            event,
             ProgressPayload {
                 current,
                 total,
@@ -455,7 +459,7 @@ fn progress_callback(
             },
         ) && !emit_failure_logged.swap(true, Ordering::Relaxed)
         {
-            eprintln!("Failed to emit processing-progress: {}", e);
+            eprintln!("Failed to emit {}: {}", event, e);
         }
 
         !cancel_flag.load(Ordering::Relaxed)
@@ -548,6 +552,283 @@ pub fn save_favorites(app_handle: tauri::AppHandle, favorites: Vec<String>) -> R
         .map_err(|e| e.to_string())?;
     store.set(FAVORITES_KEY, serde_json::json!(validated));
     store.save().map_err(|e| e.to_string())
+}
+
+// --- 撮影日での振り分け（spec §8・§9） ---
+//
+// **どのコマンドもパスを引数に取らない。** 受け箱とルートは Rust 側が開いたフォルダー選択
+// ダイアログの戻り値だけを Rust 側が保存し、Rust 側が読む。webview にできるのは
+// 「選ぶダイアログを開く」「一覧を出す」「実行する」の指示だけ（`security.rs` のモジュールコメント）。
+
+/// 振り分けの登録の保存先。**ファイル名は Rust 側に固定する**（`FAVORITES_STORE` と同じ理由）
+const SORT_STORE: &str = "sort.json";
+const SORT_KEY: &str = "settings";
+
+/// 上書きの確認で名前を出す件数
+const SHOWN_OVERWRITES: usize = 5;
+
+const NESTED_FOLDERS: &str = "受け箱とルートに、同じフォルダーや一方の中のフォルダーは選べません";
+
+/// 保存した登録を読む（加工しない）。未保存や読めない値は既定値にする ──
+/// 壊れた値で毎回 `Err` を返すと、振り分けの画面を二度と開けなくなる。次の保存で上書きされる
+fn read_sort_settings(app_handle: &tauri::AppHandle) -> Result<SortSettings, String> {
+    let store = app_handle.store(SORT_STORE).map_err(|e| e.to_string())?;
+    Ok(store
+        .get(SORT_KEY)
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
+}
+
+fn write_sort_settings(
+    app_handle: &tauri::AppHandle,
+    settings: &SortSettings,
+) -> Result<(), String> {
+    let store = app_handle.store(SORT_STORE).map_err(|e| e.to_string())?;
+    store.set(
+        SORT_KEY,
+        serde_json::to_value(settings).map_err(|e| e.to_string())?,
+    );
+    store.save().map_err(|e| e.to_string())
+}
+
+/// 今も実在するディレクトリなら実体パス
+fn existing_folder(raw: &str) -> Option<PathBuf> {
+    fs::canonicalize(raw).ok().filter(|p| p.is_dir())
+}
+
+/// 実体パス同士が同じ、または一方が他方の中にある
+fn nests(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// 保存した登録を、今使える形にして返す。**保存値は変えない**（外付けドライブを外している
+/// 間だけ未登録に見え、挿し直せば戻る。`load_favorites` が実在確認をしないのと同じ考え）。
+///
+/// - 今は無いフォルダーは、その 1 つだけ `None`
+/// - 受け箱とルートが同じ・入れ子なら両方 `None`（どちらが誤りかは決められない）
+/// - 範囲外の区切り時刻・品質は既定値（store は webview から書けないが、手で壊されうる）
+fn sanitize_settings(saved: SortSettings) -> SortSettings {
+    let inbox_dir = saved.inbox.as_deref().and_then(existing_folder);
+    let root_dir = saved.root.as_deref().and_then(existing_folder);
+    let nested = matches!((&inbox_dir, &root_dir), (Some(i), Some(r)) if nests(i, r));
+    let inbox = saved.inbox.filter(|_| inbox_dir.is_some() && !nested);
+    let root = saved.root.filter(|_| root_dir.is_some() && !nested);
+
+    let config = core::sort::SortConfig {
+        cutoff_hour: saved.cutoff_hour,
+        quality: saved.quality,
+    };
+    let config = if core::sort::validate_sort_config(&config).is_ok() {
+        config
+    } else {
+        core::sort::SortConfig::default()
+    };
+
+    SortSettings {
+        inbox,
+        root,
+        cutoff_hour: config.cutoff_hour,
+        quality: config.quality,
+    }
+}
+
+/// 保存した登録から、計画に渡す受け箱・ルート（実体）と設定を取り出す
+fn registered_sort(
+    settings: &SortSettings,
+) -> Result<(PathBuf, PathBuf, core::sort::SortConfig), String> {
+    let (Some(inbox), Some(root)) = (&settings.inbox, &settings.root) else {
+        return Err("受け箱とルートを登録してください".to_string());
+    };
+    let config = core::sort::SortConfig {
+        cutoff_hour: settings.cutoff_hour,
+        quality: settings.quality,
+    };
+    core::sort::validate_sort_config(&config).map_err(|e| format!("{e:#}"))?;
+    let (inbox, root) = core::sort::validate_sort_folders(Path::new(inbox), Path::new(root))
+        .map_err(|e| format!("{e:#}"))?;
+    Ok((inbox, root, config))
+}
+
+#[tauri::command(async)]
+pub fn load_sort_settings(app_handle: tauri::AppHandle) -> Result<SortSettings, String> {
+    Ok(sanitize_settings(read_sort_settings(&app_handle)?))
+}
+
+/// 受け箱かルートを OS ネイティブのダイアログで選ばせ、登録する（`pick_output_folder` と同じ形）。
+///
+/// 登録されるのはダイアログの戻り値の実体パスだけ。もう一方と同じ・入れ子なら登録しない
+#[tauri::command]
+pub async fn pick_sort_folder(
+    app_handle: tauri::AppHandle,
+    target: SortFolder,
+) -> Result<Option<SortSettings>, String> {
+    let before = read_sort_settings(&app_handle)?;
+    let (title, current) = match target {
+        SortFolder::Inbox => ("受け箱を選択", &before.inbox),
+        SortFolder::Root => ("振り分け先のルートを選択", &before.root),
+    };
+
+    let mut builder = app_handle.dialog().file().set_title(title);
+    // 初期表示は Rust 側が保存した値だけから取る
+    if let Some(dir) = current.as_deref().and_then(existing_folder) {
+        builder = builder.set_directory(dir);
+    }
+
+    let Some(picked) = builder.blocking_pick_folder() else {
+        return Ok(None); // ユーザーがキャンセルした
+    };
+    let picked = picked.into_path().map_err(|e| e.to_string())?;
+    let picked = fs::canonicalize(&picked)
+        .map_err(|e| format!("Cannot access {}: {}", picked.display(), e))?;
+
+    // ダイアログを開いている間に区切り時刻・品質が保存されうるので、読み直して選んだ側だけを差し替える
+    let mut saved = read_sort_settings(&app_handle)?;
+    let other = match target {
+        SortFolder::Inbox => &saved.root,
+        SortFolder::Root => &saved.inbox,
+    };
+    if let Some(other) = other.as_deref().and_then(existing_folder)
+        && nests(&picked, &other)
+    {
+        return Err(NESTED_FOLDERS.to_string());
+    }
+
+    let picked = Some(picked.to_string_lossy().into_owned());
+    match target {
+        SortFolder::Inbox => saved.inbox = picked,
+        SortFolder::Root => saved.root = picked,
+    }
+    write_sort_settings(&app_handle, &saved)?;
+    Ok(Some(sanitize_settings(saved)))
+}
+
+#[tauri::command(async)]
+pub fn save_sort_options(
+    app_handle: tauri::AppHandle,
+    cutoff_hour: u8,
+    quality: u8,
+) -> Result<SortSettings, String> {
+    core::sort::validate_sort_config(&core::sort::SortConfig {
+        cutoff_hour,
+        quality,
+    })
+    .map_err(|e| format!("{e:#}"))?;
+
+    let mut saved = read_sort_settings(&app_handle)?;
+    saved.cutoff_hour = cutoff_hour;
+    saved.quality = quality;
+    write_sort_settings(&app_handle, &saved)?;
+    Ok(sanitize_settings(saved))
+}
+
+/// 保存した受け箱・ルート・設定で計画を立てる（何も書かない）
+#[tauri::command]
+pub async fn preview_sort(app_handle: tauri::AppHandle) -> Result<core::sort::SortPlan, String> {
+    let (inbox, root, config) = registered_sort(&read_sort_settings(&app_handle)?)?;
+    tokio::task::spawn_blocking(move || {
+        core::sort::plan_sort(&inbox, &root, &config).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 振り分けを実行する。**上書きの確認を拒否したら `None`**（何もしない）。
+///
+/// 計画は `preview_sort` の結果を使わず、**実行時の受け箱で立て直す**。一覧を出した後に
+/// 受け箱やルートが変わっていても、確認ダイアログは実行する中身に対して出る（spec §9）
+#[tauri::command]
+pub async fn run_sort(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, ProcessingState>,
+) -> Result<Option<core::sort::SortReport>, String> {
+    // 変換と同時に走らせない（spec §8）。戻り値まで持ち、どの経路で抜けても戻る
+    let _busy = BusyGuard::acquire(&state.busy)?;
+    // 計画中・確認ダイアログ中に押された中止を捨てないよう、ここで一度だけ戻す
+    state.sort_cancel.store(false, Ordering::Relaxed);
+
+    let (inbox, root, config) = registered_sort(&read_sort_settings(&app_handle)?)?;
+    let plan = tokio::task::spawn_blocking(move || {
+        core::sort::plan_sort(&inbox, &root, &config).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // 上書きは webview が偽装できない OS のダイアログで毎回承認する（spec §6.4・§9）。
+    // `execute_sort` に `true` を渡すと計画にある上書きを**すべて**承認したことになるので、
+    // ここを通った後でしか渡さない
+    if overwrite_count(&plan) > 0 && !confirm_overwrite(&app_handle, &plan) {
+        return Ok(None);
+    }
+
+    let cancel = Arc::clone(&state.sort_cancel);
+    let report = tokio::task::spawn_blocking(move || {
+        let on_progress = progress_callback(app_handle, SORT_PROGRESS_EVENT, cancel);
+        core::sort::execute_sort(&plan, &config, true, Some(on_progress))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(Some(report))
+}
+
+#[tauri::command]
+pub fn cancel_sort(state: tauri::State<'_, ProcessingState>) {
+    state.sort_cancel.store(true, Ordering::Relaxed);
+}
+
+/// 上書きになる写真の「yymmdd/名前」（計画の順）
+fn overwrite_targets(plan: &core::sort::SortPlan) -> impl Iterator<Item = String> + '_ {
+    plan.items.iter().filter_map(|item| match &item.action {
+        core::sort::SortAction::Move {
+            folder,
+            overwrite: true,
+            ..
+        } => Some(format!("{}/{}", folder, item.jxl_name)),
+        _ => None,
+    })
+}
+
+fn overwrite_count(plan: &core::sort::SortPlan) -> usize {
+    overwrite_targets(plan).count()
+}
+
+/// 上書きの確認の文面。**枚数だけでなく振り分け先と名前を出す**（`confirm_delete_originals` と
+/// 同じ考え）。登録が利用者の覚えと違えば、見覚えのない場所や名前で気づける
+fn overwrite_message(plan: &core::sort::SortPlan) -> String {
+    let targets: Vec<String> = overwrite_targets(plan).collect();
+    let mut lines: Vec<String> = targets
+        .iter()
+        .take(SHOWN_OVERWRITES)
+        .map(|t| format!("・{t}"))
+        .collect();
+    if targets.len() > SHOWN_OVERWRITES {
+        lines.push(format!("・他 {} 件", targets.len() - SHOWN_OVERWRITES));
+    }
+    format!(
+        "上書きになる写真が {} 枚あります。\n古い版はゴミ箱へ送ります。\n\n振り分け先: {}\n{}",
+        targets.len(),
+        plan.root.display(),
+        lines.join("\n")
+    )
+}
+
+/// 上書きの確認（OS ネイティブ）。webview の確認では代えない（spec §9）
+fn confirm_overwrite(app_handle: &tauri::AppHandle, plan: &core::sort::SortPlan) -> bool {
+    let mut builder = app_handle
+        .dialog()
+        .message(overwrite_message(plan))
+        .title("振り分け先の写真を上書きしますか？")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "上書きする".to_string(),
+            "やめる".to_string(),
+        ));
+
+    if let Some(window) = app_handle.get_webview_window("main") {
+        builder = builder.parent(&window);
+    }
+
+    builder.blocking_show()
 }
 
 #[tauri::command]
@@ -1273,5 +1554,129 @@ mod tests {
             "{:?}",
             read.warnings
         );
+    }
+
+    // --- 振り分け: 上書きの確認文面 ---
+
+    fn moved(name: &str, folder: &str, overwrite: bool) -> core::sort::SortItem {
+        core::sort::SortItem::fixture(
+            name,
+            None,
+            Some("2026-11-23 23:41:00"),
+            core::sort::SortAction::Move {
+                folder: folder.to_string(),
+                jpeg: core::sort::JpegSource::Generate,
+                overwrite,
+            },
+        )
+    }
+
+    fn plan_of(items: Vec<core::sort::SortItem>) -> core::sort::SortPlan {
+        core::sort::SortPlan {
+            inbox: PathBuf::from("/photos/inbox"),
+            root: PathBuf::from("/photos/ILCE-7RM6"),
+            items,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// 文面は枚数・振り分け先・先頭 5 件の「yymmdd/名前」を出し、残りは件数だけにする。
+    /// **数えるのは上書きになる写真だけ**（上書きでない移動と、受け箱に残す写真は数えない）。
+    /// 乗っ取られた webview が登録を差し替えていても、場所と名前が出れば利用者は気づける
+    #[test]
+    fn overwrite_message_lists_count_root_and_first_five_names() {
+        let mut items = vec![
+            moved("plain.jxl", "261120", false),
+            core::sort::SortItem::fixture(
+                "kept.jxl",
+                None,
+                None,
+                core::sort::SortAction::Keep {
+                    reason: core::sort::KeepReason::NoCaptureDate,
+                },
+            ),
+        ];
+        for (name, folder) in [
+            ("a.jxl", "261121"),
+            ("b.jxl", "261121"),
+            ("c.jxl", "261122"),
+            ("d.jxl", "261122"),
+            ("e.jxl", "261123"),
+            ("f.jxl", "261123"),
+            ("g.jxl", "261124"),
+        ] {
+            items.push(moved(name, folder, true));
+        }
+
+        assert_eq!(
+            overwrite_message(&plan_of(items)),
+            "上書きになる写真が 7 枚あります。\n古い版はゴミ箱へ送ります。\n\n\
+             振り分け先: /photos/ILCE-7RM6\n\
+             ・261121/a.jxl\n・261121/b.jxl\n・261122/c.jxl\n・261122/d.jxl\n・261123/e.jxl\n\
+             ・他 2 件"
+        );
+
+        let few = vec![
+            moved("a.jxl", "261121", true),
+            moved("plain.jxl", "261120", false),
+            moved("b.jxl", "261122", true),
+            moved("c.jxl", "261123", true),
+        ];
+        assert_eq!(
+            overwrite_message(&plan_of(few)),
+            "上書きになる写真が 3 枚あります。\n古い版はゴミ箱へ送ります。\n\n\
+             振り分け先: /photos/ILCE-7RM6\n\
+             ・261121/a.jxl\n・261122/b.jxl\n・261123/c.jxl",
+            "5 件以下なら「他」は出ない"
+        );
+    }
+
+    // --- 振り分け: 保存した登録の読み出し ---
+
+    fn settings(inbox: Option<&Path>, root: Option<&Path>) -> SortSettings {
+        SortSettings {
+            inbox: inbox.map(as_str),
+            root: root.map(as_str),
+            cutoff_hour: 5,
+            quality: 80,
+        }
+    }
+
+    /// 保存後に入れ子になった（片方を他方の中へ移した等）登録は、両方とも未登録として返す。
+    /// 区切り時刻と品質はそのまま返す
+    #[test]
+    fn sort_settings_drop_folders_that_no_longer_nest_safely() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let inside = root.join("inbox");
+        let apart = dir.path().join("inbox");
+        fs::create_dir_all(&inside).unwrap();
+        fs::create_dir_all(&apart).unwrap();
+
+        // 前提条件: 離れた 2 つなら、そのまま返る（＝何でも落とすのではない）
+        let kept = sanitize_settings(settings(Some(&apart), Some(&root)));
+        assert_eq!(kept.inbox, Some(as_str(&apart)));
+        assert_eq!(kept.root, Some(as_str(&root)));
+
+        let nested = sanitize_settings(settings(Some(&inside), Some(&root)));
+        assert_eq!((nested.inbox, nested.root), (None, None));
+        assert_eq!((nested.cutoff_hour, nested.quality), (5, 80));
+
+        // 逆向き（ルートが受け箱の中）も同じ
+        let reversed = sanitize_settings(settings(Some(&root), Some(&inside)));
+        assert_eq!((reversed.inbox, reversed.root), (None, None));
+    }
+
+    /// 外付けドライブを外した等で今は無いフォルダーは、その 1 つだけを未登録として返す
+    #[test]
+    fn sort_settings_drop_only_the_folder_that_is_missing_now() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        let missing = dir.path().join("unplugged");
+
+        let read = sanitize_settings(settings(Some(&missing), Some(&root)));
+        assert_eq!(read.inbox, None);
+        assert_eq!(read.root, Some(as_str(&root)));
     }
 }

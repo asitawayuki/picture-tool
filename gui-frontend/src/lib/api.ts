@@ -10,6 +10,10 @@ import type {
   FontInfo,
   EditableMetadata,
   MetadataRead,
+  SortFolder,
+  SortPlan,
+  SortReport,
+  SortSettings,
 } from "./types";
 
 export async function listDirectory(path: string): Promise<FolderEntry[]> {
@@ -160,4 +164,37 @@ export async function osColorScheme(): Promise<string> {
  */
 export async function setWindowTheme(theme: "light" | "dark"): Promise<void> {
   return invoke("set_window_theme", { theme });
+}
+
+// 撮影日での振り分け。**どのコマンドもパスを受け取らない**（受け箱・ルートは Rust 側が
+// 保存した値を使う。webview から来たパスで書き込み先を決めさせないため。security.rs）
+
+export async function loadSortSettings(): Promise<SortSettings> {
+  return invoke("load_sort_settings");
+}
+
+/** 受け箱かルートを選ぶ。ダイアログは Rust 側が開く。キャンセルなら null */
+export async function pickSortFolder(target: SortFolder): Promise<SortSettings | null> {
+  return invoke("pick_sort_folder", { target });
+}
+
+/** Tauri は引数名を camelCase で受ける（Rust 側は `cutoff_hour`） */
+export async function saveSortOptions(cutoffHour: number, quality: number): Promise<SortSettings> {
+  return invoke("save_sort_options", { cutoffHour, quality });
+}
+
+export async function previewSort(): Promise<SortPlan> {
+  return invoke("preview_sort");
+}
+
+/**
+ * 振り分けを実行する。上書きがあるときは Rust 側が OS ネイティブの確認を出し、
+ * 断られたら null（何も動かしていない）。
+ */
+export async function runSort(): Promise<SortReport | null> {
+  return invoke("run_sort");
+}
+
+export async function cancelSort(): Promise<void> {
+  return invoke("cancel_sort");
 }

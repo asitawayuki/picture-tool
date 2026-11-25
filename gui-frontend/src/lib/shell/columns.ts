@@ -7,7 +7,7 @@
  * 数値の px がここに直接書かれているのは、spec §3-1 が定めた
  * 「レイアウトの構造的な寸法」だからである（色や余白のトークンとは別物）。
  */
-export type ColumnKey = "folder" | "presets" | "convert" | "metadata" | "frame";
+export type ColumnKey = "folder" | "presets" | "convert" | "metadata" | "frame" | "sort";
 
 export const COLUMN_KEYS = [
   "folder",
@@ -15,6 +15,7 @@ export const COLUMN_KEYS = [
   "convert",
   "metadata",
   "frame",
+  "sort",
 ] as const satisfies readonly ColumnKey[];
 
 export interface ColumnSpec {
@@ -35,6 +36,7 @@ export const COLUMN_SPECS: Record<ColumnKey, ColumnSpec> = {
   convert: { default: 320, min: 260, max: 480 },
   metadata: { default: 360, min: 280, max: 520 },
   frame: { default: 360, min: 280, max: 520 },
+  sort: { default: 320, min: 260, max: 480 },
 };
 
 export type ColumnWidths = Record<ColumnKey, number>;
@@ -49,6 +51,7 @@ export function defaultWidths(): ColumnWidths {
     convert: COLUMN_SPECS.convert.default,
     metadata: COLUMN_SPECS.metadata.default,
     frame: COLUMN_SPECS.frame.default,
+    sort: COLUMN_SPECS.sort.default,
   };
 }
 

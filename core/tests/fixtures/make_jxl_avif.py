@@ -139,5 +139,15 @@ for o in range(1, 9):
     quad.save(f"{out}/orient_{o}.avif", exif=e, quality=90)
     assert (b"irot" in open(f"{out}/orient_{o}.avif", "rb").read()) == (o in (3, 5, 6, 7, 8)), o
 
+# HDR の JPEG XL（64x16・16bit RGB・原色 BT.709）。伝達関数だけが PQ / HLG。色の記述（enum）に
+# 書かれ（`-color_trc` オプションでは書かれない。フレームの属性として `setparams` で渡す）、jxl-oxide の `hdr_type()` が Pq / Hlg を返す。画素の値は判定に使わない。
+# `jxl_is_hdr`（core/src/decode/jxl_hdr.rs）のテスト用
+for name, trc in [("hdr_pq", "smpte2084"), ("hdr_hlg", "arib-std-b67")]:
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                    "-i", "gradients=s=64x16:c0=black:c1=white:x0=0:y0=0:x1=64:y1=0:d=1",
+                    "-frames:v", "1",
+                    "-vf", f"format=rgb48le,setparams=color_primaries=bt709:color_trc={trc}",
+                    "-c:v", "libjxl", "-distance", "0", f"{out}/{name}.jxl"], check=True)
+
 for f in sorted(os.listdir(out)):
     print(f, os.path.getsize(f"{out}/{f}"))

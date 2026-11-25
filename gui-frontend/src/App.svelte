@@ -17,6 +17,10 @@
   import DeleteOriginalsDialog from "./lib/DeleteOriginalsDialog.svelte";
   import UnsavedChangesDialog from "./lib/UnsavedChangesDialog.svelte";
   import ResultDialog from "./lib/ResultDialog.svelte";
+  import SortList from "./lib/sort/SortList.svelte";
+  import SortPanel from "./lib/sort/SortPanel.svelte";
+  import SortResultDialog from "./lib/sort/SortResultDialog.svelte";
+  import { createSortRun } from "./lib/sort/sortRun.svelte";
   import Toast from "./lib/Toast.svelte";
   import { toast, describeError } from "./lib/toasts.svelte";
   import { listImages, setUnsavedState } from "./lib/api";
@@ -89,6 +93,7 @@
   const thumbnails = createThumbnailQueue();
   const presets = createPresetStore();
   const convert = createConvertRun();
+  const sort = createSortRun();
   // 下書きは一覧を読み書きするのでプリセットストアを渡す
   const frame = createFrameDraft(presets);
   const metadata = createMetadataDraft();
@@ -118,7 +123,10 @@
   );
   // 選択（App）と変換の設定（convert）にまたがるのでここで導く
   let canProcess = $derived(
-    selectedImages.length > 0 && !convert.processing && convert.outputFolder !== ""
+    selectedImages.length > 0 &&
+      !convert.processing &&
+      !sort.running &&
+      convert.outputFolder !== ""
   );
 
   let editingFolder = $derived(editingPath === null ? "" : parentFolder(editingPath));
@@ -200,6 +208,7 @@
   // --- イベントリスナー ---
   onMount(() => {
     const unsubscribe = convert.subscribeProgress();
+    const unsubscribeSort = sort.subscribeProgress();
     // OS のテーマ追従。Linux では Rust が portal を見ている（gui/src/theme.rs）
     const unwatchTheme = theme.start();
     presets.reload();
@@ -210,6 +219,7 @@
     }
     return () => {
       unsubscribe();
+      unsubscribeSort();
       unwatchTheme();
     };
   });
@@ -350,6 +360,8 @@
   // メタデータモードへ入ったとき、編集対象が空なら最後に触った 1 枚を採る（spec §3-2）
   function applyModeChange(next: AppMode) {
     mode = next;
+    // 振り分けは開くたびに受け箱を読み直す（spec §8）
+    if (next === "sort") void sort.load();
     if (next === "metadata" && editingPath === null) editingPath = focusedPath;
     // 下書きはモードを跨いで保つ。null のときだけ、いま選ばれているプリセットから起こす
     if (next === "frame" && frame.draft === null) {
@@ -423,6 +435,8 @@
         onCreate={frame.createNew}
         onDelete={frame.remove}
       />
+    {:else if mode === "sort"}
+      <!-- 振り分けは左カラムを出さない（AppShell）。ここへは来ない -->
     {:else}
       <FolderTree {currentFolder} onSelectFolder={handleSelectFolder} />
     {/if}
@@ -434,6 +448,15 @@
         config={frame.draft}
         bgColor={convert.config.bg_color}
         imagePath={focusedPath}
+      />
+    {:else if mode === "sort"}
+      <SortList
+        plan={sort.plan}
+        inbox={sort.settings?.inbox ?? null}
+        registered={sort.registered}
+        loading={sort.loading}
+        error={sort.planError}
+        onRefresh={() => void sort.refresh()}
       />
     {:else}
       <PhotoGrid
@@ -493,6 +516,16 @@
         thumbnailFor={thumbnails.get}
         onRequestThumbnail={thumbnails.request}
       />
+    {:else if mode === "sort"}
+      <SortPanel
+        settings={sort.settings}
+        plan={sort.plan}
+        registered={sort.registered}
+        canRun={sort.canRun && !convert.processing}
+        onOptionsChange={() => void sort.saveOptions()}
+        onPickFolder={(target) => void sort.pickFolder(target)}
+        onRun={() => void sort.run()}
+      />
     {:else if mode === "frame"}
       <!-- frame.draft は getter しか持たず、型も ExifFrameConfig | null なので
            bind:config は使えない。{@const} で絞ってから非 bind: で渡す。
@@ -540,6 +573,16 @@
 {/snippet}
 
 <ProgressOverlay progress={convert.progress} onCancel={convert.cancel} />
+<ProgressOverlay
+  progress={sort.progress}
+  onCancel={sort.cancel}
+  title="振り分け中..."
+  label="振り分けの進捗"
+/>
+
+{#if sort.result}
+  <SortResultDialog report={sort.result} onClose={sort.dismissResult} />
+{/if}
 
 {#if convert.confirming !== null}
   <DeleteOriginalsDialog

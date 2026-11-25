@@ -45,7 +45,10 @@ mod av1;
 mod avif;
 mod isobmff;
 mod jxl;
+mod jxl_hdr;
 mod yuv;
+
+pub(crate) use jxl_hdr::jxl_is_hdr;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use image::{ColorType, DynamicImage, ImageDecoder as _, ImageReader};
@@ -300,6 +303,18 @@ pub(crate) fn dimensions(path: &Path, format: Format) -> Result<(u32, u32)> {
 /// 無い（または上限を超えて大きい）ときは `Ok(None)`、箱が壊れているときは `Err`
 pub(crate) fn jxl_exif(path: &Path) -> Result<Option<Vec<u8>>> {
     guarded(|| jxl::raw_exif(BufReader::new(File::open(path)?)))
+}
+
+/// JPEG XL のコンテナの箱が最後まで揃っているか（途中で切れたファイルを弾く）。
+/// 素のコードストリームと、最後の箱の長さが 0 のコンテナは見分けられないので `true`
+pub(crate) fn jxl_container_is_complete(path: &Path) -> Result<bool> {
+    guarded(|| jxl::container_is_complete(BufReader::new(File::open(path)?)))
+}
+
+/// JPEG XL の XMP ボックス（`xml `、または中身が `xml ` の `brob`）を取り出す。
+/// 無い（または上限を超えて大きい）ときは `Ok(None)`、箱が壊れているときは `Err`
+pub(crate) fn jxl_xmp(path: &Path) -> Result<Option<Vec<u8>>> {
+    guarded(|| jxl::raw_xmp(BufReader::new(File::open(path)?)))
 }
 
 /// コードストリームだけを渡した jxl-oxide のデコーダ（ヘッダまで読んだ状態）

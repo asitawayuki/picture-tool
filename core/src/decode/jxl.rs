@@ -98,49 +98,87 @@ fn starts_with_container_signature(r: &mut impl Read) -> io::Result<bool> {
     Ok(head == CONTAINER_SIGNATURE)
 }
 
+/// コンテナの箱が最後まで揃っているか。どの箱も長さがファイルに収まり、ちょうどファイル末尾で
+/// 終わる（または最後の箱の長さが 0 で、末尾までを指す）なら `true`。
+/// 素のコードストリームは途中で切れても見分けられないので `true`。
+/// 最後の箱が長さ 0 のコンテナも、途中で切れたかどうかは見分けられない（ISOBMFF として正当な形）
+pub(super) fn container_is_complete(mut r: impl Read + Seek) -> Result<bool> {
+    if !starts_with_container_signature(&mut r)? {
+        return Ok(true);
+    }
+    let file_len = r.seek(SeekFrom::End(0))?;
+    r.seek(SeekFrom::Start(CONTAINER_SIGNATURE.len() as u64))?;
+    loop {
+        // ヘッダの途中で切れていれば不完全
+        let Ok(header) = isobmff::read_header(&mut r) else {
+            return Ok(false);
+        };
+        let Some(header) = header else {
+            return Ok(true);
+        };
+        let Some(len) = header.body_len else {
+            return Ok(true);
+        };
+        let end = r.stream_position()?.saturating_add(len);
+        if end > file_len {
+            return Ok(false);
+        }
+        r.seek(SeekFrom::Start(end))?;
+    }
+}
+
 /// Exif ボックス（`Exif`、または中身が Exif の `brob`）を `exif` クレートで読める
 /// 生の TIFF として取り出す。無ければ `None`
-pub(super) fn raw_exif(mut r: impl Read + Seek) -> Result<Option<Vec<u8>>> {
+pub(super) fn raw_exif(r: impl Read + Seek) -> Result<Option<Vec<u8>>> {
+    let Some(payload) = find_box(r, b"Exif")? else {
+        return Ok(None);
+    };
+    // 先頭 4 バイトは tiff_header_offset。その後のオフセットぶんは TIFF の前置き
+    let Some((offset, rest)) = payload.split_first_chunk::<4>() else {
+        bail!("Exif box is too short");
+    };
+    let offset = usize::try_from(u32::from_be_bytes(*offset))?;
+    Ok(rest.get(offset..).map(<[u8]>::to_vec))
+}
+
+/// XMP ボックス（`xml `、または中身が `xml ` の `brob`）のパケットをそのまま取り出す。無ければ `None`
+pub(super) fn raw_xmp(r: impl Read + Seek) -> Result<Option<Vec<u8>>> {
+    find_box(r, b"xml ")
+}
+
+/// 種類が `kind` の箱（または中身が `kind` の `brob`）の中身を、[`MAX_EXIF_LEN`] の上限つきで返す。
+/// 最初に見つかった 1 つだけを見る。無ければ、上限を超えれば `None`
+fn find_box(mut r: impl Read + Seek, kind: &[u8; 4]) -> Result<Option<Vec<u8>>> {
     if !starts_with_container_signature(&mut r)? {
         return Ok(None);
     }
     while let Some(header) = isobmff::read_header(&mut r)? {
         let len = header.body_len.unwrap_or(u64::MAX);
-        let payload = match &header.kind {
-            b"Exif" => read_capped(r.by_ref().take(len))?,
-            b"brob" => {
-                // 本体が種類（4 バイト）より短い brob は壊れている。種類を読むと次の箱の
-                // ヘッダを食うので、読まずに丸ごと飛ばす（種類が Exif でない brob と同じ扱い）
-                let Some(len) = len.checked_sub(4) else {
-                    isobmff::skip(&mut r, len)?;
-                    continue;
-                };
-                let mut inner_kind = [0u8; 4];
-                r.read_exact(&mut inner_kind)?;
-                if &inner_kind != b"Exif" {
-                    isobmff::skip(&mut r, len)?;
-                    continue;
-                }
-                let compressed = r.by_ref().take(len);
-                read_capped(brotli_decompressor::Decompressor::new(compressed, 4096))?
-            }
-            _ => {
-                match header.body_len {
-                    Some(len) => isobmff::skip(&mut r, len)?,
-                    None => break,
-                }
+        if &header.kind == kind {
+            return Ok(read_capped(r.by_ref().take(len))?);
+        }
+        if &header.kind == b"brob" {
+            // 本体が種類（4 バイト）より短い brob は壊れている。種類を読むと次の箱の
+            // ヘッダを食うので、読まずに丸ごと飛ばす（種類が違う brob と同じ扱い）
+            let Some(len) = len.checked_sub(4) else {
+                isobmff::skip(&mut r, len)?;
+                continue;
+            };
+            let mut inner_kind = [0u8; 4];
+            r.read_exact(&mut inner_kind)?;
+            if &inner_kind != kind {
+                isobmff::skip(&mut r, len)?;
                 continue;
             }
-        };
-        let Some(payload) = payload else {
-            return Ok(None);
-        };
-        // 先頭 4 バイトは tiff_header_offset。その後のオフセットぶんは TIFF の前置き
-        let Some((offset, rest)) = payload.split_first_chunk::<4>() else {
-            bail!("Exif box is too short");
-        };
-        let offset = usize::try_from(u32::from_be_bytes(*offset))?;
-        return Ok(rest.get(offset..).map(<[u8]>::to_vec));
+            let compressed = r.by_ref().take(len);
+            return Ok(read_capped(brotli_decompressor::Decompressor::new(
+                compressed, 4096,
+            ))?);
+        }
+        match header.body_len {
+            Some(len) => isobmff::skip(&mut r, len)?,
+            None => break,
+        }
     }
     Ok(None)
 }
@@ -237,5 +275,142 @@ mod tests {
             raw_exif(Cursor::new(with_short_brob)).unwrap().unwrap(),
             b"II*\0".to_vec()
         );
+    }
+
+    /// 無圧縮メタブロックだけの Brotli ストリーム（圧縮器を依存に足さず、展開側の上限を確かめるため）
+    fn brotli_stored(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (i, chunk) in data.chunks(1 << 16).enumerate() {
+            // 先頭だけ WBITS の 1 ビット（0 = 16）が前置きされる。ISLAST=0・MNIBBLES=0（4 桁）・
+            // MLEN-1（16 ビット）・ISUNCOMPRESSED=1 を LSB から詰め、バイト境界まで 0 で埋める
+            let mlen_m1 = (chunk.len() - 1) as u32;
+            let header = if i == 0 {
+                (mlen_m1 << 4) | (1 << 20)
+            } else {
+                (mlen_m1 << 3) | (1 << 19)
+            };
+            out.extend_from_slice(&header.to_le_bytes()[..3]);
+            out.extend_from_slice(chunk);
+        }
+        // ISLAST=1, ISLASTEMPTY=1
+        out.push(0b11);
+        out
+    }
+
+    fn brob(inner_kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        boxed(
+            b"brob",
+            &[&inner_kind[..], &brotli_stored(payload)].concat(),
+        )
+    }
+
+    const XMP_PACKET: &[u8] = b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>";
+
+    #[test]
+    fn xmp_is_read_from_a_plain_box() {
+        let data = [
+            CONTAINER_SIGNATURE,
+            &boxed(b"xml ", XMP_PACKET),
+            &boxed(b"jxlc", &[0xFF, 0x0A]),
+        ]
+        .concat();
+        assert_eq!(raw_xmp(Cursor::new(data)).unwrap().unwrap(), XMP_PACKET);
+        // 素のコードストリームには XMP を入れる場所がない
+        assert_eq!(raw_xmp(Cursor::new(vec![0xFF, 0x0A])).unwrap(), None);
+        // XMP の箱が無いコンテナ
+        let none = [CONTAINER_SIGNATURE, &boxed(b"jxlc", &[0xFF, 0x0A])].concat();
+        assert_eq!(raw_xmp(Cursor::new(none)).unwrap(), None);
+    }
+
+    #[test]
+    fn xmp_is_read_from_a_brob_box() {
+        let data = [CONTAINER_SIGNATURE, &brob(b"xml ", XMP_PACKET)].concat();
+        assert_eq!(raw_xmp(Cursor::new(data)).unwrap().unwrap(), XMP_PACKET);
+        // 内側の種類が違う brob は XMP ではない
+        let other = [CONTAINER_SIGNATURE, &brob(b"Exif", XMP_PACKET)].concat();
+        assert_eq!(raw_xmp(Cursor::new(other)).unwrap(), None);
+    }
+
+    #[test]
+    fn an_oversized_xmp_is_not_read() {
+        let at_limit = vec![b' '; MAX_EXIF_LEN as usize];
+        let over = vec![b' '; MAX_EXIF_LEN as usize + 1];
+        // 前提: ちょうど上限なら読める（上限の判定が 1 ずれていない）
+        let plain = |p: &[u8]| [CONTAINER_SIGNATURE, &boxed(b"xml ", p)].concat();
+        let packed = |p: &[u8]| [CONTAINER_SIGNATURE, &brob(b"xml ", p)].concat();
+        assert_eq!(
+            raw_xmp(Cursor::new(plain(&at_limit)))
+                .unwrap()
+                .unwrap()
+                .len(),
+            at_limit.len()
+        );
+        assert_eq!(
+            raw_xmp(Cursor::new(packed(&at_limit)))
+                .unwrap()
+                .unwrap()
+                .len(),
+            at_limit.len()
+        );
+        assert_eq!(raw_xmp(Cursor::new(plain(&over))).unwrap(), None);
+        assert_eq!(raw_xmp(Cursor::new(packed(&over))).unwrap(), None);
+    }
+
+    #[test]
+    fn exif_is_still_read_when_an_xmp_box_comes_first() {
+        let data = [
+            CONTAINER_SIGNATURE,
+            &boxed(b"xml ", XMP_PACKET),
+            &brob(b"xml ", XMP_PACKET),
+            &boxed(b"Exif", b"\0\0\0\x02xxII*\0"),
+            &boxed(b"jxlc", &[0xFF, 0x0A]),
+        ]
+        .concat();
+        assert_eq!(
+            raw_exif(Cursor::new(data.clone())).unwrap().unwrap(),
+            b"II*\0".to_vec()
+        );
+        // 逆向きも: Exif が先でも XMP を読める
+        let reversed = [
+            CONTAINER_SIGNATURE,
+            &boxed(b"Exif", b"\0\0\0\x02xxII*\0"),
+            &boxed(b"xml ", XMP_PACKET),
+        ]
+        .concat();
+        assert_eq!(raw_xmp(Cursor::new(reversed)).unwrap().unwrap(), XMP_PACKET);
+        assert_eq!(raw_xmp(Cursor::new(data)).unwrap().unwrap(), XMP_PACKET);
+    }
+
+    fn container(boxes: &[Vec<u8>]) -> Vec<u8> {
+        [CONTAINER_SIGNATURE, &boxes.concat()].concat()
+    }
+
+    #[test]
+    fn a_container_is_complete_only_when_its_boxes_end_at_the_end_of_the_file() {
+        let data = container(&[
+            boxed(b"ftyp", b"jxl \0\0\0\0jxl "),
+            boxed(b"jxlc", &[0xFF, 0x0A, 1, 2]),
+        ]);
+        assert!(container_is_complete(Cursor::new(&data)).unwrap());
+        // jxlc の途中で切る / 箱のヘッダの途中で切る
+        for cut in [1, 3, 4, 5] {
+            let truncated = &data[..data.len() - cut];
+            assert!(
+                !container_is_complete(Cursor::new(truncated)).unwrap(),
+                "cut {cut}"
+            );
+        }
+        let header_cut = container(&[boxed(b"ftyp", b"jxl "), vec![0, 0, 0]]);
+        assert!(!container_is_complete(Cursor::new(&header_cut)).unwrap());
+    }
+
+    #[test]
+    fn a_bare_codestream_and_a_to_the_end_box_cannot_be_told_apart_from_complete() {
+        assert!(container_is_complete(Cursor::new(vec![0xFF, 0x0A, 1, 2])).unwrap());
+        let to_end = container(&[
+            boxed(b"ftyp", b"jxl "),
+            [&[0, 0, 0, 0][..], b"jxlc", &[0xFF, 0x0A]].concat(),
+        ]);
+        assert!(container_is_complete(Cursor::new(to_end)).unwrap());
     }
 }
