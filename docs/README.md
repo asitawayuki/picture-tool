@@ -10,7 +10,7 @@
 
 | ドキュメント | 内容 |
 |---|---|
-| [specs/2026-11-25-sort-by-date-design.md](superpowers/specs/2026-11-25-sort-by-date-design.md) | **撮影日での振り分け**（設計。未実装）。受け箱の JPEG XL を撮影日（区切り時刻つき）の `yymmdd` フォルダーへ移し、配布用のフル解像度・SDR の JPEG を `jpeg/` に作る。GUI の振り分けモードと CLI。HDR の JXL から SDR への変換、上書きの確認、移動の順序、起動をまたぐ登録の信頼境界を持つ |
+| [specs/2026-11-25-sort-by-date-design.md](superpowers/specs/2026-11-25-sort-by-date-design.md) | **撮影日での振り分け**（設計。未実装）。受け箱の JPEG XL を撮影日（区切り時刻つき）の `yymmdd` フォルダーへ移し、配布用の JPEG を `jpeg/` に置く（LrC が書き出した同名の JPEG があれば移すだけ、無ければフル解像度・SDR で作る）。上書きした古い版はゴミ箱へ。GUI の振り分けモードと CLI。HDR の JXL から SDR への変換、上書きの確認、移動の順序、起動をまたぐ登録の信頼境界を持つ |
 | [specs/2026-10-28-jpeg-encode-memory-design.md](superpowers/specs/2026-10-28-jpeg-encode-memory-design.md) | **JPEG 書き出しのメモリ削減**。`jpeg-encoder` 0.7.1 を `jpeg/` に取り込み、帯ごとにシンボル列を作って全画像の行バッファと係数ブロックを持たない形に改造（出力は上流とバイト単位で同じ）。シンボル列の上限と 2 パス・出力を塊で持つこと・pad でキャンバスを作らないこと・見積もりの式の置き換えを持つ |
 | [specs/2026-10-28-memory-budget-design.md](superpowers/specs/2026-10-28-memory-budget-design.md) | **メモリ予算**。画像を開く処理はすべて、開く前に 1 枚のピーク見積もりをプロセス共通の予算（物理メモリの 1/2）から借りる。予算を超える 1 枚は単独で、上限（3/4）を超える 1 枚は失敗に。到着順の待ち・一括変換の専用プール・JPEG XL の作業領域の上限を見積もりから導くこと。各形式のピーク RSS の実測値を持つ |
 | [specs/2026-10-20-output-quality-design.md](superpowers/specs/2026-10-20-output-quality-design.md) | **書き出し品質の改善**。JPEG エンコーダを `jpeg-encoder` に替え、品質の目盛りを LrC に似せる（品質 20 = LrC 20% のテーブル）。入力 ICC の sRGB 変換・出力への sRGB ICC と Exif（位置情報・個体識別タグを除く）の埋め込み・透過の合成と背景色の全モード表示・Exif フレームのロゴと文字の合成修正・サイズ制限の二分探索。LrC の量子化テーブルの実測値を持つ |
