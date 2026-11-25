@@ -1,0 +1,219 @@
+//! 撮影日での振り分け（受け箱の JPEG XL を `root/yymmdd/` へ移し、配布用の JPEG を `yymmdd/jpeg/` に置く）
+//!
+//! この段階は**計画**で、受け箱とルートを読むだけ。画素は読まず、何も書かない。
+//! 1 枚が読めなくても全体は止めず、その 1 枚を [`SortAction::Keep`] にして次へ進む
+//! （`Err` は受け箱・ルートの指定が不正なときだけ）。
+//!
+//! 規則の値: 区切り時刻の既定 4（0〜23。0 は暦どおり）、品質の既定 90（1〜100）、フォルダー名 `yymmdd`、
+//! JPEG のサブフォルダー名 `jpeg`、JPEG の拡張子 `.jpg`、対象は受け箱の直下の `.jxl`、
+//! 対の JPEG は同じ名前の `.jpg` / `.jpeg`（どちらも大文字小文字を区別しない）。
+//! 名前の衝突も大文字小文字を区別せずに判定する。
+
+mod date;
+mod scan;
+#[cfg(test)]
+pub(crate) mod test_jxl;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct SortConfig {
+    /// この時刻より前の撮影は前日のフォルダーへ入れる（0〜23）
+    pub cutoff_hour: u8,
+    /// 配布用 JPEG の品質（1〜100）
+    pub quality: u8,
+}
+
+impl Default for SortConfig {
+    fn default() -> Self {
+        Self {
+            cutoff_hour: 4,
+            quality: 90,
+        }
+    }
+}
+
+pub fn validate_sort_config(config: &SortConfig) -> Result<()> {
+    if config.cutoff_hour > 23 {
+        bail!("Cutoff hour must be between 0 and 23");
+    }
+    if config.quality == 0 || config.quality > 100 {
+        bail!("Quality must be between 1 and 100");
+    }
+    Ok(())
+}
+
+/// 実在するディレクトリに canonicalize し、同じ・入れ子なら Err。戻り値は (inbox, root) の実体
+pub fn validate_sort_folders(inbox: &Path, root: &Path) -> Result<(PathBuf, PathBuf)> {
+    let canon = |p: &Path| {
+        let real = p
+            .canonicalize()
+            .with_context(|| format!("Folder does not exist: {}", p.display()))?;
+        if !real.is_dir() {
+            bail!("Not a folder: {}", p.display());
+        }
+        Ok(real)
+    };
+    let (inbox, root) = (canon(inbox)?, canon(root)?);
+    if inbox.starts_with(&root) || root.starts_with(&inbox) {
+        bail!("Inbox and root must not be the same folder or inside each other");
+    }
+    Ok((inbox, root))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SortPlan {
+    pub inbox: PathBuf,
+    pub root: PathBuf,
+    pub items: Vec<SortItem>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SortItem {
+    /// 表示用（`to_string_lossy`）
+    pub jxl_name: String,
+    pub paired_jpeg_name: Option<String>,
+    /// `2026-11-23 23:41:00`
+    pub taken_at: Option<String>,
+    pub action: SortAction,
+    // Task 5〜6（JPEG の用意と移動）が読むまで本番コードに使い手がない。Task 7 で外す
+    #[allow(dead_code)]
+    #[serde(skip)]
+    pub(crate) jxl_path: PathBuf,
+    #[allow(dead_code)]
+    #[serde(skip)]
+    pub(crate) paired_jpeg_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SortAction {
+    Move {
+        folder: String,
+        jpeg: JpegSource,
+        overwrite: bool,
+    },
+    Keep {
+        reason: KeepReason,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum JpegSource {
+    Paired,
+    Generate,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KeepReason {
+    NoCaptureDate,
+    Unreadable { message: String },
+    AmbiguousPair { candidates: Vec<String> },
+    HdrWithoutPair,
+    NameCollision { others: Vec<String> },
+    OverwriteNotApproved,
+    TrashUnavailable { message: String },
+    Failed { message: String },
+}
+
+/// 受け箱を読んで、写真ごとの行き先・JPEG の用意の仕方・状態を決める
+pub fn plan_sort(inbox: &Path, root: &Path, config: &SortConfig) -> Result<SortPlan> {
+    validate_sort_config(config)?;
+    let (inbox, root) = validate_sort_folders(inbox, root)?;
+    let items = scan::build_items(&inbox, &root, config)?;
+    Ok(SortPlan {
+        inbox,
+        root,
+        items,
+        warnings: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_out_of_range_is_rejected() {
+        let ok = SortConfig::default();
+        assert_eq!(
+            ok,
+            SortConfig {
+                cutoff_hour: 4,
+                quality: 90
+            }
+        );
+        assert!(validate_sort_config(&ok).is_ok());
+        for (config, text) in [
+            (
+                SortConfig {
+                    cutoff_hour: 24,
+                    ..ok
+                },
+                "Cutoff hour must be between 0 and 23",
+            ),
+            (
+                SortConfig { quality: 0, ..ok },
+                "Quality must be between 1 and 100",
+            ),
+            (
+                SortConfig { quality: 101, ..ok },
+                "Quality must be between 1 and 100",
+            ),
+        ] {
+            let err = validate_sort_config(&config).unwrap_err();
+            assert_eq!(err.to_string(), text);
+        }
+        // 境界は有効
+        assert!(
+            validate_sort_config(&SortConfig {
+                cutoff_hour: 0,
+                quality: 1
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_sort_config(&SortConfig {
+                cutoff_hour: 23,
+                quality: 100
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_inbox_and_root_must_not_nest() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("outer");
+        let inner = outer.join("inner");
+        let other = dir.path().join("other");
+        for p in [&inner, &other] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        // 前提: 互いに無関係な 2 つなら通る
+        assert!(validate_sort_folders(&outer, &other).is_ok());
+        let text = "Inbox and root must not be the same folder or inside each other";
+        for (a, b) in [(&outer, &outer), (&outer, &inner), (&inner, &outer)] {
+            assert_eq!(validate_sort_folders(a, b).unwrap_err().to_string(), text);
+        }
+        // 同じフォルダーを別の綴りで指しても同じ扱い
+        let dotted = outer.join("inner").join("..");
+        assert_eq!(
+            validate_sort_folders(&dotted, &outer)
+                .unwrap_err()
+                .to_string(),
+            text
+        );
+    }
+
+    #[test]
+    fn missing_folders_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(validate_sort_folders(&dir.path().join("none"), dir.path()).is_err());
+    }
+}

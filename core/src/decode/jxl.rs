@@ -98,6 +98,35 @@ fn starts_with_container_signature(r: &mut impl Read) -> io::Result<bool> {
     Ok(head == CONTAINER_SIGNATURE)
 }
 
+/// コンテナの箱が最後まで揃っているか。どの箱も長さがファイルに収まり、ちょうどファイル末尾で
+/// 終わる（または最後の箱の長さが 0 で、末尾までを指す）なら `true`。
+/// 素のコードストリームは途中で切れても見分けられないので `true`。
+/// 最後の箱が長さ 0 のコンテナも、途中で切れたかどうかは見分けられない（ISOBMFF として正当な形）
+pub(super) fn container_is_complete(mut r: impl Read + Seek) -> Result<bool> {
+    if !starts_with_container_signature(&mut r)? {
+        return Ok(true);
+    }
+    let file_len = r.seek(SeekFrom::End(0))?;
+    r.seek(SeekFrom::Start(CONTAINER_SIGNATURE.len() as u64))?;
+    loop {
+        // ヘッダの途中で切れていれば不完全
+        let Ok(header) = isobmff::read_header(&mut r) else {
+            return Ok(false);
+        };
+        let Some(header) = header else {
+            return Ok(true);
+        };
+        let Some(len) = header.body_len else {
+            return Ok(true);
+        };
+        let end = r.stream_position()?.saturating_add(len);
+        if end > file_len {
+            return Ok(false);
+        }
+        r.seek(SeekFrom::Start(end))?;
+    }
+}
+
 /// Exif ボックス（`Exif`、または中身が Exif の `brob`）を `exif` クレートで読める
 /// 生の TIFF として取り出す。無ければ `None`
 pub(super) fn raw_exif(r: impl Read + Seek) -> Result<Option<Vec<u8>>> {
@@ -352,5 +381,38 @@ mod tests {
         .concat();
         assert_eq!(raw_xmp(Cursor::new(reversed)).unwrap().unwrap(), XMP_PACKET);
         assert_eq!(raw_xmp(Cursor::new(data)).unwrap().unwrap(), XMP_PACKET);
+    }
+
+    fn container(boxes: &[Vec<u8>]) -> Vec<u8> {
+        [CONTAINER_SIGNATURE, &boxes.concat()].concat()
+    }
+
+    #[test]
+    fn a_container_is_complete_only_when_its_boxes_end_at_the_end_of_the_file() {
+        let data = container(&[
+            boxed(b"ftyp", b"jxl \0\0\0\0jxl "),
+            boxed(b"jxlc", &[0xFF, 0x0A, 1, 2]),
+        ]);
+        assert!(container_is_complete(Cursor::new(&data)).unwrap());
+        // jxlc の途中で切る / 箱のヘッダの途中で切る
+        for cut in [1, 3, 4, 5] {
+            let truncated = &data[..data.len() - cut];
+            assert!(
+                !container_is_complete(Cursor::new(truncated)).unwrap(),
+                "cut {cut}"
+            );
+        }
+        let header_cut = container(&[boxed(b"ftyp", b"jxl "), vec![0, 0, 0]]);
+        assert!(!container_is_complete(Cursor::new(&header_cut)).unwrap());
+    }
+
+    #[test]
+    fn a_bare_codestream_and_a_to_the_end_box_cannot_be_told_apart_from_complete() {
+        assert!(container_is_complete(Cursor::new(vec![0xFF, 0x0A, 1, 2])).unwrap());
+        let to_end = container(&[
+            boxed(b"ftyp", b"jxl "),
+            [&[0, 0, 0, 0][..], b"jxlc", &[0xFF, 0x0A]].concat(),
+        ]);
+        assert!(container_is_complete(Cursor::new(to_end)).unwrap());
     }
 }

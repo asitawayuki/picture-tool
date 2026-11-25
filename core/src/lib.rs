@@ -48,6 +48,7 @@ pub mod exif_frame;
 pub mod metadata;
 pub mod model_map;
 mod output_exif;
+pub mod sort;
 
 /// メモリ予算の型。**計測とテスト用**（`core/examples/budget_batch.rs`）。CLI・GUI からは使わず、
 /// 利用者向けの設定手段でもない（spec 2026-10-28 §6）。[`OverMemoryLimit`] は、上限を超えて弾かれた

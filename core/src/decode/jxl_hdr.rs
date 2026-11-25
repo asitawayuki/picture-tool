@@ -11,8 +11,6 @@ use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 
 /// 色の記述（enum）の伝達関数が PQ / HLG なら `true`。壊れている・JPEG XL でないときは `Err`
-// Task 4（sort::scan）から呼ぶまで本番コードに使い手がない
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn jxl_is_hdr(path: &Path) -> Result<bool> {
     guarded(|| {
         let mut codestream = jxl::Codestream::new(BufReader::new(File::open(path)?))?;
