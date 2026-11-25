@@ -1575,3 +1575,61 @@ root/261123/jpeg/t8_move.jpg  root/261123/jpeg/t8_over.jpg  root/261123/t8_move.
 
 - 古い版は、`<scratch>` が `/tmp`（tmpfs）にあるため**ホームのゴミ箱ではなくそのボリュームのゴミ箱 `/tmp/.Trash-1000/`** に入った
   （`files/t8_over.jxl`＝`OLD VERSION`・`info/t8_over.jxl.trashinfo`）。この 2 件だけを消した。ホームのゴミ箱の一覧は実行の前後で同じ
+
+### Task 11
+
+文書を直した（`core/src/lib.rs` の crate ドキュメント、`CLAUDE.md` の不可逆な操作の項、`README.md` の `sort` の節・GUI のモード表・既知の制限、`docs/README.md`、spec の状態と §13）。
+spec の本文の規則は変えていない。
+
+**実装の経緯（ブランチ `feat/sort-by-date` のコミット）**: Task 1＝38fea8a、spec と計画の改訂（HDR の変換を作らない）＝1a63859、Task 2＝4cc56c7、Task 3＝ed9df63、Task 4＝75c9c8c、Task 5＝ee19be6、
+Task 6＝867d3ce と 0e723ee（レビュー後に、受け箱の元を消す前の fsync を追加）、Task 7＝756fec3 と d61efe9（Windows のごみ箱の試験は `list()` の id の差分で数え、前回の試験用ファイルを今回のものと取り違えない）、
+Task 8＝08a25b5、Task 9＝ce7ddac（テスト用に `core` の feature `fixtures` を追加）、Task 10＝0f0a431。
+
+**確かめの範囲（制限）**:
+- CI は Ubuntu だけで走る。Windows 専用のコード（`sort/trash.rs` の `probe` など）は `cargo check`（`x86_64-pc-windows-gnu`、`PKG_CONFIG_ALLOW_CROSS=1`）の型検査と clippy だけを通した。リンクも実行もしていない
+- Linux のゴミ箱は、ファイルが別のボリューム（`/tmp` の tmpfs など）にあると、ホームでなくそのボリュームの `.Trash-<uid>` を使う（Task 8 で観測）
+- macOS の上書きは対象外（利用者の判断）で、README に未確認と書いた
+
+**Windows 実機の確認の依頼**: 手順書 `/tmp/claude-1000/-home-biwak-myShrimp-picture-tool/3466a21d-4bf0-4c81-b41d-01cae57e3b0d/scratchpad/windows-check.md`（7 項目）を作った。利用者へ渡すのは親エージェントが行う。
+結果が届いたら、下の「未確認」の表の該当行を更新する。
+
+#### spec §11 の照合表
+
+「テスト」の列は関数名（`git grep "fn <名前>"` で存在を確かめたもの）。場所は括弧内。`make check` は 2026-11-25 に exit 0。
+
+| §11 の項目 | 確かめたもの | 結果 |
+|---|---|---|
+| 実物の LrC の JXL を最初に確認（Exif・XMP・色） | Task 1 の `jxl_inspect`（本メモ Task 1 の節に全文） | `DateTimeOriginal` あり・XMP 13,667〜18,601 B・色は SDR の sRGB（enum）。HDR ではなかったので spec §7.2 を改訂 |
+| 実物の JXL と LrC の SDR・sRGB の JPEG の画素差 | Task 2 の `sdr_compare`（本メモ Task 2 の節に 7 組の全値） | 7 組中 6 組が基準内。1 組（R=2.0316・B=2.1076）が平均の基準 2 を超え、利用者が見比べて合格 |
+| HDR の判定と扱い（PQ / HLG は HDR と判定。対の JPEG が無ければ受け箱に残り、あれば移る） | `pq_and_hlg_are_detected_as_hdr`・`sdr_jxl_is_not_hdr`（`core/src/decode/jxl_hdr.rs`）、`an_hdr_jxl_without_a_paired_jpeg_stays_in_the_inbox`・`an_hdr_jxl_with_a_paired_jpeg_moves`（`core/src/sort/scan.rs`） | 合格 |
+| 日付: 区切りの前後・月またぎ・年またぎ・区切り 0 時 | `before_the_cutoff_goes_to_the_previous_day`・`the_spec_examples`・`crossing_a_year_and_a_month`・`cutoff_zero_is_the_calendar_day`（`core/src/sort/date.rs`）、`the_cutoff_hour_decides_the_folder`（`scan.rs`） | 合格 |
+| 日付: `DateTimeOriginal` なし | `a_jxl_without_capture_date_stays_in_the_inbox`・`a_jxl_with_only_datetime_stays_in_the_inbox`（`scan.rs`） | 合格（受け箱に残る） |
+| 移動の安全: JPEG の書き込み・コピー・受け箱の削除の各段で失敗しても写真が残る | `failure_at_each_stage_keeps_the_photo`・`failure_while_placing_the_jxl_reports_a_mixed_state`・`failure_after_trashing_only_the_old_jpeg_is_reported`・`failure_while_removing_from_the_inbox_is_a_warning`・`failure_while_flushing_the_destination_keeps_the_inbox_originals`（`core/src/sort/transfer.rs`）、`every_planned_photo_is_accounted_for`・`cancelling_after_the_first_photo_leaves_the_rest_in_the_inbox`（`core/src/sort/run.rs`） | 合格。失敗の注入は差し替えたファイル操作に対して行った（実ディスク障害ではない） |
+| 上書き: 拒否で何も変わらない | e2e「上書きを拒否したら何も変わらない」（`gui-frontend/e2e/sort.spec.ts`。`run_sort` が拒否を返すスタブ）、`without_overwrite_the_overwrite_photos_stay_and_others_move`（`run.rs`）、`overwrite_message_lists_count_root_and_first_five_names`（`gui/src/commands.rs`。文面のみ） | 画面側と、上書き無しの実行までは合格。**OS ネイティブの確認ダイアログそのものの拒否は未確認**（下の表） |
+| 上書き: 承認で JXL と JPEG の両方が新しくなり、古い版がゴミ箱へ | `an_approved_overwrite_sends_both_old_versions_to_the_trash`・`an_existing_jxl_or_jpeg_in_the_destination_is_an_overwrite`・`a_name_that_appears_in_the_destination_after_planning_is_not_overwritten`（`transfer.rs` / `scan.rs`。ゴミ箱は差し替え）、Task 8 の実行（Linux、`/tmp/.Trash-1000/` に古い版が入った） | Linux は合格。Windows の実ゴミ箱は未確認 |
+| 上書き: ゴミ箱へ送れないときは上書きせず受け箱に残る | `an_overwrite_that_cannot_reach_the_trash_keeps_the_photo`（`transfer.rs`）、`only_a_probe_that_entered_the_trash_now_counts`（`core/src/sort/trash.rs`。試験用ファイルが今回ゴミ箱に入ったときだけ成功とみなす判定） | 判定の論理は合格。ゴミ箱の無い実際の場所での挙動は未確認 |
+| 対の JPEG: 同名があればバイト単位で同じものが `jpeg/` に移り、ツールが JPEG を作らない | `a_paired_photo_is_moved_byte_for_byte`（`transfer.rs`）、`a_same_named_jpeg_is_paired_regardless_of_extension_case`（`scan.rs`） | 合格 |
+| 対の JPEG: 候補が 2 つ以上なら受け箱に残る | `two_pair_candidates_keep_the_photo`（`scan.rs`） | 合格 |
+| 対になる JXL の無い JPEG に触らない | `orphan_jpegs_and_subfolders_are_not_listed`（`scan.rs`） | 合格 |
+| メタデータ: Exif（GPS・シリアル番号）と XMP が JPEG に残る | `the_jpeg_carries_srgb_icc_and_all_exif`・`the_jpeg_carries_xmp_without_divergent_properties`・`an_oversized_xmp_is_dropped_with_a_warning`（`core/src/sort/jpeg.rs`）、Task 5 の実物の確認（本メモ Task 5 の節） | 単体テストは合格。実物では `DateTimeOriginal`・`BodySerialNumber`・XMP 14,341 B の保持を確認。**実物の入力には GPS も Orientation も無く、7 つの除外対象の XMP プロパティも無かったので、実物での確認は未了**（下の表） |
+| 既存機能: JXL の読み込み結果が変わらない・Instagram 用の変換のメタデータの扱いが変わらない | `jxl_is_converted_to_jpeg`・`camera_info_is_read_from_jxl_and_avif_exif`（`core/tests/jxl_avif_input.rs`）、`jxl_and_avif_exif_is_carried_over`（`core/tests/output_quality.rs`）。**これらのテストは変更していない**（`git diff main --stat -- core/tests` に出るのはフィクスチャの追加だけ） | 既存のテストが通る。ただし `core/src/decode/jxl.rs` は Exif・XMP の箱を読む関数が組み替わっているので、箱の読み出しの変更が既存の挙動を変えていないことの根拠は、この既存テストが通ることまで |
+| GUI を `vite dev` + Playwright で、一覧・上書き表示・結果表示の見た目と操作を確かめる | `gui-frontend/e2e/sort.spec.ts` の 8 件（一覧と行き先・要約・未登録で実行できない・進捗と結果・上書き拒否・振り分け中の変換の拒否・変換中の振り分けの拒否・左カラム非表示）、`sortLabels.test.ts` | `bun run e2e` は 125 件すべて合格（`sort.spec.ts` はそのうち 8 件）。見た目は e2e のスナップショットの範囲 |
+| 同時実行の拒否（spec §8） | `busy_rejects_a_second_job_and_is_released_on_drop`（`gui/src/state.rs`）、e2e の 2 件（ボタンの無効化） | 合格 |
+| 登録した受け箱・ルートの信頼境界（spec §9） | `sort_settings_drop_folders_that_no_longer_nest_safely`（`gui/src/commands.rs`）、`the_inbox_and_root_must_not_nest`（`core/src/sort/mod.rs`） | 合格 |
+| CLI | `plan_lines_show_destination_and_action`・`exit_code_is_one_when_any_photo_stays`（`cli/src/sort.rs`）、Task 8 の実行（本メモ Task 8 の節） | 合格 |
+| ピーク RSS（見積もり） | Task 5 の 5 回の計測（本メモ Task 5 の節） | 中央値 1,981,928 KB。見積もりは実測の中央値の 1.249 倍で、5 回の最大も上回った |
+| `make check` が通る | `make check` | exit 0 |
+
+#### 未確認（利用者に依頼中、または対象外）
+
+| 未確認の内容 | 理由・状態 |
+|---|---|
+| Windows で上書きしたとき、古い JXL と JPEG がごみ箱に入り、試験用ファイル `.picture-tool-trash-probe` がごみ箱にもフォルダーにも残らない（手順書の項目 5） | Windows の実機が無い。利用者に依頼中 |
+| Windows のローカルドライブで、上書きが「ゴミ箱へ送れない」と誤って拒否されない（項目 6。ごみ箱の項目の元の場所と試験用ファイルの場所をパスの文字列で比べるコードの確認） | 同上 |
+| ネットワークドライブまたは USB メモリのルートで上書きしたとき、上書きを拒否して受け箱に残り、古い版も消えない（項目 3。D-4 の試験が効くか。spec §13） | 同上 |
+| Windows での振り分けの基本の流れ（JXL だけ・JXL と JPEG）と、OS ネイティブの上書き確認ダイアログの拒否・承認（項目 1・2） | 同上。Windows のコードは型検査と clippy のみ。ネイティブダイアログの拒否分岐は、Linux でも自動のテストが無い（e2e はスタブ） |
+| Google フォトで `jpeg/` の JPEG の色・明るさ・撮影日時・位置情報が LrC の書き出しと同じに見える（項目 4） | 利用者の目でしか判定できない。依頼中 |
+| 本物の受け箱に対する CLI の `sort --dry-run` の出力（項目 7） | 同上 |
+| macOS での振り分けの上書き（古い版をゴミ箱へ送る・ゴミ箱の無い場所で拒否する） | 対象外（利用者の判断）。README に未確認と書いた |
+| 実物の入力での GPS の保持・Orientation・除外対象の XMP プロパティが落ちること | 実物にこれらが無かった。単体テストでだけ確かめた（Task 5） |
+| LINE が送信時に位置情報を消すか／LrC の版で 2 つのプリセットを 1 回で書き出せるか（spec §13 の残り） | 実装では確かめられない項目で、このタスクでは調べていない |

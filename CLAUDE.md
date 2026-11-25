@@ -28,7 +28,8 @@ make check   # CI と同等（lint / cargo test / typecheck / bun test）。変�
   Tauri v2 の capabilities/ACL は自作コマンドに効かないので、自作コマンド自身が唯一の信頼境界。
   **コマンドを追加するときは必ずここを経由させること** → `gui/src/security.rs` のモジュールコメント
 - **不可逆な操作（元ファイル削除、メタデータ書き込み先の承認）は OS ネイティブのダイアログで確認する。**
-  webview 内の確認ダイアログは、乗っ取られた状態では素通りする
+  webview 内の確認ダイアログは、乗っ取られた状態では素通りする。
+  検証済みの移動（振り分けで受け箱から消すこと）は含まない。振り分けの上書きは含む
 - **webview にプラグイン権限を与えない**（`gui/capabilities/default.json` は `core:default` のみ）。
   フォルダー選択もお気に入りの保存も、パスを Rust 側に固定したコマンドで行う → 同ファイルの `description`
 - **設定ディレクトリのパスを組み立てるのは `core::exif_frame::AssetDirs` の1箇所だけ。** 直書きしない
