@@ -14,7 +14,10 @@
 
 - **検証は `make check`。** 各タスクの終わりで exit 0 にする（clippy は `-D warnings`。**未使用コードも失敗になる**）。
   Task 4〜6 の間、`sort` の crate 内専用の部分（`date`・`scan` の内部、`jpeg`・`transfer`）は本番コードから使われないので、
-  `sort/mod.rs` のそれらの `mod` 宣言に `#[cfg_attr(not(test), allow(dead_code))]` を付けて通し、**Task 7 で外す**
+  `sort/mod.rs` のそれらの `mod` 宣言に `#[cfg_attr(not(test), allow(dead_code))]` を付けて通し、**Task 7 で外す**。
+  Task 3 で足す項目（`ExifPolicy::KeepAll`・`decode::jxl_xmp` とその内部・`metadata::xmp::{without_properties, DIVERGENT, MAX_XMP_PACKET_LEN}`）も、
+  本番で使い始めるのは Task 5 の `sort::jpeg` なので、それぞれに同じ属性を付けて Task 3 を通し、**Task 5 で外す**
+  （`allow(dead_code)` の下にある `sort::jpeg` から呼ばれれば使われている扱いになる）
 - **Task 1 の結果で spec の前提が崩れたら、そこで止めて利用者に報告し、spec に戻す。** Task 2 以降に進まない
 - **HDR の変換（Task 2）を、JPEG を作る経路（Task 5）より先に入れる。** spec §12 の「HDR の JXL を変換せずに JPEG にする状態を
   利用者に出さない」を、暫定の除外処理ではなく実装の順序で満たす（暫定の除外は作らない）
@@ -55,7 +58,8 @@
 | `trash` | `=5.4.0`（既定の feature） | `core/Cargo.toml` | 上書きされる古い版を OS のゴミ箱へ送る（spec §6.4）。ゴミ箱の扱いは OS ごとに挙動が違い、版で変わりうるので固定する |
 | jxl-oxide の `moxcms` feature | — | `core/Cargo.toml` | **Task 1 で実物の色が ICC だけで記述されていた場合に限り**足す（spec §7.2）。jxl-oxide 0.12.6 の `moxcms` は `0.8.1` に依存し、既存の `moxcms = "=0.8.1"` と同じ版に解決される（計画時に `jxl-oxide-0.12.6/Cargo.toml` で確認） |
 
-`trash` 5.4.0 の挙動（計画時に `~/.cargo/registry/src/*/trash-5.4.0/src/` を読んで確認。**Windows の実機での挙動は未確認**）:
+`trash` 5.4.0 の挙動（計画時に `~/.cargo/registry/src/*/trash-5.4.0/src/` を読んで確認。**Windows の実機での挙動は未確認**）。
+**振り分けは macOS を対象外（未検証）とする**（利用者の判断。2026-11-25）。macOS のゴミ箱の挙動は調べず、README にその旨を書く（Task 11）:
 
 - Linux（freedesktop）: ファイルをゴミ箱のフォルダーへ `rename` する。ボリュームごとのゴミ箱が使えなければホームのゴミ箱へ移そうとし、
   それもできなければ `Err` を返す。**完全に削除する経路は無い**（`freedesktop.rs` の `delete_all_canonicalized`）
@@ -118,8 +122,9 @@ spec が含意するが、spec の検証項目（§11）だけでは押さえら
 
 ### Task 1: 実物の LrC の JXL を確かめる（前提の確認・関門）
 
-spec §11 冒頭と §13 の未確認を、実物で確かめる。**利用者から実物の対（同じ写真の (a) いつもの HDR の JXL と (b) HDR オフ・sRGB の JPEG）が届くまで、
-このタスクは始められない。** 届いていなければ利用者に依頼して待つ（代わりに合成画像を使わない）。
+spec §11 冒頭と §13 の未確認を、実物で確かめる。**利用者から実物の (a) いつもの HDR の JXL が届くまで、このタスクは始められない。**
+届いていなければ利用者に依頼して待つ（代わりに合成画像を使わない）。同じ写真の (b) HDR オフ・sRGB の JPEG は Task 2 Step 5 で初めて使うので、
+このタスクの開始条件にしない（届いていれば同時にコピーする）。
 
 **Files:**
 - Create: `core/examples/jxl_inspect.rs`
@@ -127,11 +132,12 @@ spec §11 冒頭と §13 の未確認を、実物で確かめる。**利用者�
 
 **Interfaces:**
 - Produces: `cargo run --release -p picture-tool-core --example jxl_inspect -- <file.jxl>...` が、ファイルごとに次を stdout に出す。Task 2・3・5 が結果を使う
-  - コンテナの箱の一覧（種類・本体の長さ・`brob` なら内側の種類と展開後の長さ）と、箱の長さの合計とファイルの長さ
+  - コンテナの箱の一覧（種類・本体の長さ・`brob` なら内側の種類と展開後の長さ）と、箱の長さの合計とファイルの長さ。
+    長さ 0（ファイル末尾まで）の箱があればそれを示す
   - Exif の有無、`DateTimeOriginal`・`DateTime`・`OffsetTimeOriginal` の値、MakerNote の有無と長さ、GPS の有無、TIFF の長さ（`output_exif::MAX_EXIF_TIFF_LEN` = 65,527 と比べる）
   - XMP の有無と長さ（APP1 に入る上限 65,504 = 65,533 − 識別子 29 と比べる）、`crs:` を含むか
   - 色の記述: `colour_encoding` が enum か ICC か、enum なら原色・白色点・伝達関数、ICC なら長さ。`JxlImage::hdr_type()`、
-    `tone_mapping.intensity_target`、ビット深度、寸法、向き
+    `tone_mapping.intensity_target`、ビット深度（整数か浮動小数かを区別する）、寸法、向き
 
 - [ ] **Step 1: 実物の置き場所を確かめる**
 
@@ -153,6 +159,7 @@ Run: `cargo run --release -p picture-tool-core --example jxl_inspect -- <scratch
 |---|---|---|
 | Exif 箱があり `DateTimeOriginal` が入っている | 次へ | **止めて利用者に報告し spec に戻る**（振り分けが成り立たない） |
 | 箱の長さの合計＝ファイルの長さ | D-3 の確認が誤検出しない | **止めて利用者に報告する**（D-3 の確認が正常な実物を弾く） |
+| 長さ 0（ファイル末尾まで）の箱が無い | D-3 の確認が途中で切れたファイルを見分けられる | **止めて利用者に報告する**（長さ 0 の箱は途中で切れても合計が常に一致するので、D-3 の確認が実物で効かない） |
 | XMP が 65,504 バイト以下 | 次へ | 実物の大半で超えるなら**止めて利用者に相談**（spec §7.3） |
 | Exif の TIFF が 65,527 バイト以下 | 次へ | 超えるなら Exif なしで書かれる（既存と同じ警告）。利用者に報告して判断を仰ぐ |
 | 色が enum で、`hdr_type()` が `Pq` か `Hlg` | Task 2 をそのまま進める | ICC だけなら Task 2 の Step 3 で `moxcms` feature を足す。`hdr_type()` が `None`（HDR でない）なら Task 2 は「変換不要」を確かめるだけになる。いずれも実施メモに書いて利用者に報告する |
@@ -182,19 +189,23 @@ HDR でない JXL は今の経路（`JxlDecoder`）のまま変えない。
 
 **Interfaces:**
 - Produces（crate 内）:
-  - `pub(crate) fn decode::jxl_hdr::is_hdr(path: &Path) -> Result<bool>` — ヘッダまで読んで `JxlImage::hdr_type().is_some()`
-  - `pub(crate) fn decode::jxl_hdr::decode_sdr(path: &Path, header: &Header) -> Result<DynamicImage>` — `JxlImage` を
-    `JxlImage::builder().pool(JxlThreadPool::none()).alloc_tracker(AllocTracker::with_limit(jxl_working_bytes(header)))` で作り、
-    コードストリームだけを渡し（`jxl::Codestream` と署名の確認は `jxl_decoder` と同じ）、sRGB を要求して描画し、`header.color` と同じ色型で返す
+  - `is_hdr` と `decode_sdr` は `JxlImage` を 1 つの組み立て関数で作る。その関数は**コードストリームだけを渡す**
+    （`jxl::Codestream` で剥がし、署名を確かめる。`jxl_decoder` と同じ。コンテナを jxl-oxide に渡さない）
+  - `pub(crate) fn decode::jxl_hdr::is_hdr(path: &Path) -> Result<bool>` — 上の組み立て関数でヘッダまで読んで `JxlImage::hdr_type().is_some()`
+  - `pub(crate) fn decode::jxl_hdr::decode_sdr(path: &Path, header: &Header) -> Result<DynamicImage>` — 上の組み立て関数で
+    `JxlImage::builder().pool(JxlThreadPool::none()).alloc_tracker(AllocTracker::with_limit(jxl_working_bytes(header)))` として作り、
+    sRGB を要求して描画し、`header.color` と同じ色型で返す
   - `open_with_warnings` の JXL の腕は `is_hdr` が真なら `decode_sdr`、偽なら今の `JxlDecoder` の経路
-- `Header` の形・`probe` の判定・512MB の判定は変えない（`probe` の色型と `decode_sdr` の色型が一致すること）
+- `Header` の形・`probe` の判定・512MB の判定は変えない（`probe` の色型と `decode_sdr` の色型が一致すること）。
+  例外は Step 6 で見積もりが実測を下回った場合だけ（Step 6 に書いた形で `Header` に欄を足す）
 
 - [ ] **Step 1: HDR のフィクスチャを作る**
 
 `make_jxl_avif.py` に追加する。64×16 の 16bit RGB の横 4 帯で、PQ の符号値 0・PQ(100 nit)・PQ(203 nit)・PQ(1000 nit)、
 HLG は信号値 0・0.25・0.5・0.75 を入れ、原色 BT.709 で、伝達関数を PQ / HLG として JPEG XL の色の記述（enum）に書く
-（ffmpeg の libjxl なら `-color_primaries bt709 -color_trc smpte2084` / `arib-std-b67`）。生成後、`jxl_inspect` で
-`hdr_type` が `Pq` / `Hlg` になっていることを確かめ、実施メモに貼る。書けなければ別の手段（ImageMagick の libjxl 等）を探し、手段を実施メモに書く。
+（ffmpeg の libjxl なら `-color_primaries bt709 -color_trc smpte2084` / `arib-std-b67`）。**輝度目標（`intensity_target`）は Task 1 で読んだ実物の値に揃えて
+明示的に書く**（jxl-color は 255 nit を超えるときだけトーンマッピングをかけるので、既定値任せにすると実物と違う経路を試すことになる）。生成後、`jxl_inspect` で
+`hdr_type` が `Pq` / `Hlg` で、輝度目標が指定どおりであることを確かめ、実施メモに貼る。書けなければ別の手段（ImageMagick の libjxl 等）を探し、手段を実施メモに書く。
 
 - [ ] **Step 2: 失敗するテストを書く**（`test-integrity` を起動してから）
 
@@ -208,12 +219,16 @@ fn hdr_fixtures_are_detected_as_hdr() {
 }
 
 #[test]
-fn pq_reference_white_decodes_near_sdr_white() {
-    // 帯の中央の画素を 8bit で読む。生の符号値なら 203 nit は約 148
+fn pq_reference_white_is_not_left_as_the_raw_code_value() {
+    // 帯の中央の画素を 8bit で読む。変換されたことだけを確かめる:
+    // 同じフィクスチャを変換しない経路（jxl-oxide の `JxlDecoder` を直接使う読み込み）で読んだ値と、
+    // 黒以外の帯で違うこと。白の絶対値は期待しない（輝度目標でトーンマッピングの結果が変わる。
+    // 明るさの妥当さは Step 5 の実物の比較で決める）
     let img = open(&fixture("hdr_pq.jxl")).to_rgb8();
-    let [black, _, white, _] = band_centres(&img);
+    let raw = open_without_conversion(&fixture("hdr_pq.jxl")).to_rgb8();
+    let [black, ..] = band_centres(&img);
     assert!(black.0.iter().all(|&c| c <= 2));
-    assert!(white.0.iter().all(|&c| c >= 200), "{white:?}");
+    assert_ne!(band_centres(&img)[1..], band_centres(&raw)[1..]);
 }
 
 #[test]
@@ -227,19 +242,27 @@ fn non_hdr_jxl_pixels_are_unchanged() {
 ```
 
 Run: `cargo test -p picture-tool-core decode::tests`
-Expected: `pq_reference_white_decodes_near_sdr_white` と `hdr_bands_keep_their_order`（HLG）が FAIL（生の符号値のまま）、`hdr_fixtures_are_detected_as_hdr` はコンパイルエラー
+Expected: `pq_reference_white_is_not_left_as_the_raw_code_value` と `hdr_bands_keep_their_order`（HLG）が FAIL（生の符号値のまま）、`hdr_fixtures_are_detected_as_hdr` はコンパイルエラー
 
 - [ ] **Step 3: `jxl_hdr.rs` を実装し、`open_with_warnings` から使う**
 
 既定の方式は **A: jxl-oxide に sRGB を要求する**（`request_color_encoding(EnumColourEncoding::srgb(RenderingIntent::Relative))`。
 jxl-color 0.11.0 が PQ / HLG から変換し、`intensity_target` が 255 nit を超えれば Rec.2408 のトーンマッピングをかける）。
 Task 1 で色が ICC だけだった場合は `core/Cargo.toml` で jxl-oxide の `moxcms` feature を有効にし、`image.set_cms(jxl_oxide::Moxcms)` を呼ぶ。
-画素は `render_frame(0)?.stream()` の `write_to_buffer::<u16>`（16bit）/ `::<u8>`（8bit）で `header.color` の色型の `ImageBuffer` に書く。
+画素は `render_frame(0)?.stream()` の `write_to_buffer::<u16>`（16bit）/ `::<u8>`（8bit）/ `::<f32>`（`Rgb32F`・`Rgba32F`。浮動小数や 17bit 以上の整数の JXL）で
+`header.color` の色型の `ImageBuffer` に書く。
 
 - [ ] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p picture-tool-core decode::tests`
 Expected: PASS
+
+Step 1〜4 の分をここで一度コミットする（方式 A のまま。`make check` を通す）。Step 5 で利用者の見比べを待つ間は、
+Task 2 の産物を使わない Task 3・Task 4 を先に進めてよい。Task 5 以降は Task 2 の完了（Step 5〜8）を待つ。
+
+```bash
+git commit  # feat(core): 撮影日での振り分け: HDR の JPEG XL を jxl-oxide で SDR の sRGB に変換して読む
+```
 
 - [ ] **Step 5: 実物で方式を比べる（`hdr_compare`）**
 
@@ -252,13 +275,17 @@ Expected: PASS
 実物の対（Task 1 のもの）全部で実行し、全値を実施メモに貼る。**どちらを採るかと、合格の値（平均・99 パーセンタイルの上限）は数値と、
 利用者に見比べてもらった結果で決める。** 見比べる材料は、LrC の JPEG・A・B を並べた 1 枚の画像にまとめてスクラッチに置き、利用者に 1 回で見てもらう。
 B を採るなら `decode_sdr` を B に替え、Step 2 のテストの値を B の出力で確かめ直す（テストの閾値は変えない）。
+**A も B も利用者が不合格とした場合は、止めて利用者に報告し spec §7.2 に戻る**（第 3 の方式をこの計画の中で探さない）。
+実物の (b) の JPEG が届くまで、このステップは始められない。
 
 - [ ] **Step 6: メモリの見積もりを確かめ直す**
 
 spec §7.4。HDR の経路は `JxlDecoder` と違う確保をしうる。実物（67MP・16bit の HDR JXL。Task 1 のもの）を `decode::open` で開く example
 （既存の `core/examples/budget_batch.rs` に「開くだけ」のモードがあればそれ、無ければ足す）でピーク RSS を 5 回測り、
-`estimate(header, &Work::View)` 以下であることを確かめて全値を実施メモに貼る。上回ったら `jxl_working_bytes` の HDR 用の係数を足す
-（係数は実測 × 1.25 を切り上げ。既存の係数の決め方に揃える）。**作業領域の上限（`max_alloc`）で正当な実物が落ちないこと**も同じ実行で確かめる。
+`estimate(header, &Work::View)` 以下であることを確かめて全値を実施メモに貼る。上回ったら HDR の JXL にだけ効く係数を足す
+（係数は実測 × 1.25 を切り上げ。既存の係数の決め方に揃える）。`Header` には HDR かどうかの欄が無いので、そのときは
+`Header` に `jxl_hdr: bool` を足し、`probe` の JXL の腕で `is_hdr` と同じ組み立て関数から `hdr_type` を読んで埋め、`jxl_working_bytes` がそれを見て
+係数を替える。HDR でない JXL の見積もりと既存の見積もりのテストの期待は変えない。`open_with_warnings` の分岐もこの欄で行う（`is_hdr` を 2 回読まない）。**作業領域の上限（`max_alloc`）で正当な実物が落ちないこと**も同じ実行で確かめる。
 
 - [ ] **Step 7: README の既知の制限を直す**
 
@@ -269,7 +296,7 @@ spec §7.4。HDR の経路は `JxlDecoder` と違う確保をしうる。実物�
 
 ```bash
 git add core/src/decode core/examples/hdr_compare.rs core/tests/fixtures README.md core/Cargo.toml Cargo.lock docs/superpowers/plans/2026-11-25-sort-by-date.md
-git commit  # feat(core): 撮影日での振り分け: HDR の JPEG XL を SDR の sRGB に変換して読む
+git commit  # feat(core): 撮影日での振り分け: HDR の JPEG XL の変換方式を実物の比較で確定し、見積もりと README を直す
 ```
 
 ---
@@ -283,7 +310,7 @@ spec §7.3。Exif は位置情報と個体識別のタグも残す方針を足�
 - Modify: `core/src/output_exif.rs`（`build` に方針の引数）
 - Modify: `core/src/lib.rs`（`process_image_unbudgeted` の `build` 呼び出しに `ExifPolicy::Share`）
 - Modify: `core/src/decode/jxl.rs`（`raw_exif` の箱探しを共通化し `raw_xmp` を足す）、`core/src/decode/mod.rs`（`jxl_xmp`）
-- Modify: `core/src/metadata/xmp.rs`（`without_properties`）
+- Modify: `core/src/metadata/xmp.rs`（`without_properties`・`XMP_ID` の可視性）、`core/src/metadata/mod.rs`（`pub(crate) mod xmp;`）
 - Modify: `core/src/encode/mod.rs`（`Embed` に `xmp`）
 - Test: 各ファイルの `mod tests`
 
@@ -299,6 +326,8 @@ spec §7.3。Exif は位置情報と個体識別のタグも残す方針を足�
   - `pub(crate) fn metadata::xmp::without_properties(packet: &str, drop: &[(&str, &str)]) -> Result<String>` — 最上位の
     すべての `rdf:Description`（`Frame::TopDescription`）から、要素形式と属性形式の両方で該当プロパティを落とす。他は `patch` と同じく元のバイトのまま流す
   - `pub(crate) const metadata::xmp::MAX_XMP_PACKET_LEN: usize = 65_504`（APP1 の 65,533 − `XMP_ID` 29）
+  - `metadata::xmp::XMP_ID` を `pub(super)` から `pub(crate)` にし、`core/src/metadata/mod.rs` の `mod xmp;` を `pub(crate) mod xmp;` にする
+    （`encode` と Task 5 の `sort::jpeg` が `metadata` の外から使う）
   - `encode::Embed` に `pub xmp: Option<&'a [u8]>`（パケット本体。`XMP_ID` は含まない）。`encode_with_limit` は Exif の後に
     `add_app_segment(1, XMP_ID ++ xmp)` で書く。`Embed::NONE` と既存の呼び出しは `xmp: None`
 
@@ -339,7 +368,7 @@ spec §6.1〜§6.4。受け箱を列挙して、写真ごとの行き先と JPEG
 - Create: `core/src/sort/mod.rs`（公開の型と関数）、`core/src/sort/date.rs`、`core/src/sort/scan.rs`
 - Modify: `core/src/lib.rs`（`pub mod sort;`。`allow(dead_code)` は Global Constraints のとおり `sort/mod.rs` 側に付ける）
 - Modify: `core/src/decode/jxl.rs`（`container_is_complete`）
-- Create: `core/tests/sort_plan.rs`、`core/tests/common/jxl.rs`（テスト用の JXL の組み立て）
+- Create: `core/src/sort/test_jxl.rs`（テスト用の JXL の組み立て。`sort/mod.rs` に `#[cfg(test)] pub(crate) mod test_jxl;`。Task 5〜7 のユニットテストも使う）
 - Create: `core/tests/fixtures/sort_base.jxl`（素のコードストリーム 40×20。`make_jxl_avif.py` の `plain.jxl` と同じ作り方で、コミットする）
 
 **Interfaces:**
@@ -380,6 +409,7 @@ pub enum KeepReason {
 
 - Produces（crate 内）: `sort::date::{CaptureTime, parse_exif_datetime(&str) -> Option<CaptureTime>, folder_name(&CaptureTime, cutoff_hour: u8) -> String}`、
   `CaptureTime::display(&self) -> String`（`YYYY-MM-DD HH:MM:SS`）、`decode::jxl_container_is_complete(path) -> Result<bool>`
+  （最後の箱が長さ 0（ファイル末尾まで）なら `true`。ISOBMFF として正当で、この場合は途中で切れても見分けられない。実物がこの形でないことは Task 1 の関門で確かめる）
 - 並び順: `items` は `jxl_name` の小文字で昇順、同じなら元の名前で昇順（`gui/src/commands.rs` の `sort_entries` と同じ規則）
 
 - [ ] **Step 1: 日付の失敗するテストを書く**（`test-integrity` を起動してから。spec §11 の日付の項を逐語で）
@@ -405,10 +435,10 @@ pub enum KeepReason {
 }
 ```
 
-- [ ] **Step 2: 計画の失敗するテストを書く**（`core/tests/sort_plan.rs`。受け箱とルートは `tempfile` の一時ディレクトリ）
+- [ ] **Step 2: 計画の失敗するテストを書く**（`core/src/sort/scan.rs` の `mod tests`。受け箱とルートは `tempfile` の一時ディレクトリ）
 
-`common::jxl::with_metadata(exif: Option<Vec<u8>>, xmp: Option<&[u8]>) -> Vec<u8>` が `sort_base.jxl` のコードストリームを `ftyp`・`Exif`・
-`xml `・`jxlc` の箱で包み、`common::jxl::exif_with_date(Some("2026:11:23 23:41:00"))` が kamadak-exif の `Writer` で `DateTimeOriginal` 入りの TIFF を作る。
+`sort::test_jxl::with_metadata(exif: Option<Vec<u8>>, xmp: Option<&[u8]>) -> Vec<u8>` が `sort_base.jxl` のコードストリームを `ftyp`・`Exif`・
+`xml `・`jxlc` の箱で包み、`sort::test_jxl::exif_with_date(Some("2026:11:23 23:41:00"))` が kamadak-exif の `Writer` で `DateTimeOriginal` 入りの TIFF を作る。
 対の JPEG は `FF D8 … FF D9` で終わる小さな実 JPEG（`image` で書く）。テスト（各テストの冒頭で、対象の写真が受け箱にあり計画に現れたことを前提として assert する）:
 
 - `a_jxl_moves_to_its_capture_day_folder` — `Move { folder: "261123", jpeg: Generate, overwrite: false }`、`taken_at == "2026-11-23 23:41:00"`
@@ -425,7 +455,7 @@ pub enum KeepReason {
 - `the_inbox_and_root_must_not_nest` — 同じ・root が inbox の中・inbox が root の中で `validate_sort_folders` が文言どおりの `Err`
 - `config_out_of_range_is_rejected` — `cutoff_hour: 24`・`quality: 0`・`quality: 101`
 
-Run: `cargo test -p picture-tool-core --test sort_plan` と `cargo test -p picture-tool-core sort::`
+Run: `cargo test -p picture-tool-core sort::`
 Expected: コンパイルエラー
 
 - [ ] **Step 3: 実装する**
@@ -467,7 +497,7 @@ spec §7.1・§7.3・§7.4。JXL 1 枚から、フル解像度・SDR・sRGB・�
 - [ ] **Step 1: 失敗するテストを書く**（`test-integrity` を起動してから）
 
 - `the_jpeg_has_the_full_resolution_and_orientation` — `rotated.jxl`（向き付き）から作った JPEG の寸法が `decode::open` の寸法と同じ
-- `the_jpeg_carries_srgb_icc_and_all_exif` — GPS・`BodySerialNumber`・`DateTimeOriginal` 入りの JXL（`common::jxl` 相当をユニットテスト側で組む）から作った JPEG に、
+- `the_jpeg_carries_srgb_icc_and_all_exif` — GPS・`BodySerialNumber`・`DateTimeOriginal` 入りの JXL（`sort::test_jxl` で組む）から作った JPEG に、
   sRGB の ICC と、GPS の緯度と `BodySerialNumber` が残り、Orientation が 1
 - `the_jpeg_carries_xmp_without_divergent_properties` — `dc:title` と `tiff:Orientation` を持つ XMP → JPEG の XMP に `dc:title` があり `tiff:Orientation` が無い
 - `an_oversized_xmp_is_dropped_with_a_warning` — 65,505 バイトの XMP → XMP なしで書け、警告が `Writing without XMP: XMP of 65505 bytes`
@@ -535,14 +565,17 @@ pub(crate) fn transfer(item: &SortItem, root: &Path, quality: u8, overwrite_appr
 1. `root/<folder>/jpeg/` を作る。`WriteJpeg`: `.<stem>.jpg.picture-tool-tmp` に対の JPEG をコピーしてバイト比較、または `write_distribution_jpeg`
 2. `CopyJxl`: `root/<folder>/.<jxl名>.picture-tool-tmp` に JXL をコピーしてバイト比較
 3. 行き先の同名（小文字で照合）を探し直す。あって `overwrite_approved` でない、または計画で `overwrite: false` だったのに現れたら、一時ファイルを消して
-   `Failed { "... appeared in the destination" }`。あって承認済みなら `check_folder` → `Discard`（JPEG・JXL の古い版の順）。失敗したら一時ファイルを消して `TrashUnavailable`
+   `Failed { "... appeared in the destination" }`。あって承認済みなら `check_folder` → `Discard`（JPEG・JXL の古い版の順）。失敗したら一時ファイルを消して `TrashUnavailable`。
+   古い JPEG をゴミ箱へ送った後に古い JXL で失敗したときは、行き先に古い JXL だけが残り JPEG が無い状態になるので、
+   「古い JPEG はゴミ箱へ送った。行き先には古い JXL だけが残っている」旨の警告を添える
 4. `PlaceJpeg` → `PlaceJxl`（一時ファイルを最終名へ `rename`）。`PlaceJxl` が失敗したら JXL の一時ファイルを消し、`Kept { Failed }` に
-   「新しい JPEG と古い JXL が混ざっている」旨の警告を添える（受け箱の JXL と対の JPEG は消さない）
+   「行き先には新しい JPEG だけが置かれ、JXL は受け箱に残っている（上書きなら古い JXL はゴミ箱にある）」旨の警告を添える（受け箱の JXL と対の JPEG は消さない）。
+   この順序では spec §6.5 の「新しい JPEG と古い JXL」の混在は起きず、代わりにこの状態になる（写真は消えていない）
 5. `RemoveInbox`: 受け箱の JXL と対の JPEG を消す。失敗は `Moved` の警告（行き先と受け箱の両方にある）
 
 - [ ] **Step 1: 失敗するテストを書く**（`test-integrity` を起動してから）
 
-テスト用の `Discard` は、送られたファイルを一時ディレクトリ `trash/` へ移して記録する実装と、常に失敗する実装の 2 つ。
+テスト用の `Discard` は、送られたファイルを一時ディレクトリ `trash/` へ移して記録する実装と、常に失敗する実装と、2 回目だけ失敗する実装の 3 つ。
 各テストの最後に「JXL のバイト列が受け箱か行き先のどちらかに必ずある」ことを共通の assert（`assert_photo_survives`）で確かめる。
 
 - `a_paired_photo_is_moved_byte_for_byte` — 行き先の JXL と `jpeg/<stem>.jpg` が受け箱の元とバイト単位で同じ。受け箱から消えている。一時ファイルが残っていない
@@ -550,7 +583,9 @@ pub(crate) fn transfer(item: &SortItem, root: &Path, quality: u8, overwrite_appr
 - `a_generated_jpeg_is_placed_next_to_the_jxl` — `Generate` で `jpeg/<stem>.jpg` ができ、JPEG として読める（前提: 計画が `Generate` だった）
 - `failure_at_each_stage_keeps_the_photo` — `WriteJpeg`・`CopyJxl`・`Discard`・`PlaceJpeg` のそれぞれで失敗を注入 → `Kept`、受け箱に JXL と対の JPEG が元のまま、
   行き先に一時ファイルが無い（前提: 注入しなければ同じ入力が `Moved` になる）
-- `failure_while_placing_the_jxl_reports_a_mixed_state` — `PlaceJxl` で失敗 → `Kept`、警告に混在の旨、受け箱の JXL が残る
+- `failure_while_placing_the_jxl_reports_a_mixed_state` — `PlaceJxl` で失敗 → `Kept`、警告に「新しい JPEG だけが置かれた」旨、受け箱の JXL が残る
+- `failure_after_trashing_only_the_old_jpeg_is_reported` — 承認済みの上書きで 2 回目だけ失敗する `Discard` → `TrashUnavailable`、古い JPEG はテスト用の `trash/` にあり、
+  行き先の古い JXL が元のまま、警告に「古い JXL だけが残っている」旨、受け箱の JXL と対の JPEG が元のまま
 - `failure_while_removing_from_the_inbox_is_a_warning` — `RemoveInbox` で失敗 → `Moved`、警告あり、行き先にも受け箱にもある
 - `an_approved_overwrite_sends_both_old_versions_to_the_trash` — 行き先の古い `A.JXL` と `jpeg/a.jpg` がテスト用の `trash/` にあり、新しいものが置かれる
 - `an_overwrite_that_cannot_reach_the_trash_keeps_the_photo` — 失敗する `Discard` → `TrashUnavailable`、行き先の古い版が元のまま
@@ -683,6 +718,7 @@ spec §8 の Rust 側と §9。
 - Modify: `gui/src/commands.rs`（コマンド 6 つ）、`gui/src/state.rs`（`busy`・`sort_cancel`）、`gui/src/main.rs`（`generate_handler!`）、
   `gui/src/types.rs`（`SortSettings`・`SortFolder`、`mod contract` に振り分けの DTO とイベント名）、`gui/src/security.rs`（モジュールコメントの表）
 - Regenerate: `gui-frontend/src/lib/dto.contract.ts`
+- Modify: `gui-frontend/src/lib/types.ts`（契約に載せる振り分けの DTO を写す。再生成した契約が import するので、同じコミットに入れないと `bun run typecheck` が落ちる）
 
 **Interfaces:**
 - Consumes: `core::sort::*`（Task 4・7）
@@ -704,7 +740,10 @@ spec §8 の Rust 側と §9。
 
 - `run_sort` の順: `busy` を取る（取れなければ `変換または振り分けを実行中です`）→ 保存値を読み `validate_sort_folders` → `plan_sort`（実行時の受け箱で判定し直す）→
   上書きがあれば OS ネイティブの確認（`confirm_overwrite`）→ 承認なら `execute_sort(.., overwrite: true, ..)`、拒否なら `None`。
-  `sort_cancel` を `false` に戻してから実行し、進捗は `sort-progress` に `ProgressPayload` で流す
+  `sort_cancel` を `false` に戻してから実行し、進捗は `sort-progress` に `ProgressPayload` で流す。
+  `plan_sort` と `execute_sort` はどちらも `spawn_blocking` の中で呼ぶ（確認ダイアログはその 2 つの間に挟む）。
+  既存の `progress_callback`（`gui/src/commands.rs`）はイベント名を `processing-progress` に固定しているので、イベント名を引数に取る形に変え、
+  変換は `processing-progress` と `cancel_flag`、振り分けは `sort-progress` と `sort_cancel` を渡す（変換の挙動は変えない）
 - `process_images` も同じ `busy` を取る（同時実行の拒否。spec §8）。`busy` は RAII のガード（`BusyGuard`）で、panic でも戻る（`main.rs` の `PromptGuard` と同じ形）
 - `fn overwrite_message(plan: &SortPlan) -> String`（純関数）: `上書きになる写真が {n} 枚あります。\n古い版はゴミ箱へ送ります。\n\n振り分け先: {root}\n{先頭 5 件の「yymmdd/名前」}\n・他 {n-5} 件`。
   ボタンは `上書きする` / `やめる`
@@ -722,6 +761,8 @@ Expected: FAIL / コンパイルエラー
 - [ ] **Step 2: 実装し、契約を再生成する**
 
 Run: `UPDATE_DTO_CONTRACT=1 cargo test -p picture-tool-gui contract`
+
+再生成した契約が import する振り分けの型（`SortSettings`・`SortPlan`・`SortItem`・`SortAction`・`KeepReason`・`JpegSource`・`SortReport` など）を `gui-frontend/src/lib/types.ts` に写し、`cd gui-frontend && bun run typecheck` を通す。
 
 - [ ] **Step 3: `security.rs` のモジュールコメントの表に 3 行を足す**
 
@@ -746,7 +787,7 @@ git commit  # feat(gui): 撮影日での振り分け: 受け箱とルートの�
 spec §8。既存のトークンとプリミティブ（`Button`・`Card`・`Dialog`・`Select`・`Slider`・`LinearProgress` など）で組む。
 
 **Files:**
-- Modify: `gui-frontend/src/lib/types.ts`（Task 9 の DTO を写す）、`gui-frontend/src/lib/api.ts`（6 関数）、`gui-frontend/src/lib/shell/modes.ts`（`"sort"`）、
+- Modify: `gui-frontend/src/lib/api.ts`（6 関数）、`gui-frontend/src/lib/shell/modes.ts`（`"sort"`）、
   `gui-frontend/src/lib/shell/columns.ts`（`sort: { default: 320, min: 260, max: 480 }`）、`gui-frontend/src/lib/shell/AppShell.svelte`（振り分けでは左カラムとそのハンドルを出さない。D-5）、
   `gui-frontend/src/App.svelte`（モードの分岐と、変換・振り分けの実行中は他方のボタンを無効にする）、`gui-frontend/e2e/stub.ts`（振り分けのコマンド）
 - Create: `gui-frontend/src/lib/sort/sortRun.svelte.ts`、`gui-frontend/src/lib/sort/SortList.svelte`（中央）、`gui-frontend/src/lib/sort/SortPanel.svelte`（右）、
@@ -773,6 +814,7 @@ spec §8。既存のトークンとプリミティブ（`Button`・`Card`・`Dia
   - `実行すると進捗を出し、結果に移った枚数と残った理由を出す` — スタブの `run_sort` が `sort-progress` を 1 回流してから報告を返す
   - `上書きを拒否したら何も変わらない` — スタブの `run_sort` が `null` → 結果ダイアログを出さず、トーストで `上書きをやめました`、一覧はそのまま
   - `振り分けの実行中は変換を開始できない` — 変換モードの実行ボタンが無効（前提: 実行前は有効）
+  - `変換の実行中は振り分けを開始できない` — 振り分けモードの実行ボタンが無効（前提: 実行前は有効）
   - `振り分けモードでは左カラムが出ない`
 
 Run: `cd gui-frontend && bun test && bun run e2e -- sort.spec.ts`
@@ -801,7 +843,7 @@ git commit  # feat(gui): 撮影日での振り分け: 振り分けモードの�
 **Files:**
 - Modify: `core/src/lib.rs`（crate ドキュメント「変換は元の画像ファイルを上書きしない。削除は `delete_originals` を立てたときだけ」に、振り分けの移動（検証済みの移動で受け箱から消す）と上書き（古い版は OS のゴミ箱）を足す。公開 API の地図に `sort` の行（Task 7 で足していなければ））
 - Modify: `CLAUDE.md`（「不可逆な操作」の項に「検証済みの移動（振り分けで受け箱から消すこと）は含まない。上書きは含む」を足す）
-- Modify: `README.md`（振り分けモードの使い方の節。場所の例は一般名で書く）
+- Modify: `README.md`（振り分けモードの使い方の節。場所の例は一般名で書く。macOS では振り分けの上書き（古い版をゴミ箱へ送る・ゴミ箱の無い場所で拒否する）を確かめていないことも書く）
 - Modify: `docs/README.md`（spec の状態を「実装済み」に、この計画の行の説明を実施メモに合わせる）
 - Modify: `docs/superpowers/specs/2026-11-25-sort-by-date-design.md`（状態の行と §13 の未確認のうち確かめたもの。spec の本文の規則は変えない）
 - Modify: この計画の実施メモ
