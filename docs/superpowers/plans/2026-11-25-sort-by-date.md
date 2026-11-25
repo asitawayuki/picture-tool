@@ -1611,7 +1611,7 @@ Task 8＝08a25b5、Task 9＝ce7ddac（テスト用に `core` の feature `fixtur
 | 対の JPEG: 同名があればバイト単位で同じものが `jpeg/` に移り、ツールが JPEG を作らない | `a_paired_photo_is_moved_byte_for_byte`（`transfer.rs`）、`a_same_named_jpeg_is_paired_regardless_of_extension_case`（`scan.rs`） | 合格 |
 | 対の JPEG: 候補が 2 つ以上なら受け箱に残る | `two_pair_candidates_keep_the_photo`（`scan.rs`） | 合格 |
 | 対になる JXL の無い JPEG に触らない | `orphan_jpegs_and_subfolders_are_not_listed`（`scan.rs`） | 合格 |
-| メタデータ: Exif（GPS・シリアル番号）と XMP が JPEG に残る | `the_jpeg_carries_srgb_icc_and_all_exif`・`the_jpeg_carries_xmp_without_divergent_properties`・`an_oversized_xmp_is_dropped_with_a_warning`（`core/src/sort/jpeg.rs`）、Task 5 の実物の確認（本メモ Task 5 の節） | 単体テストは合格。実物では `DateTimeOriginal`・`BodySerialNumber`・XMP 14,341 B の保持を確認。**実物の入力には GPS も Orientation も無く、7 つの除外対象の XMP プロパティも無かったので、実物での確認は未了**（下の表） |
+| メタデータ: Exif（GPS・シリアル番号）と XMP が JPEG に残る | `the_jpeg_carries_srgb_icc_and_all_exif`・`the_jpeg_carries_xmp_without_divergent_properties`・`an_oversized_xmp_is_dropped_with_a_warning`（`core/src/sort/jpeg.rs`）、Task 5 の実物の確認（本メモ Task 5 の節） | 単体テストは合格。実物では `DateTimeOriginal`・`BodySerialNumber`・XMP 14,341 B の保持を確認。GPS はコントローラーが実物 1 枚（GPS 付きの JXL）で確かめた（2026-11-25）: 生成した JPEG は 9984×6656、sRGB の ICC、GPS IFD、`DateTimeOriginal`、`BodySerialNumber`、XMP 13,898 バイトを持つ。元に Orientation が無く、出力にも Orientation タグは無い。**Orientation の書き換えと、7 つの除外対象の XMP プロパティが落ちることは、実物の入力にそれらが無かったので実物では未確認**（下の表） |
 | 既存機能: JXL の読み込み結果が変わらない・Instagram 用の変換のメタデータの扱いが変わらない | `jxl_is_converted_to_jpeg`・`camera_info_is_read_from_jxl_and_avif_exif`（`core/tests/jxl_avif_input.rs`）、`jxl_and_avif_exif_is_carried_over`（`core/tests/output_quality.rs`）。**これらのテストは変更していない**（`git diff main --stat -- core/tests` に出るのはフィクスチャの追加だけ） | 既存のテストが通る。ただし `core/src/decode/jxl.rs` は Exif・XMP の箱を読む関数が組み替わっているので、箱の読み出しの変更が既存の挙動を変えていないことの根拠は、この既存テストが通ることまで |
 | GUI を `vite dev` + Playwright で、一覧・上書き表示・結果表示の見た目と操作を確かめる | `gui-frontend/e2e/sort.spec.ts` の 8 件（一覧と行き先・要約・未登録で実行できない・進捗と結果・上書き拒否・振り分け中の変換の拒否・変換中の振り分けの拒否・左カラム非表示）、`sortLabels.test.ts` | `bun run e2e` は 125 件すべて合格（`sort.spec.ts` はそのうち 8 件）。見た目は e2e のスナップショットの範囲 |
 | 同時実行の拒否（spec §8） | `busy_rejects_a_second_job_and_is_released_on_drop`（`gui/src/state.rs`）、e2e の 2 件（ボタンの無効化） | 合格 |
@@ -1631,5 +1631,18 @@ Task 8＝08a25b5、Task 9＝ce7ddac（テスト用に `core` の feature `fixtur
 | Google フォトで `jpeg/` の JPEG の色・明るさ・撮影日時・位置情報が LrC の書き出しと同じに見える（項目 4） | 利用者の目でしか判定できない。依頼中 |
 | 本物の受け箱に対する CLI の `sort --dry-run` の出力（項目 7） | 同上 |
 | macOS での振り分けの上書き（古い版をゴミ箱へ送る・ゴミ箱の無い場所で拒否する） | 対象外（利用者の判断）。README に未確認と書いた |
-| 実物の入力での GPS の保持・Orientation・除外対象の XMP プロパティが落ちること | 実物にこれらが無かった。単体テストでだけ確かめた（Task 5） |
+| 実物の入力での Orientation の書き換え・除外対象の XMP プロパティが落ちること | 実物にこれらが無かった。単体テストでだけ確かめた（Task 5）。GPS の保持は実物 1 枚で確かめた（上の表） |
 | LINE が送信時に位置情報を消すか／LrC の版で 2 つのプリセットを 1 回で書き出せるか（spec §13 の残り） | 実装では確かめられない項目で、このタスクでは調べていない |
+
+### 最終レビューの修正
+
+ブランチ全体の最終レビューの指摘を 1 回でまとめて直した。
+
+1. **行き先に大文字小文字だけ違う古い版が複数あるとき（C-1）**: `transfer.rs` の `same_name_in` が最初の 1 つしか返さず、大文字小文字を区別するファイルシステムで `a.jxl` と `A.JXL` が並ぶと、1 つだけゴミ箱へ送り、名前が完全に同じ残りを `rename` が黙って置き換えて失っていた。一致するものを全部返し、承認があれば JPEG 側・JXL 側の順に全部ゴミ箱へ送る。途中で送れなければ、送ったものと行き先に残るものを警告に並べ、写真は受け箱に残す。承認が無ければ 1 つでも一致すれば従来どおり「行き先に現れた」で残す。計画側（`scan.rs`）は前から小文字の名前の集合で判定しており、1 つでも一致すれば上書きになるので変えていない。テスト `an_approved_overwrite_sends_every_case_variant_to_the_trash`・`a_failure_partway_through_the_case_variants_names_what_remains`
+2. **大文字小文字だけ違う JXL が 1 つの JPEG を奪い合う（M-1）**: `a.jxl` と `A.jxl` の撮影日が違うと行き先が分かれて名前の衝突にならず、どちらも同じ `a.jpg` を対にして 1 枚の JPEG を 2 枚の写真に配っていた。同じ小文字の stem の JXL が 2 つ以上あり、その stem に JPEG があれば、それらの JXL を全部「対の候補が複数」で受け箱に残す。テスト `case_only_different_jxls_sharing_one_jpeg_are_kept_as_ambiguous`
+3. **古い版を送った後で JPEG の配置に失敗したとき（T6）**: JXL の配置の失敗と同じく「(the old versions are in the trash)」を警告に出す。テスト `failure_while_placing_the_jpeg_after_an_overwrite_says_the_old_versions_are_in_the_trash`
+4. **中止の取りこぼし（T9）**: `run_sort` が中止の印を確認ダイアログの後で戻していたため、計画中・確認中に押した中止が捨てられていた。`BusyGuard` を取った直後に戻す
+5. **フォルダー選択中の設定の巻き戻し（T9）**: `pick_sort_folder` がダイアログの前に読んだ設定を丸ごと書き戻し、その間に保存された区切り時刻・品質を戻していた。ダイアログの後に読み直し、選んだ側だけを差し替える（入れ子の判定も読み直した側と比べる）
+6. **一覧と結果の each のキー（M-2）**: 表示名（`to_string_lossy`）は別の写真で重なりうるので、`SortList.svelte` の一覧と `SortResultDialog.svelte` の残った写真・未着手の写真を添字で区別する。e2e「表示名が同じ写真が 2 枚あっても、一覧と結果に 2 行ずつ出る」（キーを名前に戻すと 3 か所とも落ちることを確かめた）
+7. **要約の説明（M-3）**: `sortLabels.ts` の上書きの説明を「行き先に同名の JPEG XL か JPEG があって」に直した
+8. **CLI の集計行（T8）**: `Sorted: N moved, M stayed` を stdout から stderr へ移した（stdout は移った写真だけ。README はこの行に触れていないので変えていない）。上の Task 8 の節の出力例は当時のまま
