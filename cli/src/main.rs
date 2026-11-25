@@ -1,7 +1,8 @@
 mod options;
+mod sort;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use options::{apply_custom_text, max_width_warning, resolve_exif_frame, select_preset, summarize};
 use picture_tool_core::{self as core, BackgroundColor, ConversionMode, ProcessingConfig};
 use std::fs;
@@ -14,12 +15,17 @@ use std::time::Instant;
 #[command(
     author,
     version,
-    about = "画像バッチ処理ツール - 4:5のアスペクト比に変換し、サイズ制限付きで保存"
+    about = "画像バッチ処理ツール - 4:5のアスペクト比に変換し、サイズ制限付きで保存",
+    subcommand_negates_reqs = true,
+    args_conflicts_with_subcommands = true
 )]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// 入力フォルダーパス
-    #[arg(short, long)]
-    input: PathBuf,
+    #[arg(short, long, required = true)]
+    input: Option<PathBuf>,
 
     /// 変換モード (crop, pad, quality)
     #[arg(short, long, default_value = "crop")]
@@ -66,6 +72,12 @@ struct Args {
     custom_text: String,
 }
 
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// 受け箱の JPEG XL を撮影日のフォルダー（yymmdd）へ振り分ける
+    Sort(sort::SortArgs),
+}
+
 /// 表示用のファイル名。非UTF-8やルートパスでも panic しない（S6-L12）。
 fn display_name(path: &Path) -> String {
     path.file_name()
@@ -75,7 +87,12 @@ fn display_name(path: &Path) -> String {
 }
 
 fn main() -> Result<ExitCode> {
-    let args = Args::parse();
+    let mut args = Args::parse();
+    if let Some(Command::Sort(sort_args)) = &args.command {
+        return sort::run(sort_args);
+    }
+    // サブコマンドが無ければ `input` は clap が必須にしている
+    let input = args.input.take().expect("clap requires --input");
 
     let config = ProcessingConfig {
         mode: args.mode,
@@ -131,11 +148,11 @@ fn main() -> Result<ExitCode> {
         (None, None)
     };
 
-    if !args.input.exists() {
-        anyhow::bail!("Input folder does not exist: {}", args.input.display());
+    if !input.exists() {
+        anyhow::bail!("Input folder does not exist: {}", input.display());
     }
-    if !args.input.is_dir() {
-        anyhow::bail!("Input path is not a directory: {}", args.input.display());
+    if !input.is_dir() {
+        anyhow::bail!("Input path is not a directory: {}", input.display());
     }
 
     if !args.output.exists() {
@@ -147,10 +164,10 @@ fn main() -> Result<ExitCode> {
         anyhow::bail!("Output path is not a directory: {}", args.output.display());
     }
 
-    println!("Processing images in: {}", args.input.display());
+    println!("Processing images in: {}", input.display());
     println!("Output folder: {}", args.output.display());
 
-    let collected = core::collect_image_files(&args.input);
+    let collected = core::collect_image_files(&input);
     for skipped in &collected.skipped {
         eprintln!("Warning: skipped while scanning: {}", skipped);
     }
@@ -247,4 +264,52 @@ fn main() -> Result<ExitCode> {
     // 呼び出し側のスクリプトが失敗を検出できなかった。
     // 上限超過は「変換はできている」ので失敗に数えない。
     Ok(summary.exit_code())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Args, clap::Error> {
+        Args::try_parse_from(args)
+    }
+
+    #[test]
+    fn the_existing_invocation_still_parses() {
+        let args = parse(&["picture-tool", "-i", "in", "-o", "out"]).unwrap();
+        assert!(args.command.is_none());
+        assert_eq!(args.input, Some(PathBuf::from("in")));
+        assert_eq!(args.output, PathBuf::from("out"));
+    }
+
+    #[test]
+    fn sort_parses_without_input() {
+        let args = parse(&["picture-tool", "sort", "--inbox", "a", "--root", "b"]).unwrap();
+        let Some(Command::Sort(sort)) = args.command else {
+            panic!("sort サブコマンドになるはず");
+        };
+        assert_eq!(sort.inbox, PathBuf::from("a"));
+        assert_eq!(sort.root, PathBuf::from("b"));
+        assert_eq!(sort.cutoff_hour, 4);
+        assert_eq!(sort.quality, 90);
+        assert!(!sort.overwrite);
+        assert!(!sort.dry_run);
+    }
+
+    #[test]
+    fn neither_input_nor_subcommand_is_an_error() {
+        assert!(parse(&["picture-tool"]).is_err());
+    }
+
+    #[test]
+    fn sort_options_are_range_checked() {
+        let base = ["picture-tool", "sort", "--inbox", "a", "--root", "b"];
+        let with = |extra: &[&'static str]| parse(&[&base[..], extra].concat());
+        assert!(with(&["--cutoff-hour", "24"]).is_err());
+        assert!(with(&["--cutoff-hour", "23"]).is_ok());
+        assert!(with(&["--cutoff-hour", "0"]).is_ok());
+        assert!(with(&["--quality", "0"]).is_err());
+        assert!(with(&["--quality", "101"]).is_err());
+        assert!(with(&["--quality", "100"]).is_ok());
+    }
 }

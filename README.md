@@ -100,6 +100,33 @@ cargo run -p picture-tool -- -i ./photos -o ./output -m pad -e -p 散歩用
 cargo run -p picture-tool -- -i ./photos -o ./output -m pad -e --preset-file ./my-frame.json
 ```
 
+#### 撮影日での振り分け（`sort`）
+
+受け箱の JPEG XL を、撮影日の `yymmdd` フォルダー（ルートの下）へ移します。JPEG XL と同名の JPEG があればそれを使い、
+無ければ配布用の JPEG（フル解像度）を作って `jpeg/` に置きます。撮影日が読めない写真などは受け箱に残します。
+
+```bash
+# 計画だけを表示する（何も書かない）
+picture-tool sort --inbox ./inbox --root ./photos --dry-run
+
+# 実行する（行き先に同名があれば残す）
+picture-tool sort --inbox ./inbox --root ./photos
+
+# 同名があれば上書きする（古い版は OS のゴミ箱へ送る）。5 時前の撮影は前日に入れる
+picture-tool sort --inbox ./inbox --root ./photos --overwrite --cutoff-hour 5
+```
+
+| オプション | デフォルト | 説明 |
+|-----------|-----------|------|
+| `--inbox` | (必須) | 受け箱 |
+| `--root` | (必須) | 振り分け先のルート |
+| `--cutoff-hour` | `4` | この時刻（時, 0-23）より前の撮影は前日のフォルダーへ入れる |
+| `--quality` | `90` | 配布用 JPEG の品質 (1-100) |
+| `--overwrite` | `false` | 同名があれば上書きする。なしなら、上書きになる写真は受け箱に残す |
+| `--dry-run` | `false` | 計画（タブ区切り: 名前・撮影日時・行き先・`move` か `generate`・状態）を stdout に出して終わる |
+
+移った写真は stdout、受け箱に残った写真と理由・警告は stderr に出ます。
+
 ### GUI
 
 ```bash
@@ -246,6 +273,13 @@ picture-tool-rust/
 
 `--max-size` に収まらなかった枚数は失敗に数えません（変換自体はできています）。
 警告として stderr に出るだけで、終了コードは `0` のままです。
+
+`sort` の終了コード:
+
+| コード | 条件 |
+|---|---|
+| `0` | 受け箱に残った写真が無い（対象が 0 枚の場合も `0`）。警告だけなら `0`、`--dry-run` も `0` |
+| `1` | **1枚でも受け箱に残った**（撮影日なし・上書きの未承認・失敗など）、または起動時・計画に失敗した（フォルダーが無い、受け箱とルートが入れ子など） |
 
 ## ライセンス
 

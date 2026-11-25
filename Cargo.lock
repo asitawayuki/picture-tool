@@ -3395,6 +3395,7 @@ dependencies = [
  "clap",
  "picture-tool-core",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

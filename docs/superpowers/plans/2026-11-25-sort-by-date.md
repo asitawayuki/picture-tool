@@ -1537,3 +1537,41 @@ JXL は `JxlDecoder`（`image` 経由）で 8bit の RGB にし（`to_rgb8`）�
 - `crs:` は入力と出力で 240 件ずつ残った
 - Task 3 のレビューで予想されていた「落とした属性があるとき、主の `rdf:Description` の開始タグが組み直される」は、**実物では起きていない**（落とすものが無く、開始タグは元のバイトのまま）。落とした場合の挙動は未確認
 - Exif は `DateTimeOriginal` と `BodySerialNumber` が出力に残った。**この実物の入力には GPS も Orientation も無い**ので、実物では GPS の保持は確かめていない（単体テスト `the_jpeg_carries_srgb_icc_and_all_exif` で GPS の緯度と `BodySerialNumber`、Orientation が 1 になることを確かめた）
+
+### Task 8
+
+`picture-tool sort` を足した（`cli/src/sort.rs`）。既存の `-i ... -o ...` は `command: None` の経路で変わらない。
+
+**実際の受け箱での確かめ**（一時ディレクトリ `<scratch>/cli-sort/`。`sort_base.jxl` を Exif の `DateTimeOriginal` 付きのコンテナに包んだ 3 枚:
+`t8_move.jxl`＝2026:11:23 23:41:00・`t8_nodate.jxl`＝Exif なし・`t8_over.jxl`＝2026:11:23 12:00:00 で、行き先に古い版 `root/261123/t8_over.jxl`（11 B の `OLD VERSION`）を置いた）:
+
+```
+$ picture-tool sort --inbox <scratch>/cli-sort/inbox --root <scratch>/cli-sort/root --dry-run
+t8_move.jxl	2026-11-23 23:41:00	261123	generate	
+t8_nodate.jxl	-	inbox	move	no capture date
+t8_over.jxl	2026-11-23 12:00:00	261123	generate	overwrite
+exit=0
+（受け箱・ルートは変わらず: inbox/{t8_move,t8_nodate,t8_over}.jxl, root/261123/t8_over.jxl）
+
+$ picture-tool sort --inbox ... --root ...
+t8_move.jxl → 261123 (generate)
+t8_nodate.jxl stays in the inbox: no capture date
+t8_over.jxl stays in the inbox: would overwrite (use --overwrite)
+
+Sorted: 1 moved, 2 stayed
+exit=1
+inbox/t8_nodate.jxl  inbox/t8_over.jxl
+root/261123/jpeg/t8_move.jpg  root/261123/t8_move.jxl  root/261123/t8_over.jxl
+
+$ picture-tool sort --inbox ... --root ... --overwrite
+t8_over.jxl → 261123 (generate) (overwrote)
+t8_nodate.jxl stays in the inbox: no capture date
+
+Sorted: 1 moved, 1 stayed
+exit=1
+inbox/t8_nodate.jxl
+root/261123/jpeg/t8_move.jpg  root/261123/jpeg/t8_over.jpg  root/261123/t8_move.jxl  root/261123/t8_over.jxl
+```
+
+- 古い版は、`<scratch>` が `/tmp`（tmpfs）にあるため**ホームのゴミ箱ではなくそのボリュームのゴミ箱 `/tmp/.Trash-1000/`** に入った
+  （`files/t8_over.jxl`＝`OLD VERSION`・`info/t8_over.jxl.trashinfo`）。この 2 件だけを消した。ホームのゴミ箱の一覧は実行の前後で同じ
