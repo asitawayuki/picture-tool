@@ -183,7 +183,9 @@ fn run(
         .and_then(|()| sync_file(&p.tmp_jxl))
         .map_err(failed)?;
 
-    // 計画の後に行き先へ現れたものも拾うため、ここで探し直す。古い JPEG・古い JXL の順
+    // 計画の後に行き先へ現れたものも拾うため、ここで探し直す。古い JPEG・古い JXL の順。
+    // 大文字小文字だけ違う名前が並ぶ（区別するファイルシステム）なら全部が古い版: 1 つでも残すと、
+    // 正式な名前と完全に同じものが rename で黙って置き換えられて消える
     let mut old = Vec::new();
     for (dir, name) in [(&p.jpeg_dir, p.jpeg_name.as_os_str()), (&p.day, p.jxl_name)] {
         old.extend(same_name_in(dir, name).map_err(failed)?);
@@ -200,21 +202,31 @@ fn run(
 
     // 残る競合: 探し直してから rename までの間に別のプロセスが同じ名前を作ると、それを置き換える
     // （rename は既存を黙って置き換える）。hard_link による上書きしない置き方は FAT/exFAT で使えないので採らない
-    before(Stage::PlaceJpeg).map_err(failed)?;
-    fs::rename(&p.tmp_jpeg, p.jpeg_dir.join(&p.jpeg_name))
-        .with_context(|| format!("Failed to place the JPEG in {}", p.jpeg_dir.display()))
-        .map_err(failed)?;
+    let trash_note = if old.is_empty() {
+        ""
+    } else {
+        " (the old versions are in the trash)"
+    };
+    let place_jpeg = before(Stage::PlaceJpeg).and_then(|()| {
+        fs::rename(&p.tmp_jpeg, p.jpeg_dir.join(&p.jpeg_name))
+            .with_context(|| format!("Failed to place the JPEG in {}", p.jpeg_dir.display()))
+    });
+    if let Err(e) = place_jpeg {
+        if !old.is_empty() {
+            warnings.push(format!(
+                "{}: nothing was placed in {}; the photo stays in the inbox{trash_note}",
+                item.jxl_name,
+                p.day.display()
+            ));
+        }
+        return Err(failed(e));
+    }
 
     let place_jxl = before(Stage::PlaceJxl).and_then(|()| {
         fs::rename(&p.tmp_jxl, p.day.join(p.jxl_name))
             .with_context(|| format!("Failed to place the JXL in {}", p.day.display()))
     });
     if let Err(e) = place_jxl {
-        let trash_note = if old.is_empty() {
-            ""
-        } else {
-            " (the old versions are in the trash)"
-        };
         warnings.push(format!(
             "{}: only the new JPEG was placed in {}; the JXL stays in the inbox{trash_note}",
             item.jxl_name,
@@ -272,11 +284,14 @@ fn discard_old(
     for (i, path) in old.iter().enumerate() {
         if let Err(e) = discard.discard(path) {
             if i > 0 {
-                let sent: Vec<_> = old[..i].iter().map(|s| s.display().to_string()).collect();
+                let list = |paths: &[PathBuf]| {
+                    let names: Vec<_> = paths.iter().map(|s| s.display().to_string()).collect();
+                    names.join(", ")
+                };
                 warnings.push(format!(
-                    "{} was sent to the trash; only the old JXL remains in the destination: {}",
-                    sent.join(", "),
-                    path.display()
+                    "{} was sent to the trash; these old versions remain in the destination: {}",
+                    list(&old[..i]),
+                    list(&old[i..])
                 ));
             }
             return Err(trash_unavailable(e));
@@ -285,16 +300,18 @@ fn discard_old(
     Ok(())
 }
 
-/// `dir` の中で `name` と大文字小文字を区別せずに同じ名前のファイル
-fn same_name_in(dir: &Path, name: &OsStr) -> Result<Option<PathBuf>> {
+/// `dir` の中で `name` と大文字小文字を区別せずに同じ名前のファイル全部（名前順）
+fn same_name_in(dir: &Path, name: &OsStr) -> Result<Vec<PathBuf>> {
     let want = name.to_string_lossy().to_lowercase();
+    let mut found = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("Failed to read {}", dir.display()))? {
         let entry = entry.with_context(|| format!("Failed to read {}", dir.display()))?;
         if entry.file_name().to_string_lossy().to_lowercase() == want {
-            return Ok(Some(entry.path()));
+            found.push(entry.path());
         }
     }
-    Ok(None)
+    found.sort();
+    Ok(found)
 }
 
 /// 書いた中身をディスクへ書き出す。Windows の FlushFileBuffers は書き込み権限のハンドルを要るので write で開く
@@ -697,7 +714,9 @@ mod tests {
         assert_eq!(read(&d.trash.join("a.jpg")), b"old jpeg");
         assert_eq!(read(&d.root.join(DAY).join("A.JXL")), b"old jxl");
         assert!(
-            warnings.iter().any(|w| w.contains("only the old JXL")),
+            warnings
+                .iter()
+                .any(|w| w.contains("remain in the destination") && w.contains("A.JXL")),
             "{warnings:?}"
         );
         assert_eq!(read(&d.inbox.join("a.jxl")), jxl);
@@ -765,6 +784,113 @@ mod tests {
         assert_eq!(names_in(&d.root.join(DAY)), ["a.jxl", "jpeg"]);
         assert_eq!(read(&d.root.join(DAY).join("a.jxl")), jxl);
         assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    /// 行き先に大文字小文字だけ違う古い版を JXL・JPEG とも 2 つずつ置き、上書きとして計画された受け箱の `a.jxl`。
+    /// 大文字小文字を区別するファイルシステムでだけ意味を持つので、その前提を確かめる
+    fn case_variants_case(d: &Dirs) -> SortItem {
+        let day = d.root.join(DAY);
+        write(&day, "a.jxl", b"old jxl lower");
+        write(&day, "A.JXL", b"old jxl upper");
+        write(&day.join("jpeg"), "a.jpg", b"old jpeg lower");
+        write(&day.join("jpeg"), "A.JPG", b"old jpeg upper");
+        assert_eq!(
+            names_in(&day),
+            ["A.JXL", "a.jxl", "jpeg"],
+            "precondition: the file system tells case variants apart"
+        );
+        assert_eq!(names_in(&day.join("jpeg")), ["A.JPG", "a.jpg"]);
+        let item = planned(d, "a.jxl", Some("a.jpg"));
+        assert!(
+            matches!(
+                item.action,
+                SortAction::Move {
+                    overwrite: true,
+                    ..
+                }
+            ),
+            "precondition: the plan is an overwrite"
+        );
+        item
+    }
+
+    #[test]
+    fn an_approved_overwrite_sends_every_case_variant_to_the_trash() {
+        let d = dirs();
+        let item = case_variants_case(&d);
+        let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.jpg")));
+        let (overwrote, _) = moved(run(&d, &item, true, &TestTrash::new(&d), &ok));
+        assert!(overwrote);
+        assert_eq!(read(&d.trash.join("a.jxl")), b"old jxl lower");
+        assert_eq!(read(&d.trash.join("A.JXL")), b"old jxl upper");
+        assert_eq!(read(&d.trash.join("a.jpg")), b"old jpeg lower");
+        assert_eq!(read(&d.trash.join("A.JPG")), b"old jpeg upper");
+        assert_eq!(names_in(&d.root.join(DAY)), ["a.jxl", "jpeg"]);
+        assert_eq!(names_in(&d.root.join(DAY).join("jpeg")), ["a.jpg"]);
+        assert_eq!(read(&d.root.join(DAY).join("a.jxl")), jxl);
+        assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    #[test]
+    fn a_failure_partway_through_the_case_variants_names_what_remains() {
+        let d = dirs();
+        let item = case_variants_case(&d);
+        let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.jpg")));
+        // 古い JPEG 2 つを送った後、3 つ目（最初の古い JXL）で失敗する
+        let (reason, warnings) =
+            kept_reason(run(&d, &item, true, &TestTrash::failing_on(&d, 3), &ok));
+        assert!(
+            matches!(reason, KeepReason::TrashUnavailable { .. }),
+            "{reason:?}"
+        );
+        assert_eq!(names_in(&d.trash), ["A.JPG", "a.jpg"]);
+        assert_eq!(read(&d.root.join(DAY).join("A.JXL")), b"old jxl upper");
+        assert_eq!(read(&d.root.join(DAY).join("a.jxl")), b"old jxl lower");
+        let warning = warnings
+            .iter()
+            .find(|w| w.contains("remain in the destination"))
+            .unwrap_or_else(|| panic!("{warnings:?}"));
+        let (sent, remain) = warning.split_once("remain in the destination").unwrap();
+        for name in ["A.JPG", "a.jpg"] {
+            assert!(sent.contains(&format!("jpeg/{name}")), "{warning}");
+        }
+        for name in ["A.JXL", "a.jxl"] {
+            assert!(remain.contains(&format!("{DAY}/{name}")), "{warning}");
+        }
+        assert_eq!(read(&d.inbox.join("a.jxl")), jxl);
+        assert_eq!(read(&d.inbox.join("a.jpg")), jpeg);
+        assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    #[test]
+    fn failure_while_placing_the_jpeg_after_an_overwrite_says_the_old_versions_are_in_the_trash() {
+        let d = dirs();
+        let item = overwrite_case(&d);
+        let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.jpg")));
+        let (reason, warnings) = kept_reason(run(
+            &d,
+            &item,
+            true,
+            &TestTrash::new(&d),
+            &fail_at(Stage::PlaceJpeg),
+        ));
+        assert!(matches!(reason, KeepReason::Failed { .. }), "{reason:?}");
+        assert_eq!(read(&d.trash.join("A.JXL")), b"old jxl");
+        assert_eq!(read(&d.trash.join("a.jpg")), b"old jpeg");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("a.jxl") && w.contains("the old versions are in the trash")),
+            "{warnings:?}"
+        );
+        assert!(!d.root.join(DAY).join("a.jxl").exists());
+        assert!(!d.root.join(DAY).join("jpeg/a.jpg").exists());
+        assert_eq!(read(&d.inbox.join("a.jxl")), jxl);
+        assert_eq!(read(&d.inbox.join("a.jpg")), jpeg);
+        assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
         assert_photo_survives(&d, "a.jxl", &jxl);
     }
 

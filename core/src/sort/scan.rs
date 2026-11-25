@@ -116,9 +116,11 @@ enum Verdict {
     Move(String, JpegSource),
 }
 
+/// `shared` は、同じ小文字の stem の JXL が受け箱にほかにもあるか（その JPEG がどちらの対か決められない）
 fn judge(
     entry: &Entry,
     pair: &[Entry],
+    shared: bool,
     cutoff_hour: u8,
     taken_at: &mut Option<String>,
 ) -> Result<Verdict> {
@@ -128,7 +130,7 @@ fn judge(
     if !decode::jxl_container_is_complete(&entry.path)? {
         return Err(anyhow!("JPEG XL file is truncated"));
     }
-    if pair.len() > 1 {
+    if pair.len() > 1 || (shared && !pair.is_empty()) {
         let candidates = pair.iter().map(|p| p.name.clone()).collect();
         return Ok(Verdict::Keep(KeepReason::AmbiguousPair { candidates }));
     }
@@ -175,12 +177,20 @@ pub(super) fn build_items(inbox: &Path, root: &Path, config: &SortConfig) -> Res
         /// 行き先が決まった写真だけ
         destination: Option<String>,
     }
+    // 大文字小文字だけ違う JXL（区別するファイルシステム）は、同じ JPEG を対として奪い合う
+    let mut jxls_per_stem: HashMap<String, usize> = HashMap::new();
+    for entry in &jxls {
+        *jxls_per_stem.entry(stem_of(entry)).or_default() += 1;
+    }
+
     let mut rows = Vec::with_capacity(jxls.len());
     for entry in &jxls {
-        let pair = jpegs.get(&stem_of(entry)).map(Vec::as_slice).unwrap_or(&[]);
-        let paired = (pair.len() == 1).then(|| &pair[0]);
+        let stem = stem_of(entry);
+        let pair = jpegs.get(&stem).map(Vec::as_slice).unwrap_or(&[]);
+        let shared = jxls_per_stem[&stem] > 1;
+        let paired = (pair.len() == 1 && !shared).then(|| &pair[0]);
         let mut taken_at = None;
-        let verdict = judge(entry, pair, config.cutoff_hour, &mut taken_at);
+        let verdict = judge(entry, pair, shared, config.cutoff_hour, &mut taken_at);
         let action = match verdict {
             Err(e) => SortAction::Keep {
                 reason: KeepReason::Unreadable {
@@ -381,6 +391,33 @@ mod tests {
                 candidates: vec!["a.jpeg".into(), "a.jpg".into()]
             })
         );
+    }
+
+    #[test]
+    fn case_only_different_jxls_sharing_one_jpeg_are_kept_as_ambiguous() {
+        let d = dirs();
+        // 撮影日が違うので行き先も違い、名前の衝突にはならない
+        write(&d.inbox, "A.jxl", &dated_jxl(DATE));
+        write(&d.inbox, "a.jxl", &dated_jxl("2026:11:25 12:00:00"));
+        write(&d.inbox, "a.jpg", &small_jpeg());
+        write(&d.inbox, "z.jxl", &dated_jxl(DATE));
+        write(&d.inbox, "z.jpg", &small_jpeg());
+        let p = plan(&d);
+        for name in ["A.jxl", "a.jxl"] {
+            let it = item(&d, &p, name);
+            assert_eq!(
+                it.action,
+                keep(KeepReason::AmbiguousPair {
+                    candidates: vec!["a.jpg".into()]
+                }),
+                "{name}"
+            );
+            assert_eq!(it.paired_jpeg_name, None, "{name}");
+        }
+        // 前提: 1 対 1 の対は巻き込まれず移る
+        let z = item(&d, &p, "z.jxl");
+        assert_eq!(z.action, mv("261123", JpegSource::Paired, false));
+        assert_eq!(z.paired_jpeg_name.as_deref(), Some("z.jpg"));
     }
 
     #[test]
