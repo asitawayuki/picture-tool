@@ -1422,3 +1422,94 @@ git commit  # docs: 撮影日での振り分け: 振り分けの移動と上書�
 - HDR（PQ / HLG）の JXL で対の JPEG が無いものは `KeepReason::HdrWithoutPair` で受け箱に残す（Task 4）。CLI と GUI の理由の文言を Task 8・10 に足した
 - 関門の表の「ICC だけなら `moxcms` feature を足す」は不要になった（実物は enum）。新しい依存の表から `moxcms` feature の行を外した
 - 実物の JXL は整数 16bit なので、画素が 1.0 を超える拡張値は持てない。今の読み込みとの色の一致は Task 2 Step 4 の比較で確かめる
+
+### Task 2
+
+#### HDR のフィクスチャの作り方
+
+- 手段: ffmpeg 9.0.2 の libjxl。`-color_trc` / `-color_primaries` のオプションでは色の記述に書かれない（`jxl_inspect` が `tf=Srgb`・`hdr_type: None` を返した）。
+  フレームの属性として `-vf format=rgb48le,setparams=color_primaries=bt709:color_trc=smpte2084`（HLG は `arib-std-b67`）で渡すと書かれる。
+  `make_jxl_avif.py` はこの形で `hdr_pq.jxl`（200 バイト）・`hdr_hlg.jxl`（137 バイト）を作る。他のフィクスチャは再生成して置き換えていない
+- `jxl_inspect` の出力（色の行）:
+
+```
+=== core/tests/fixtures/hdr_pq.jxl
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Pq intent=Relative
+  hdr_type: Some(Pq)
+  intensity_target: 10000
+  bit_depth: integer 16
+  size: 64x16 (with orientation 64x16) orientation=1
+=== core/tests/fixtures/hdr_hlg.jxl
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Hlg intent=Relative
+  hdr_type: Some(Hlg)
+  intensity_target: 1000
+  bit_depth: integer 16
+  size: 64x16 (with orientation 64x16) orientation=1
+```
+
+#### Step 4: 実物の JXL と LrC の JPEG の比較（`sdr_compare`）
+
+利用者が用意した JXL と JPEG の対 7 組（同じ現像。JXL は通常の書き出し、JPEG は HDR オフ・sRGB の ICC つき）。release ビルド。
+JXL は `JxlDecoder`（`image` 経由）で 8bit の RGB にし（`to_rgb8`）、JPEG は ICC が sRGB であること（7 組すべて 3144 バイトの ICC で、
+`color::is_srgb` と同じ基準で `is_srgb=true`）を確かめたうえで、変換なしの 8bit の RGB と比べた。寸法は 7 組すべてで一致した。
+値は 8bit の段階での差の絶対値。`signed` は JXL − JPEG の符号つき平均（偏りの有無を見る参考値）。
+
+```
+=== 20261031-DSC06798.jxl vs 20261031-DSC06798.jpg
+  jpg ICC: 3144 bytes, is_srgb=true
+  size: jxl 9984x6656, jpg 9984x6656
+  R: mean=1.8121 p99=7 max=66 (signed mean jxl-jpg=+0.0127)
+  G: mean=1.6931 p99=7 max=24 (signed mean jxl-jpg=+0.0049)
+  B: mean=1.9081 p99=8 max=71 (signed mean jxl-jpg=-0.0156)
+  verdict: PASS
+=== 20261031-DSC06800.jxl vs 20261031-DSC06800.jpg
+  jpg ICC: 3144 bytes, is_srgb=true
+  size: jxl 8695x5797, jpg 8695x5797
+  R: mean=1.6870 p99=6 max=20 (signed mean jxl-jpg=-0.0324)
+  G: mean=1.6222 p99=6 max=22 (signed mean jxl-jpg=+0.0269)
+  B: mean=1.7635 p99=7 max=51 (signed mean jxl-jpg=-0.0915)
+  verdict: PASS
+=== 20261031-DSC06801.jxl vs 20261031-DSC06801.jpg
+  jpg ICC: 3144 bytes, is_srgb=true
+  size: jxl 9984x6656, jpg 9984x6656
+  R: mean=2.0316 p99=8 max=28 (signed mean jxl-jpg=-0.0283)
+  G: mean=1.9668 p99=7 max=26 (signed mean jxl-jpg=+0.0061)
+  B: mean=2.1076 p99=8 max=32 (signed mean jxl-jpg=-0.0890)
+  verdict: FAIL
+=== 20261031-DSC06802.jxl vs 20261031-DSC06802.jpg
+  jpg ICC: 3144 bytes, is_srgb=true
+  size: jxl 9984x6656, jpg 9984x6656
+  R: mean=1.6696 p99=7 max=28 (signed mean jxl-jpg=-0.0362)
+  G: mean=1.6083 p99=7 max=37 (signed mean jxl-jpg=+0.0220)
+  B: mean=1.7566 p99=8 max=47 (signed mean jxl-jpg=-0.0927)
+  verdict: PASS
+=== 20261031-DSC06803.jxl vs 20261031-DSC06803.jpg
+  jpg ICC: 3144 bytes, is_srgb=true
+  size: jxl 9984x6656, jpg 9984x6656
+  R: mean=1.5879 p99=7 max=32 (signed mean jxl-jpg=-0.0982)
+  G: mean=1.5171 p99=7 max=38 (signed mean jxl-jpg=+0.0356)
+  B: mean=1.6570 p99=8 max=46 (signed mean jxl-jpg=-0.0789)
+  verdict: PASS
+=== 20261031-DSC06804.jxl vs 20261031-DSC06804.jpg
+  jpg ICC: 3144 bytes, is_srgb=true
+  size: jxl 9984x6656, jpg 9984x6656
+  R: mean=1.5713 p99=7 max=60 (signed mean jxl-jpg=-0.0636)
+  G: mean=1.4950 p99=7 max=32 (signed mean jxl-jpg=+0.0175)
+  B: mean=1.6551 p99=7 max=54 (signed mean jxl-jpg=-0.1059)
+  verdict: PASS
+=== 20261031-DSC06806.jxl vs 20261031-DSC06806.jpg
+  jpg ICC: 3144 bytes, is_srgb=true
+  size: jxl 9984x6656, jpg 9984x6656
+  R: mean=1.7524 p99=7 max=22 (signed mean jxl-jpg=-0.0860)
+  G: mean=1.6850 p99=7 max=34 (signed mean jxl-jpg=+0.0359)
+  B: mean=1.8145 p99=7 max=38 (signed mean jxl-jpg=-0.0888)
+  verdict: PASS
+```
+
+**判定: 数値では 1 組が基準外、利用者の見比べで合格。** 基準は「7 組すべてで各チャンネルの平均が 2 以下、99 パーセンタイルが 10 以下」。
+99 パーセンタイルは全 21 値が 6〜8 で基準内。平均は 21 値のうち 19 値が 2 以下で、`20261031-DSC06801` の R=2.0316 と B=2.1076 の 2 値だけが 2 を超えた（同じ組の G=1.9668 は基準内）。
+符号つき平均は全組・全チャンネルで絶対値 0.11 未満なので、色の系統的なずれ（色相・明るさのシフト）ではなく、両方が非可逆であることによる画素ごとの揺れとみられる
+（未検証の推定。画像の見比べは利用者に依頼）。
+基準に従い、いったん止めて利用者に報告し、見比べ用の画像（左が JPEG、右が JXL から作った画像。1/4 に縮小）を見てもらった。
+
+**利用者の判断（2026-11-25）: 合格。** 平均の基準 2 は計画の実行時に見積もりで決めた値で、2.11 の組（20261031-DSC06801）は並べた画像の見比べで差が無いとして合格にした。

@@ -45,7 +45,12 @@ mod av1;
 mod avif;
 mod isobmff;
 mod jxl;
+mod jxl_hdr;
 mod yuv;
+
+// Task 4 で `sort::scan` から使い始めたら下の属性を外す
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use jxl_hdr::jxl_is_hdr;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use image::{ColorType, DynamicImage, ImageDecoder as _, ImageReader};
