@@ -681,8 +681,8 @@ pub async fn list_available_fonts() -> Result<Vec<FontInfo>, String> {
 ///
 /// **受け入れる集合を `security::readable_font` と一致させること。** GUI からフォントを
 /// 選ぶ経路はこの一覧しか無いので、ここに出ないフォントは事実上使えない。逆にここに
-/// 出るのに `readable_font` が弾くと「選べるのに保存できない」になる。拡張子の大小を
-/// 区別しないのと、ディレクトリを除くのはそのため（`security` 側は `is_file` を見ている）。
+/// 出るのに `readable_font` が弾くと「選べるのに保存できない」になる。拡張子を
+/// `security` と同じ判定で見るのと、ディレクトリを除くのはそのため（`security` 側は `is_file` を見ている）。
 ///
 /// 並び順は表示名で固定する。`read_dir` の順序は保証が無く、起動のたびに
 /// ドロップダウンの並びが変わる。
@@ -693,11 +693,7 @@ fn scan_user_fonts(dir: &Path) -> Vec<FontInfo> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.is_file())
-        .filter(|path| {
-            path.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
-        })
+        .filter(|path| security::has_font_extension(path))
         .map(|path| FontInfo {
             display_name: format!(
                 "User: {}",

@@ -146,14 +146,20 @@ fn readable_font_in(fonts_dir: Option<&Path>, raw: &str) -> Result<PathBuf, Stri
     if !resolved.is_file() {
         return Err(format!("Not a font file: {}", raw));
     }
-    let is_font = resolved
-        .extension()
-        .and_then(OsStr::to_str)
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"));
-    if !is_font {
+    if !has_font_extension(&resolved) {
         return Err(format!("Not a supported font file: {}", raw));
     }
     Ok(resolved)
+}
+
+/// フォントとして扱う拡張子（ttf/otf。大文字小文字は区別しない）
+///
+/// `readable_font` の条件であり、フォント一覧（`commands::scan_user_fonts`）も
+/// これで絞る。一覧に出るものと描画に使えるものを同じ判定にしておくため
+pub fn has_font_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"))
 }
 
 /// プリセット名を、ディレクトリを跨がない単純なファイル名として検証する

@@ -33,13 +33,11 @@ export function createTheme() {
   // ダークのデスクトップで白い画面が一瞬出るのを防ぐ（外れても次に訂正される）
   let osScheme = $state<ColorScheme>(parseOsScheme(readStorage(OS_SCHEME_STORAGE_KEY)));
 
-  let resolved = $derived(resolveTheme(preference, osScheme));
-
   /**
    * いまの状態を画面とウィンドウへ反映する。
    *
    * **引数を取らない。** 状態を変える経路ごとに「何を渡すか」を書くと、
-   * 渡し間違いが型検査を素通りして「`resolved` は正しいのに画面だけ古い」になる。
+   * 渡し間違いが型検査を素通りして「状態は正しいのに画面だけ古い」になる。
    *
    * `$effect` にしていないのは、effect が DOM 更新の後に走るため。起動時に
    * 一度ライトで描いてから暗くなる ── 前回値のキャッシュで避けたはずの
@@ -69,11 +67,6 @@ export function createTheme() {
   return {
     get preference(): ThemePreference {
       return preference;
-    },
-
-    /** 実際に適用されている明暗。`system` を解決した後の値 */
-    get resolved(): ColorScheme {
-      return resolved;
     },
 
     /** rail のボタン。押すたび システム → ライト → ダーク と巡る */

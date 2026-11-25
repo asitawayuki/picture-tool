@@ -12,7 +12,7 @@ use super::isobmff;
 use anyhow::{Result, bail};
 use std::io::{self, Read, Seek, SeekFrom};
 
-const CONTAINER_SIGNATURE: &[u8] = b"\0\0\0\x0CJXL \r\n\x87\n";
+pub(super) const CONTAINER_SIGNATURE: &[u8] = b"\0\0\0\x0CJXL \r\n\x87\n";
 
 /// Exif（TIFF）の長さの上限
 ///

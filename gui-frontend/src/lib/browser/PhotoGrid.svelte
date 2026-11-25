@@ -4,7 +4,6 @@
   import PhotoViewer from "./PhotoViewer.svelte";
   import Slider from "../ui/Slider.svelte";
   import {
-    GRID_GAP,
     GRID_PADDING,
     computeGridMetrics,
     computeVisibleRange,

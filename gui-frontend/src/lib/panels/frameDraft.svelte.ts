@@ -94,10 +94,6 @@ export function createFrameDraft(presets: ReturnType<typeof createPresetStore>) 
     get isRenamed(): boolean {
       return renamed();
     },
-    /** 保存後に削除すべき旧名。改名でなければ null */
-    get renamedFrom(): string | null {
-      return renamed() ? editingName : null;
-    },
     /**
      * 既存の別プリセットと名前がぶつかっている。
      * 通すと「上書き ＋ 旧名の削除」で 2 つが 1 つになるため保存させない
@@ -133,7 +129,7 @@ export function createFrameDraft(presets: ReturnType<typeof createPresetStore>) 
      * 下書きをディスクへ書く。改名なら「新しい名前で保存 → 旧名を削除」。
      *
      * 保存後に editingName を新しい名前へ合わせ直すのが要点で、これをしないと
-     * 改名の直後にもう一度保存したときに renamedFrom が消えた旧名を指し、
+     * 改名の直後にもう一度保存したときに `from` が消えた旧名を指し、
      * 存在しないプリセットを削除しようとする。
      */
     async save(): Promise<void> {

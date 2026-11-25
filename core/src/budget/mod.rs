@@ -141,10 +141,6 @@ impl MemoryBudget {
         self.budget
     }
 
-    pub fn limit(&self) -> u64 {
-        self.limit
-    }
-
     pub fn in_use(&self) -> u64 {
         self.lock().in_use
     }

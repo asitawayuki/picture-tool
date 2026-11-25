@@ -179,10 +179,11 @@ pub fn read_exif_info(path: &Path) -> Result<ExifInfo> {
         }
     };
     let format = decode::sniff(path)?;
-    // kamadak-exif のコンテナ判定は JPEG XL を知らないので、Exif ボックスを自前で取り出す
+    // kamadak-exif のコンテナ判定は JPEG XL を知らないので、Exif ボックスを自前で取り出す。
+    // 箱が壊れていても撮影情報の表示用なので、黙って無いものとする
     let parsed = if format == decode::Format::Jxl {
         drop(file);
-        match decode::jxl_raw_exif(path) {
+        match decode::jxl_exif(path).ok().flatten() {
             Some(tiff) => exif::Reader::new().read_raw(tiff),
             None => return Ok(ExifInfo::default()),
         }

@@ -33,8 +33,6 @@ pub struct PadExifLayout {
 /// 写真の短辺がこれ未満なら Exif フレームを描かない。
 /// 呼び出し元が「なぜ消えたか」を利用者に伝えられるよう公開している。
 pub const MIN_SHORT_SIDE: u32 = 200;
-// 写真縮小の上限（これ以上縮小が必要ならExifをスキップ）
-const MAX_SHRINK_RATIO: f64 = 0.20;
 // Exifバーの比率（短辺の6%）
 const EXIF_BAR_RATIO: f64 = 0.06;
 // Exifバーの最小ピクセル
@@ -142,7 +140,7 @@ pub fn shrink_photo_for_exif(
 /// 3. 4:5キャンバスを fit_to_4_5 で計算
 /// 4. Exifバーのサイズ = short_side * 0.06（最小30px）
 /// 5. キャンバスにパディング余白があればExifバーを収める
-/// 6. 余白が不足 → 写真を縮小（上限20%縮小。超えたら skip_exif）
+/// 6. 余白が不足 → 写真を縮小
 /// 7. 写真・Exifエリアの座標を決定
 pub fn calculate_pad_exif_layout(
     photo_width: u32,
@@ -184,20 +182,6 @@ pub fn calculate_pad_exif_layout(
         let deficit = exif_bar_size - available;
         let (new_photo_w, new_photo_h) =
             shrink_photo_for_exif(photo_width, photo_height, deficit, placement);
-
-        // 縮小率チェック（20%超えたらスキップ）
-        let shrink_w = (photo_width as f64 - new_photo_w as f64) / photo_width as f64;
-        let shrink_h = (photo_height as f64 - new_photo_h as f64) / photo_height as f64;
-        let max_shrink = shrink_w.max(shrink_h);
-        // 現状この分岐には到達しない: exif_bar_size = max(EXIF_BAR_RATIO * short_side,
-        // EXIF_BAR_MIN_PX)、deficit <= exif_bar_size で縮小は短辺側に効くため、
-        // shrink 比 <= max(EXIF_BAR_MIN_PX / short_side, EXIF_BAR_RATIO)。
-        // short_side >= MIN_SHORT_SIDE (200) なので上限は 30/200 = 15% < MAX_SHRINK_RATIO (20%)。
-        // MIN_SHORT_SIDE やバーの最小 px を変更すると到達可能になり得るので、
-        // 変更時はこの不等式を再検算すること（さもないと警告文の「短辺不足」断定が静かに嘘になる）。
-        if max_shrink > MAX_SHRINK_RATIO {
-            return skip_layout(photo_width, photo_height);
-        }
 
         // 縮小後の4:5キャンバスを再計算
         let (new_canvas_w, new_canvas_h) = fit_to_4_5(new_photo_w, new_photo_h);
@@ -486,16 +470,13 @@ mod tests {
     }
 
     /// 仕様: 短辺が下限（200px）の写真でもフレームは付く。バーは最小 30px なので
-    /// 縮小は 15% で、打ち切りの 20% に届かない
+    /// 縮小は 15% になる
     #[test]
     fn the_smallest_accepted_photo_still_gets_a_frame() {
         let config = crate::exif_frame::ExifFrameConfig::default();
         // 200x250 はぴったり 4:5 で余白が無く、バーの 30px をすべて縮小で作る
         let result = calculate_pad_exif_layout(200, 250, &config);
-        assert!(
-            !result.skip_exif,
-            "200x250 should not skip exif (shrink is within 20%)"
-        );
+        assert!(!result.skip_exif, "200x250 should not skip exif");
         assert_eq!(result.canvas_width * 5, result.canvas_height * 4);
     }
 

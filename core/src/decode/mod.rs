@@ -83,8 +83,7 @@ pub(crate) fn sniff(path: &Path) -> Result<Format> {
 const JXL_CODESTREAM: [u8; 2] = [0xFF, 0x0A];
 
 fn sniff_bytes(head: &[u8]) -> Format {
-    const JXL_CONTAINER: &[u8] = b"\0\0\0\x0CJXL \r\n\x87\n";
-    if head.starts_with(&JXL_CODESTREAM) || head.starts_with(JXL_CONTAINER) {
+    if head.starts_with(&JXL_CODESTREAM) || head.starts_with(jxl::CONTAINER_SIGNATURE) {
         return Format::Jxl;
     }
     // ISOBMFF の ftyp: [size:4][b"ftyp"][major:4]...。avif-parse は major brand が
@@ -301,11 +300,6 @@ pub(crate) fn dimensions(path: &Path, format: Format) -> Result<(u32, u32)> {
 /// 無い（または上限を超えて大きい）ときは `Ok(None)`、箱が壊れているときは `Err`
 pub(crate) fn jxl_exif(path: &Path) -> Result<Option<Vec<u8>>> {
     guarded(|| jxl::raw_exif(BufReader::new(File::open(path)?)))
-}
-
-/// [`jxl_exif`] の `Err` を「無い」に畳んだもの（撮影情報の表示用。壊れていても黙って無いものとする）
-pub(crate) fn jxl_raw_exif(path: &Path) -> Option<Vec<u8>> {
-    jxl_exif(path).ok().flatten()
 }
 
 /// コードストリームだけを渡した jxl-oxide のデコーダ（ヘッダまで読んだ状態）
