@@ -30,6 +30,10 @@ pub(crate) struct Embed<'a> {
     pub icc: Option<&'a [u8]>,
     /// Exif の TIFF 本体（`"Exif\0\0"` は含まない）
     pub exif: Option<&'a [u8]>,
+    /// XMP のパケット本体（`XMP_ID` は含まない）。Exif の後の APP1 に書く
+    // Task 5 の `sort::jpeg` が使うまで本番では常に `None`。使い始めたら外す
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub xmp: Option<&'a [u8]>,
 }
 
 impl Embed<'static> {
@@ -37,6 +41,7 @@ impl Embed<'static> {
     pub(crate) const NONE: Embed<'static> = Embed {
         icc: None,
         exif: None,
+        xmp: None,
     };
 }
 
@@ -142,6 +147,11 @@ fn encode_with_limit(
         encoder
             .add_exif_metadata(exif)
             .context("Failed to embed EXIF")?;
+    }
+    if let Some(xmp) = embed.xmp {
+        encoder
+            .add_app_segment(1, [crate::metadata::xmp::XMP_ID, xmp].concat())
+            .context("Failed to embed XMP")?;
     }
     let report = match pixels {
         Pixels::Rgb(rgb) => encoder.encode_with_report(rgb.as_raw(), w, h, ColorType::Rgb),
@@ -443,6 +453,7 @@ mod tests {
         let with = Embed {
             icc: Some(&icc),
             exif: Some(&exif),
+            xmp: None,
         };
         for (w, h) in [(1, 1), (17, 33), (640, 427)] {
             let img = test_image(w, h, false);
@@ -485,5 +496,68 @@ mod tests {
             (SYMBOL_BYTES_PER_100_PIXELS / 100) as usize
         );
         assert!(symbol_limit(u64::MAX) >= symbol_limit(1 << 40));
+    }
+
+    /// JPEG の SOS より前の APP1 の中身を順に返す
+    fn app1_segments(jpeg: &[u8]) -> Vec<Vec<u8>> {
+        assert_eq!(&jpeg[..2], [0xFF, 0xD8]);
+        let mut out = Vec::new();
+        let mut at = 2;
+        while jpeg[at + 1] != 0xDA {
+            assert_eq!(jpeg[at], 0xFF);
+            let len = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+            if jpeg[at + 1] == 0xE1 {
+                out.push(jpeg[at + 4..at + 2 + len].to_vec());
+            }
+            at += 2 + len;
+        }
+        out
+    }
+
+    #[test]
+    fn xmp_is_written_as_an_app1_after_exif() {
+        let img = test_image(16, 16, true);
+        let exif = b"MM\0*\0\0\0\x08\0\0\0\0\0\0".to_vec();
+        let packet = b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>".to_vec();
+        let out = encode_jpeg(
+            (&img).into(),
+            90,
+            &Embed {
+                icc: None,
+                exif: Some(&exif),
+                xmp: Some(&packet),
+            },
+        )
+        .unwrap()
+        .into_vec();
+        let segments = app1_segments(&out);
+        assert_eq!(
+            segments,
+            [
+                [&b"Exif\0\0"[..], &exif].concat(),
+                [crate::metadata::xmp::XMP_ID, &packet].concat(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_xmp_over_the_segment_limit_is_an_error() {
+        let img = test_image(8, 8, true);
+        let encode = |len: usize| {
+            let packet = vec![b' '; len];
+            encode_jpeg(
+                (&img).into(),
+                90,
+                &Embed {
+                    icc: None,
+                    exif: None,
+                    xmp: Some(&packet),
+                },
+            )
+        };
+        // 前提: 上限ちょうどは書ける
+        assert!(encode(crate::metadata::xmp::MAX_XMP_PACKET_LEN).is_ok());
+        assert!(encode(crate::metadata::xmp::MAX_XMP_PACKET_LEN + 1).is_err());
+        assert_eq!(crate::metadata::xmp::MAX_XMP_PACKET_LEN, 65_504);
     }
 }

@@ -577,7 +577,12 @@ fn process_image_unbudgeted(
 
     // 寸法が確定した後に組み立てる（PixelX/YDimension を出力の寸法にするため）
     let output_exif = source_exif.and_then(|src| {
-        match output_exif::build(&src, converted.width(), converted.height()) {
+        match output_exif::build(
+            &src,
+            converted.width(),
+            converted.height(),
+            output_exif::ExifPolicy::Share,
+        ) {
             Ok(Some(tiff)) if tiff.len() > output_exif::MAX_EXIF_TIFF_LEN => {
                 warnings.push(format!(
                     "Writing without EXIF: EXIF of {} bytes does not fit in a JPEG segment",
@@ -606,6 +611,7 @@ fn process_image_unbudgeted(
             &encode::Embed {
                 icc: Some(color::srgb_icc()),
                 exif: output_exif.as_deref(),
+                xmp: None,
             },
         )
     })?;

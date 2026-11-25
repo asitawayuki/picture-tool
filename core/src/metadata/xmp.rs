@@ -17,13 +17,16 @@ use quick_xml::{NsReader, Writer};
 use super::{EditableMetadata, cleaned, stars_to_percent, without_xml_forbidden_chars};
 
 /// APP1 の XMP パケットに前置きされる識別子（末尾の NUL 込み）
-pub(super) const XMP_ID: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+pub(crate) const XMP_ID: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 
 pub(super) const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 pub(super) const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
 pub(super) const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 /// **末尾のスラッシュに注意。** 落とすと Windows 側から読めない
 pub(super) const NS_MS_PHOTO: &str = "http://ns.microsoft.com/photo/1.0/";
+const NS_TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
+const NS_EXIF: &str = "http://ns.adobe.com/exif/1.0/";
+const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 
 /// 本ツールが差し替える 4 プロパティ。(名前空間 URI, ローカル名)
 pub(super) const OWNED: [(&str, &str); 4] = [
@@ -31,6 +34,20 @@ pub(super) const OWNED: [(&str, &str); 4] = [
     (NS_MS_PHOTO, "Rating"),
     (NS_DC, "title"),
     (NS_DC, "description"),
+];
+
+/// 配布用の JPEG に写す XMP から落とす、出力の画素や Exif と食い違うプロパティ
+/// （向き・寸法・色空間・ICC。出力は回転済みで sRGB、寸法も変わる）
+// Task 5 の `sort::jpeg` が使うまで本番からは呼ばれない。使い始めたら外す
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const DIVERGENT: [(&str, &str); 7] = [
+    (NS_TIFF, "Orientation"),
+    (NS_TIFF, "ImageWidth"),
+    (NS_TIFF, "ImageLength"),
+    (NS_EXIF, "PixelXDimension"),
+    (NS_EXIF, "PixelYDimension"),
+    (NS_EXIF, "ColorSpace"),
+    (NS_PHOTOSHOP, "ICCProfile"),
 ];
 
 /// XMP 側から読めた生の値。優先順位の判断はここではしない（`mod.rs` の責務）
@@ -88,8 +105,8 @@ pub(super) fn extract(jpeg: &Jpeg) -> Result<Option<String>> {
     Ok(Some(xml.to_owned()))
 }
 
-fn is_owned_name(ns: &ResolveResult<'_>, local: &[u8]) -> bool {
-    OWNED
+fn is_owned_name(ns: &ResolveResult<'_>, local: &[u8], names: &[(&str, &str)]) -> bool {
+    names
         .iter()
         .any(|(uri, name)| matches(ns, local, uri, name))
 }
@@ -151,7 +168,7 @@ pub(super) fn read(packet: &str) -> Result<XmpSide> {
                 let frame = frame_of(&ns, &local, stack.last());
                 // 4 プロパティなら、その名前空間 URI（`ns` の借用を終わらせるため写す）
                 let owned_uri = (stack.last() == Some(&Frame::TopDescription))
-                    .then(|| uri_of(&ns).filter(|_| is_owned_name(&ns, &local)))
+                    .then(|| uri_of(&ns).filter(|_| is_owned_name(&ns, &local, &OWNED)))
                     .flatten()
                     .map(<[u8]>::to_vec);
                 if frame == Frame::TopDescription {
@@ -239,6 +256,11 @@ fn read_first_text(
 /// APP1 セグメントの内容の上限。長さフィールドは 2 バイトで自身を含む
 const MAX_APP1_CONTENTS: usize = 65_533;
 
+/// APP1 に入る XMP パケット本体の上限（`MAX_APP1_CONTENTS` から `XMP_ID` を引いた長さ）
+// Task 5 の `sort::jpeg` が使うまで本番からは呼ばれない。使い始めたら外す
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const MAX_XMP_PACKET_LEN: usize = MAX_APP1_CONTENTS - XMP_ID.len();
+
 /// `patch` と検査器が「XML のどこにいるか」を見るための枠。
 ///
 /// **本ツールの 4 プロパティとみなすのは「トップレベル `rdf:Description`
@@ -302,7 +324,7 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
                 // ns の借用はここで使い切る（このあと reader を借り直すため）
                 let frame = frame_of(&ns, start.local_name().as_ref(), stack.last());
                 let owned_here = stack.last() == Some(&Frame::TopDescription)
-                    && is_owned_name(&ns, start.local_name().as_ref());
+                    && is_owned_name(&ns, start.local_name().as_ref(), &OWNED);
 
                 if owned_here {
                     // 中身ごと捨てる（あとで作り直す）
@@ -315,7 +337,7 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
                     // 組み直すと quick-xml の push_attribute が区切りを単一スペースに
                     // 揃えるため、Lightroom が複数行に分けて書いた crs: の属性群は
                     // 値は保たれても整形が変わる。触らなくてよいものは触らない
-                    match strip_owned_attributes(&reader, &start)? {
+                    match strip_owned_attributes(&reader, &start, &OWNED)? {
                         Some(cleaned) => writer.write_event(Event::Start(cleaned))?,
                         None => writer.write_event(Event::Start(start.clone()))?,
                     }
@@ -333,14 +355,14 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
             Event::Empty(start) => {
                 let frame = frame_of(&ns, start.local_name().as_ref(), stack.last());
                 let owned_here = stack.last() == Some(&Frame::TopDescription)
-                    && is_owned_name(&ns, start.local_name().as_ref());
+                    && is_owned_name(&ns, start.local_name().as_ref(), &OWNED);
 
                 if owned_here {
                     continue;
                 }
                 if frame == Frame::TopDescription {
-                    let tag =
-                        strip_owned_attributes(&reader, &start)?.unwrap_or_else(|| start.clone());
+                    let tag = strip_owned_attributes(&reader, &start, &OWNED)?
+                        .unwrap_or_else(|| start.clone());
                     if injected {
                         writer.write_event(Event::Empty(tag))?;
                     } else {
@@ -379,7 +401,70 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
     Ok(String::from_utf8(writer.into_inner())?)
 }
 
-/// `rdf:Description` の属性から、本ツールの 4 プロパティだけを落とす。
+/// 最上位のすべての `rdf:Description`（`Frame::TopDescription`）から `drop` のプロパティを、
+/// 要素形式・属性形式の両方で落とす。入れ子の `rdf:Description`（`xmpMM:Pantry` の中など）は
+/// 他の資料のものなので触らない。落とす属性が無い開始タグを含め、他は元のバイトのまま流す
+// Task 5 の `sort::jpeg` が使うまで本番からは呼ばれない。使い始めたら外す
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn without_properties(packet: &str, drop: &[(&str, &str)]) -> Result<String> {
+    let mut reader = NsReader::from_str(packet);
+    let mut writer = Writer::new(Vec::new());
+    let mut stack: Vec<Frame> = Vec::new();
+
+    loop {
+        let (ns, event) = reader.read_resolved_event()?;
+        match event {
+            Event::Eof => break,
+
+            Event::Start(start) => {
+                let frame = frame_of(&ns, start.local_name().as_ref(), stack.last());
+                if stack.last() == Some(&Frame::TopDescription)
+                    && is_owned_name(&ns, start.local_name().as_ref(), drop)
+                {
+                    // 中身ごと捨てる
+                    let end = start.to_end().into_owned();
+                    reader.read_to_end(end.name())?;
+                    continue;
+                }
+                if frame == Frame::TopDescription {
+                    match strip_owned_attributes(&reader, &start, drop)? {
+                        Some(cleaned) => writer.write_event(Event::Start(cleaned))?,
+                        None => writer.write_event(Event::Start(start.clone()))?,
+                    }
+                } else {
+                    writer.write_event(Event::Start(start))?;
+                }
+                stack.push(frame);
+            }
+
+            Event::Empty(start) => {
+                let frame = frame_of(&ns, start.local_name().as_ref(), stack.last());
+                if stack.last() == Some(&Frame::TopDescription)
+                    && is_owned_name(&ns, start.local_name().as_ref(), drop)
+                {
+                    continue;
+                }
+                if frame == Frame::TopDescription {
+                    let tag = strip_owned_attributes(&reader, &start, drop)?
+                        .unwrap_or_else(|| start.clone());
+                    writer.write_event(Event::Empty(tag))?;
+                } else {
+                    writer.write_event(Event::Empty(start))?;
+                }
+            }
+
+            Event::End(end) => {
+                stack.pop();
+                writer.write_event(Event::End(end))?;
+            }
+
+            other => writer.write_event(other)?,
+        }
+    }
+    Ok(String::from_utf8(writer.into_inner())?)
+}
+
+/// `rdf:Description` の属性から、`names` のプロパティだけを落とす。
 /// 要素形式だけ差し替えて属性形式を残すと、読み手によって新旧どちらも出うる。
 ///
 /// **落とすものが無ければ `None` を返す。** 呼び出し側は元の start タグをそのまま
@@ -388,13 +473,14 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
 fn strip_owned_attributes(
     reader: &NsReader<&[u8]>,
     start: &BytesStart<'_>,
+    names: &[(&str, &str)],
 ) -> Result<Option<BytesStart<'static>>> {
     let mut kept = Vec::new();
     let mut dropped = false;
     for attribute in start.attributes() {
         let attribute = attribute?;
         let (ns, local) = reader.resolve_attribute(attribute.key);
-        if is_owned_name(&ns, local.as_ref()) {
+        if is_owned_name(&ns, local.as_ref(), names) {
             dropped = true;
         } else {
             kept.push(attribute);
@@ -1384,5 +1470,132 @@ mod tests {
             patched
         );
         assert_eq!(read(&patched).unwrap().title, None);
+    }
+    const NS_DECLS: &str = r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+    xmlns:exif="http://ns.adobe.com/exif/1.0/"
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/""#;
+
+    fn wrap(descriptions: &str) -> String {
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+{descriptions}
+ </rdf:RDF>
+</x:xmpmeta>"#
+        )
+    }
+
+    #[test]
+    fn divergent_properties_are_dropped_in_element_and_attribute_form() {
+        let packet = wrap(&format!(
+            r#"  <rdf:Description rdf:about=""
+    {NS_DECLS}
+    xmlns:t="http://ns.adobe.com/tiff/1.0/"
+    tiff:ImageWidth="6000" tiff:ImageLength="4000" t:Orientation="6"
+    exif:PixelXDimension="6000" crs:Exposure2012="+0.35">
+   <tiff:Orientation>6</tiff:Orientation>
+   <exif:PixelYDimension>4000</exif:PixelYDimension>
+   <exif:ColorSpace>1</exif:ColorSpace>
+   <photoshop:ICCProfile>sRGB</photoshop:ICCProfile>
+   <xmp:Rating>3</xmp:Rating>
+   <exif:DateTimeOriginal>2026-11-25T10:00:00</exif:DateTimeOriginal>
+  </rdf:Description>
+  <rdf:Description rdf:about="" {NS_DECLS} exif:ColorSpace="1" tiff:Make="M"/>"#
+        ));
+        let out = without_properties(&packet, &DIVERGENT).unwrap();
+        // 前提: 入力には 7 つとも在る
+        for name in [
+            "tiff:ImageWidth",
+            "tiff:ImageLength",
+            "t:Orientation",
+            "exif:PixelXDimension",
+            "tiff:Orientation",
+            "exif:PixelYDimension",
+            "exif:ColorSpace",
+            "photoshop:ICCProfile",
+        ] {
+            assert!(packet.contains(name), "前提: {name}");
+        }
+        for name in [
+            "ImageWidth",
+            "ImageLength",
+            "Orientation",
+            "PixelXDimension",
+            "PixelYDimension",
+            "ColorSpace",
+            "ICCProfile",
+        ] {
+            assert!(!out.contains(name), "{name} が残った: {out}");
+        }
+        // 他は残る（2 つ目の rdf:Description も処理される）
+        for kept in [
+            "crs:Exposure2012=\"+0.35\"",
+            "<xmp:Rating>3</xmp:Rating>",
+            "DateTimeOriginal>2026",
+            "tiff:Make=\"M\"",
+        ] {
+            assert!(out.contains(kept), "{kept} が消えた: {out}");
+        }
+        // 出力は整形式で、落とした後も読める
+        assert!(read(&out).is_ok());
+    }
+
+    #[test]
+    fn other_properties_survive_byte_for_byte() {
+        let clean = format!(
+            "  <rdf:Description rdf:about=\"\"\n    {NS_DECLS}\n    crs:Exposure2012=\"+0.35\"\n    crs:Contrast2012=\"+10\"\n    crs:Note='say \"hi\"'>\n   <xmp:Rating>3</xmp:Rating>\n  </rdf:Description>"
+        );
+        let dirty = format!(
+            "  <rdf:Description rdf:about=\"\" {NS_DECLS} tiff:Orientation=\"6\">\n   <xmp:Rating>4</xmp:Rating>\n   <exif:ColorSpace>1</exif:ColorSpace>\n  </rdf:Description>"
+        );
+        // 落とすものが無い 1 つ目の開始タグは、複数行の属性も単一引用符も 1 バイトも変わらない
+        let packet = wrap(&format!("{clean}\n{dirty}"));
+        let out = without_properties(&packet, &DIVERGENT).unwrap();
+        let head = &packet[..packet.find(&dirty).unwrap()];
+        assert!(out.starts_with(head), "先頭側が変わった:\n{out}");
+        // 前提: 落とすものがあった（出力は入力と違う）
+        assert_ne!(out, packet);
+        // 落とす属性の無い 2 つ目の中身（Rating 以降）と末尾も同じ
+        let tail = &packet[packet.find("   <xmp:Rating>4").unwrap()..];
+        // 落とした要素の行は、前後の空白だけが残る
+        let tail = tail.replace("   <exif:ColorSpace>1</exif:ColorSpace>\n", "   \n");
+        assert!(out.ends_with(&tail), "後ろ側が変わった:\n{out}");
+        // 何も落とさないパケットは丸ごと同じ
+        let untouched = wrap(&clean);
+        assert_eq!(
+            without_properties(&untouched, &DIVERGENT).unwrap(),
+            untouched
+        );
+    }
+
+    #[test]
+    fn properties_in_a_nested_rdf_are_kept() {
+        let packet = wrap(&format!(
+            r#"  <rdf:Description rdf:about="" {NS_DECLS}
+    xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" tiff:Orientation="6">
+   <xmpMM:Pantry>
+    <rdf:Bag>
+     <rdf:li>
+      <rdf:Description rdf:about="" tiff:Orientation="8" exif:ColorSpace="2">
+       <tiff:ImageWidth>111</tiff:ImageWidth>
+      </rdf:Description>
+     </rdf:li>
+    </rdf:Bag>
+   </xmpMM:Pantry>
+  </rdf:Description>"#
+        ));
+        let out = without_properties(&packet, &DIVERGENT).unwrap();
+        // 対照: 最上位の tiff:Orientation="6" は落ちている（落とす処理は動いている）
+        assert!(!out.contains(r#"tiff:Orientation="6""#), "{out}");
+        // Pantry の中は触らない
+        for kept in [
+            r#"tiff:Orientation="8""#,
+            r#"exif:ColorSpace="2""#,
+            "<tiff:ImageWidth>111</tiff:ImageWidth>",
+        ] {
+            assert!(out.contains(kept), "{kept} が消えた: {out}");
+        }
     }
 }
