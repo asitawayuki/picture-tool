@@ -944,6 +944,37 @@ mod tests {
         }
     }
 
+    /// 除外（`xmp:Rating="-1"`）の付いた写真に題だけを保存しても、除外が残り、
+    /// 保存後の読み戻し検証（食い違い警告を含む）も通ること
+    #[test]
+    fn saving_a_title_keeps_a_rejection_set_by_another_app() {
+        let (_dir, path) = scratch("exif-only.jpg");
+        let bytes = std::fs::read(&path).unwrap();
+        let mut jpeg = Jpeg::from_bytes(Bytes::from(bytes)).unwrap();
+        xmp::install(
+            &mut jpeg,
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="-1"/></rdf:RDF></x:xmpmeta>"#,
+        )
+        .unwrap();
+        std::fs::write(&path, jpeg.encoder().bytes()).unwrap();
+        assert!(sides(&path).1.rejected, "前提条件: 除外が付いている");
+
+        let warnings = write_metadata(
+            &path,
+            &EditableMetadata {
+                title: Some("夕暮れの港".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(sides(&path).1.rejected, "除外が消えた");
+        let read = read_metadata(&path).unwrap();
+        assert_eq!(read.metadata.title.as_deref(), Some("夕暮れの港"));
+        assert_eq!(read.metadata.rating, None);
+    }
+
     /// 一時ファイルが残らないこと。残ると次回の書き込みで衝突しうる
     #[test]
     fn writing_metadata_leaves_no_temporary_file_behind() {
