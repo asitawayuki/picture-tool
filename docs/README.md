@@ -28,6 +28,7 @@
 
 | ドキュメント | 内容 |
 |---|---|
+| [plans/2026-11-25-sort-by-date.md](superpowers/plans/2026-11-25-sort-by-date.md) | **撮影日での振り分け**の実装計画（全 11 タスク。未着手）。最初のタスクは実物の LrC の JPEG XL の確認で、結果しだいで spec に戻る関門。spec を実装者の目で読んで決めたこと（D-1〜D-8）・`trash` 5.4.0 の OS ごとの挙動の調査・HDR の変換を JPEG の生成より先に入れる順序を持つ |
 | [plans/2026-11-11-repo-review-fixes.md](superpowers/plans/2026-11-11-repo-review-fixes.md) | **全体レビュー（2026-11-11）の修正記録**。直した指摘（消せるコードの削除を含む）と、仕様の判断が要るため残した指摘・消さずに残したコードとその理由・未確認の指摘の一覧 |
 | [plans/2026-10-28-jpeg-encode-memory.md](superpowers/plans/2026-10-28-jpeg-encode-memory.md) | **JPEG 書き出しのメモリ削減**の実装計画（全 10 タスク）と実施メモ。spec を実装者の目で読んで決めたこと（D-1〜D-9）・シンボル列の上限 `c` と出力の係数を決めた計測（Task 5）・見積もりと実測の比較（Task 8）・メモリと速さの確かめ（Task 9） |
 | [plans/2026-10-28-memory-budget.md](superpowers/plans/2026-10-28-memory-budget.md) | **メモリ予算**の実装計画（全 9 タスク）と実施メモ。spec を実装者の目で読んで決めたこと（D-1〜D-10）・係数を決めた計測（JPEG XL の最小 `max_alloc`、全形式 × モードのピーク RSS、`resize` の中間バッファ）・見積もりと実測の比較（29 件）・予算 3.75GiB での 4 ケース（直列・単独処理・上限超え）・ガードを外したときに落ちたテスト・専用プールのコスト |
