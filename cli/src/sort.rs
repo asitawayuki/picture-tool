@@ -153,7 +153,8 @@ pub fn run(args: &SortArgs) -> Result<ExitCode> {
     for warning in &report.warnings {
         eprintln!("Warning: {warning}");
     }
-    println!(
+    // stdout は移った写真だけに使う（README）。集計は stderr
+    eprintln!(
         "\nSorted: {} moved, {} stayed",
         report.moved.len(),
         report.kept.len() + report.not_started.len()
