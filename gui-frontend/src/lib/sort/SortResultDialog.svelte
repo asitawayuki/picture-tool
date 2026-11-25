@@ -39,7 +39,7 @@
     {#if report.kept.length > 0}
       <Card level={1} title="受け箱に残った写真 ({report.kept.length})">
         <ul>
-          {#each report.kept as k (k.jxl_name)}
+          {#each report.kept as k, i (i)}
             <li>{k.jxl_name} — {keepReasonLabel(k.reason)}</li>
           {/each}
         </ul>
@@ -50,7 +50,7 @@
       <Card level={1} title="キャンセルにより未着手 ({report.not_started.length})">
         <p class="note">受け箱に元のまま残っています。</p>
         <ul>
-          {#each report.not_started as name (name)}
+          {#each report.not_started as name, i (i)}
             <li>{name}</li>
           {/each}
         </ul>

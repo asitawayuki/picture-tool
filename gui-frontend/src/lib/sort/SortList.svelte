@@ -57,7 +57,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each plan.items as item (item.jxl_name)}
+          {#each plan.items as item, i (i)}
             {@const action = item.action}
             <tr class:kept={action.kind === "keep"}>
               <td class="name">{item.jxl_name}</td>

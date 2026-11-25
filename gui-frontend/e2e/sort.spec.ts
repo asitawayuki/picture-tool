@@ -53,6 +53,22 @@ test.describe("振り分けモード", () => {
     await expect(rows.filter({ hasText: "20261124-DSC05538.jxl" }).getByText("名前が衝突")).toBeVisible();
   });
 
+  test("表示名が同じ写真が 2 枚あっても、一覧と結果に 2 行ずつ出る", async ({ page }) => {
+    await open(page, { sortDuplicateNames: true });
+    await openSort(page);
+
+    const rows = list(page).getByRole("rowgroup").last().getByRole("row");
+    await expect(rows).toHaveCount(2);
+    // 前提: 2 行の表示名は同じ
+    await expect(rows.filter({ hasText: "\uFFFD.jxl" })).toHaveCount(2);
+
+    await runButton(page).click();
+    const result = page.getByRole("dialog", { name: "振り分け結果" });
+    await expect(result).toBeVisible();
+    await expect(result.getByText("\uFFFD.jxl — ゴミ箱へ送れない")).toHaveCount(2);
+    await expect(result.getByRole("listitem").filter({ hasText: /^\uFFFD\.jxl$/ })).toHaveCount(2);
+  });
+
   test("要約が枚数・フォルダー数・上書き数を出す", async ({ page }) => {
     await open(page);
     await openSort(page);

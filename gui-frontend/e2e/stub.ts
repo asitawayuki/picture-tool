@@ -80,6 +80,11 @@ export interface StubOptions {
   holdSort?: boolean;
   /** `process_images` を `window.__releaseHeld()` が呼ばれるまで返さない */
   holdProcess?: boolean;
+  /**
+   * 計画と結果に、表示名がまったく同じ写真を 2 枚ずつ入れる。
+   * 表示名は `to_string_lossy` で作るので、別の写真が同じ名前で届きうる
+   */
+  sortDuplicateNames?: boolean;
 }
 
 /**
@@ -103,6 +108,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       sortRunRefused: boolean;
       holdSort: boolean;
       holdProcess: boolean;
+      sortDuplicateNames: boolean;
       template: Template;
     }) => {
     const {
@@ -117,6 +123,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       sortRunRefused,
       holdSort,
       holdProcess,
+      sortDuplicateNames,
       template,
     } = opts;
     /** サムネイルは 24 種類だけ作って使い回す。
@@ -244,6 +251,22 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       { ...planNoDate, jxl_name: "20261124-DSC05537.jxl" },
       { ...planCollision, jxl_name: "20261124-DSC05538.jxl" },
     ];
+    const DUPLICATE_NAME = "\uFFFD.jxl";
+    if (sortDuplicateNames) {
+      sortPlanItems.splice(
+        0,
+        sortPlanItems.length,
+        { ...planMove, jxl_name: DUPLICATE_NAME, paired_jpeg_name: null },
+        { ...planNoDate, jxl_name: DUPLICATE_NAME }
+      );
+    }
+    const sortReport = sortDuplicateNames
+      ? {
+          ...template.sortReport,
+          kept: [0, 1].map(() => ({ ...template.sortReport.kept[0], jxl_name: DUPLICATE_NAME })),
+          not_started: [DUPLICATE_NAME, DUPLICATE_NAME],
+        }
+      : template.sortReport;
     let sortSettings = sortRegistered
       ? { ...template.sortSettings }
       : { ...template.sortSettingsUnregistered };
@@ -360,7 +383,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
           file_name: "20261123-DSC05534.jxl",
         });
         if (holdSort) await hold();
-        return template.sortReport;
+        return sortReport;
       },
       cancel_sort: () => null,
       // 生成の回数を残す。「同じ警告が二度出ない」の検査は、二度目の生成が
@@ -459,6 +482,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       sortRunRefused: options.sortRunRefused ?? false,
       holdSort: options.holdSort ?? false,
       holdProcess: options.holdProcess ?? false,
+      sortDuplicateNames: options.sortDuplicateNames ?? false,
       template: TEMPLATE,
     }
   );

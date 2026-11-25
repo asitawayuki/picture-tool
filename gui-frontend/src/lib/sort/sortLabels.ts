@@ -32,7 +32,7 @@ export interface SortSummary {
   photos: number;
   /** 移し先の日付フォルダーの数（同じ行き先は 1 つと数える） */
   folders: number;
-  /** 移す写真のうち、行き先に同名の JPEG があって置き換えるもの */
+  /** 移す写真のうち、行き先に同名の JPEG XL か JPEG があって置き換えるもの */
   overwrites: number;
   /** 受け箱に残る写真の枚数 */
   kept: number;

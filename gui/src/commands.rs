@@ -662,10 +662,10 @@ pub async fn pick_sort_folder(
     app_handle: tauri::AppHandle,
     target: SortFolder,
 ) -> Result<Option<SortSettings>, String> {
-    let mut saved = read_sort_settings(&app_handle)?;
-    let (title, current, other) = match target {
-        SortFolder::Inbox => ("受け箱を選択", &saved.inbox, &saved.root),
-        SortFolder::Root => ("振り分け先のルートを選択", &saved.root, &saved.inbox),
+    let before = read_sort_settings(&app_handle)?;
+    let (title, current) = match target {
+        SortFolder::Inbox => ("受け箱を選択", &before.inbox),
+        SortFolder::Root => ("振り分け先のルートを選択", &before.root),
     };
 
     let mut builder = app_handle.dialog().file().set_title(title);
@@ -681,6 +681,12 @@ pub async fn pick_sort_folder(
     let picked = fs::canonicalize(&picked)
         .map_err(|e| format!("Cannot access {}: {}", picked.display(), e))?;
 
+    // ダイアログを開いている間に区切り時刻・品質が保存されうるので、読み直して選んだ側だけを差し替える
+    let mut saved = read_sort_settings(&app_handle)?;
+    let other = match target {
+        SortFolder::Inbox => &saved.root,
+        SortFolder::Root => &saved.inbox,
+    };
     if let Some(other) = other.as_deref().and_then(existing_folder)
         && nests(&picked, &other)
     {
@@ -737,6 +743,8 @@ pub async fn run_sort(
 ) -> Result<Option<core::sort::SortReport>, String> {
     // 変換と同時に走らせない（spec §8）。戻り値まで持ち、どの経路で抜けても戻る
     let _busy = BusyGuard::acquire(&state.busy)?;
+    // 計画中・確認ダイアログ中に押された中止を捨てないよう、ここで一度だけ戻す
+    state.sort_cancel.store(false, Ordering::Relaxed);
 
     let (inbox, root, config) = registered_sort(&read_sort_settings(&app_handle)?)?;
     let plan = tokio::task::spawn_blocking(move || {
@@ -752,7 +760,6 @@ pub async fn run_sort(
         return Ok(None);
     }
 
-    state.sort_cancel.store(false, Ordering::Relaxed);
     let cancel = Arc::clone(&state.sort_cancel);
     let report = tokio::task::spawn_blocking(move || {
         let on_progress = progress_callback(app_handle, SORT_PROGRESS_EVENT, cancel);
