@@ -875,3 +875,606 @@ git commit  # docs: 撮影日での振り分け: 振り分けの移動と上書�
 ## 実施メモ
 
 （各タスクの実施時に、決めたこと・計測の全値・spec と食い違った点をここに書く）
+
+### Task 1: 実物の LrC の JPEG XL を確かめる
+
+対象は利用者が用意した実物（いつもの HDR の JXL 18 枚、同じ写真の JXL と JPEG の対 7 組）。JPEG の対は Task 2 Step 5 で使うので、ここでは JXL 25 枚だけを調べた。
+実行: `cargo run --release -p picture-tool-core --example jxl_inspect -- <scratch>/lrc/hdr/*.jxl <scratch>/lrc/pair_jxl/*.jxl`（25 枚すべてエラーなしで完走）。
+
+#### 関門の判定
+
+| 確かめること | 結果（25 枚中） | 判定 |
+|---|---|---|
+| Exif 箱があり `DateTimeOriginal` が入っている | Exif 箱あり 25、`DateTimeOriginal` あり 25（`OffsetTimeOriginal` は 25 枚とも `+09:00`） | 次へ |
+| 箱の長さの合計＝ファイルの長さ | `match=true` 25（箱は `JXL `・`ftyp`・`jxlp`・`Exif`・`xml `・`jxlp` の並びで、`brob` は 0） | 次へ |
+| 長さ 0（ファイル末尾まで）の箱が無い | `zero_len_box=false` 25（size 0 の箱 0 個。`jxlp` は 19 枚が 1 個目 13 バイト＋最後の 1 個、6 枚が 1 個目 16 バイト＋最後の 1 個） | 次へ |
+| XMP が 65,504 バイト以下 | 最小 13,667・最大 18,601 バイト。すべて `crs:` を含む | 次へ |
+| Exif の TIFF が 65,527 バイト以下 | 最小 910・最大 1,158 バイト。MakerNote は 25 枚とも無し、GPS は 18 枚に有り・7 枚に無し | 次へ |
+| 色が enum で、`hdr_type()` が `Pq` か `Hlg` | enum 25（原色 sRGB・白色点 D65・伝達関数 **sRGB**・意図 Perceptual）。`hdr_type()` は **25 枚すべて `None`**、`intensity_target` は 255（既定値）、ビット深度は整数 16 | **外れ（`None`）**。ICC ではなく enum なので `moxcms` feature は要らない。Task 2 は「変換不要」を確かめるだけになり、利用者へ報告する |
+
+その他: 寸法は 9984x6656（13 枚）ほか 12 通り、向きは 25 枚とも 1（縦位置の 1 枚は 6656x9984 で焼き込み済み）。
+
+#### 判断が要る点（利用者へ報告）
+
+- 「HDR 出力あり・HDR sRGB (Rec.709)」の JXL でも、ヘッダ上は SDR の sRGB（伝達関数 sRGB・`intensity_target` 255）で、`hdr_type()` は `None`。
+  HDR の情報がヘッダに出ない書き出しなのか、画素が 1.0 を超える拡張値として入っているのかは、このタスクの検査（ヘッダだけ）では未確認。Task 2 の実画素での確認で見る。
+
+#### 実行結果の全文
+
+```
+=== <scratch>/lrc/hdr/20261107-DSC06871.jxl
+  file_len: 9608946
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=13898 size_field=13906
+  box[5] jxlp header=8 body_len=9593815 size_field=9593823
+  boxes_total: 9608946 file_len: 9608946 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 04:54:22")
+  DateTime: Some("2026-11-07 22:39:58")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13898 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06872.jxl
+  file_len: 9191721
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=13892 size_field=13900
+  box[5] jxlp header=8 body_len=9176596 size_field=9176604
+  boxes_total: 9191721 file_len: 9191721 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 04:58:20")
+  DateTime: Some("2026-11-07 22:40:04")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13892 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06873.jxl
+  file_len: 8329808
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=13895 size_field=13903
+  box[5] jxlp header=8 body_len=8314680 size_field=8314688
+  boxes_total: 8329808 file_len: 8329808 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 05:01:53")
+  DateTime: Some("2026-11-07 22:40:11")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13895 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06874.jxl
+  file_len: 10187384
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1162 size_field=1170
+  box[4] xml  header=8 body_len=13915 size_field=13923
+  box[5] jxlp header=8 body_len=10172230 size_field=10172238
+  boxes_total: 10187384 file_len: 10187384 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1158 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 05:10:59")
+  DateTime: Some("2026-11-07 22:40:17")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13915 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06876.jxl
+  file_len: 12527545
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=16 size_field=24
+  box[3] Exif header=8 body_len=1162 size_field=1170
+  box[4] xml  header=8 body_len=13915 size_field=13923
+  box[5] jxlp header=8 body_len=12512388 size_field=12512396
+  boxes_total: 12527545 file_len: 12527545 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1158 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 05:16:12")
+  DateTime: Some("2026-11-07 22:40:31")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13915 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 6656x9984 (with orientation 6656x9984) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06878.jxl
+  file_len: 9162553
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=16 size_field=24
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=13910 size_field=13918
+  box[5] jxlp header=8 body_len=9147407 size_field=9147415
+  boxes_total: 9162553 file_len: 9162553 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 05:24:10")
+  DateTime: Some("2026-11-07 22:40:24")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13910 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9785x6523 (with orientation 9785x6523) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06879.jxl
+  file_len: 7325444
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=13911 size_field=13919
+  box[5] jxlp header=8 body_len=7310300 size_field=7310308
+  boxes_total: 7325444 file_len: 7325444 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 05:28:12")
+  DateTime: Some("2026-11-07 22:40:39")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13911 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9858x6572 (with orientation 9858x6572) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06882.jxl
+  file_len: 8366847
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=16 size_field=24
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=13920 size_field=13928
+  box[5] jxlp header=8 body_len=8351691 size_field=8351699
+  boxes_total: 8366847 file_len: 8366847 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 05:38:27")
+  DateTime: Some("2026-11-07 22:40:45")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13920 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9878x6585 (with orientation 9878x6585) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06885.jxl
+  file_len: 6844125
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=16 size_field=24
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=13912 size_field=13920
+  box[5] jxlp header=8 body_len=6828977 size_field=6828985
+  boxes_total: 6844125 file_len: 6844125 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 05:47:11")
+  DateTime: Some("2026-11-07 22:40:53")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13912 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9755x6503 (with orientation 9755x6503) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06887.jxl
+  file_len: 7616398
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=13897 size_field=13905
+  box[5] jxlp header=8 body_len=7601268 size_field=7601276
+  boxes_total: 7616398 file_len: 7616398 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 05:51:30")
+  DateTime: Some("2026-11-07 22:40:59")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13897 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06889.jxl
+  file_len: 6532246
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=13995 size_field=14003
+  box[5] jxlp header=8 body_len=6517018 size_field=6517026
+  boxes_total: 6532246 file_len: 6532246 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 05:54:58")
+  DateTime: Some("2026-11-07 22:41:06")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13995 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x5616 (with orientation 9984x5616) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06891.jxl
+  file_len: 6752895
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=13995 size_field=14003
+  box[5] jxlp header=8 body_len=6737667 size_field=6737675
+  boxes_total: 6752895 file_len: 6752895 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 05:58:00")
+  DateTime: Some("2026-11-07 22:41:12")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13995 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x5616 (with orientation 9984x5616) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06892.jxl
+  file_len: 7579363
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=14015 size_field=14023
+  box[5] jxlp header=8 body_len=7564115 size_field=7564123
+  boxes_total: 7579363 file_len: 7579363 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 05:59:46")
+  DateTime: Some("2026-11-07 22:41:18")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=14015 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9963x6642 (with orientation 9963x6642) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06906.jxl
+  file_len: 8670353
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1162 size_field=1170
+  box[4] xml  header=8 body_len=13907 size_field=13915
+  box[5] jxlp header=8 body_len=8655207 size_field=8655215
+  boxes_total: 8670353 file_len: 8670353 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1158 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 06:24:48")
+  DateTime: Some("2026-11-07 22:41:25")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13907 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9718x6479 (with orientation 9718x6479) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06908.jxl
+  file_len: 9652629
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=16 size_field=24
+  box[3] Exif header=8 body_len=1162 size_field=1170
+  box[4] xml  header=8 body_len=13924 size_field=13932
+  box[5] jxlp header=8 body_len=9637463 size_field=9637471
+  boxes_total: 9652629 file_len: 9652629 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1158 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 06:25:46")
+  DateTime: Some("2026-11-07 22:41:31")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13924 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9845x6563 (with orientation 9845x6563) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06914.jxl
+  file_len: 7724796
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1162 size_field=1170
+  box[4] xml  header=8 body_len=13893 size_field=13901
+  box[5] jxlp header=8 body_len=7709664 size_field=7709672
+  boxes_total: 7724796 file_len: 7724796 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1158 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 06:30:59")
+  DateTime: Some("2026-11-07 22:41:38")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13893 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06917.jxl
+  file_len: 14066622
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=1162 size_field=1170
+  box[4] xml  header=8 body_len=13893 size_field=13901
+  box[5] jxlp header=8 body_len=14051490 size_field=14051498
+  boxes_total: 14066622 file_len: 14066622 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1158 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 06:36:22")
+  DateTime: Some("2026-11-07 22:41:45")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13893 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/hdr/20261107-DSC06920.jxl
+  file_len: 7711249
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=16 size_field=24
+  box[3] Exif header=8 body_len=1156 size_field=1164
+  box[4] xml  header=8 body_len=13894 size_field=13902
+  box[5] jxlp header=8 body_len=7696119 size_field=7696127
+  boxes_total: 7711249 file_len: 7711249 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=1152 (<= 65527: true)
+  DateTimeOriginal: Some("2026-11-07 06:40:05")
+  DateTime: Some("2026-11-07 22:41:55")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: present (11 fields)
+  xmp: present len=13894 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9815x6543 (with orientation 9815x6543) orientation=1
+=== <scratch>/lrc/pair_jxl/20261031-DSC06798.jxl
+  file_len: 9651515
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=914 size_field=922
+  box[4] xml  header=8 body_len=18511 size_field=18519
+  box[5] jxlp header=8 body_len=9632013 size_field=9632021
+  boxes_total: 9651515 file_len: 9651515 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=910 (<= 65527: true)
+  DateTimeOriginal: Some("2026-10-31 14:48:45")
+  DateTime: Some("2026-10-31 21:51:42")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: absent
+  xmp: present len=18511 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/pair_jxl/20261031-DSC06800.jxl
+  file_len: 7896616
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=914 size_field=922
+  box[4] xml  header=8 body_len=18601 size_field=18609
+  box[5] jxlp header=8 body_len=7877024 size_field=7877032
+  boxes_total: 7896616 file_len: 7896616 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=910 (<= 65527: true)
+  DateTimeOriginal: Some("2026-10-31 14:49:22")
+  DateTime: Some("2026-10-31 21:52:00")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: absent
+  xmp: present len=18601 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 8695x5797 (with orientation 8695x5797) orientation=1
+=== <scratch>/lrc/pair_jxl/20261031-DSC06801.jxl
+  file_len: 12667217
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=914 size_field=922
+  box[4] xml  header=8 body_len=13667 size_field=13675
+  box[5] jxlp header=8 body_len=12652559 size_field=12652567
+  boxes_total: 12667217 file_len: 12667217 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=910 (<= 65527: true)
+  DateTimeOriginal: Some("2026-10-31 14:49:40")
+  DateTime: Some("2026-10-31 21:51:50")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: absent
+  xmp: present len=13667 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/pair_jxl/20261031-DSC06802.jxl
+  file_len: 10193059
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=914 size_field=922
+  box[4] xml  header=8 body_len=13674 size_field=13682
+  box[5] jxlp header=8 body_len=10178394 size_field=10178402
+  boxes_total: 10193059 file_len: 10193059 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=910 (<= 65527: true)
+  DateTimeOriginal: Some("2026-10-31 14:49:53")
+  DateTime: Some("2026-10-31 21:52:07")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: absent
+  xmp: present len=13674 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/pair_jxl/20261031-DSC06803.jxl
+  file_len: 9381495
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=914 size_field=922
+  box[4] xml  header=8 body_len=13675 size_field=13683
+  box[5] jxlp header=8 body_len=9366829 size_field=9366837
+  boxes_total: 9381495 file_len: 9381495 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=910 (<= 65527: true)
+  DateTimeOriginal: Some("2026-10-31 14:49:58")
+  DateTime: Some("2026-10-31 21:52:22")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: absent
+  xmp: present len=13675 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/pair_jxl/20261031-DSC06804.jxl
+  file_len: 9295348
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=914 size_field=922
+  box[4] xml  header=8 body_len=13678 size_field=13686
+  box[5] jxlp header=8 body_len=9280679 size_field=9280687
+  boxes_total: 9295348 file_len: 9295348 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=910 (<= 65527: true)
+  DateTimeOriginal: Some("2026-10-31 14:50:03")
+  DateTime: Some("2026-10-31 21:52:14")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: absent
+  xmp: present len=13678 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+=== <scratch>/lrc/pair_jxl/20261031-DSC06806.jxl
+  file_len: 10932994
+  box[0] JXL  header=8 body_len=4 size_field=12
+  box[1] ftyp header=8 body_len=12 size_field=20
+  box[2] jxlp header=8 body_len=13 size_field=21
+  box[3] Exif header=8 body_len=914 size_field=922
+  box[4] xml  header=8 body_len=13675 size_field=13683
+  box[5] jxlp header=8 body_len=10918328 size_field=10918336
+  boxes_total: 10932994 file_len: 10932994 match=true zero_len_box=false
+  exif: present tiff_header_offset=0 tiff_len=910 (<= 65527: true)
+  DateTimeOriginal: Some("2026-10-31 14:50:22")
+  DateTime: Some("2026-10-31 21:52:29")
+  OffsetTimeOriginal: Some("\"+09:00\"")
+  MakerNote: absent
+  GPS: absent
+  xmp: present len=13675 (<= 65504: true) contains_crs=true
+  colour_encoding: enum space=Rgb primaries=Srgb white_point=D65 tf=Srgb intent=Perceptual
+  hdr_type: None
+  intensity_target: 255
+  min_nits: 0
+  bit_depth: integer 16
+  xyb_encoded: true
+  size: 9984x6656 (with orientation 9984x6656) orientation=1
+```
