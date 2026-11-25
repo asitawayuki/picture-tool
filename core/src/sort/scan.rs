@@ -12,8 +12,8 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// JPEG のサブフォルダー名と、配布用 JPEG の拡張子（行き先の名前は常にこれ）
-const JPEG_DIR: &str = "jpeg";
-const JPEG_EXT: &str = "jpg";
+pub(super) const JPEG_DIR: &str = "jpeg";
+pub(super) const JPEG_EXT: &str = "jpg";
 
 struct Entry {
     name: String,

@@ -14,6 +14,9 @@ mod date;
 #[cfg_attr(not(test), allow(dead_code))]
 mod jpeg;
 mod scan;
+// Task 7（実行側）が使うまで本番コードに使い手がない。Task 7 で外す
+#[cfg_attr(not(test), allow(dead_code))]
+mod transfer;
 /// 計測用の入り口（`lib.rs` の `write_distribution_jpeg_for_measure`）だけが使う。Task 7 で実行側へ繋ぐ
 pub(crate) use jpeg::write_distribution_jpeg;
 #[cfg(test)]
@@ -84,11 +87,8 @@ pub struct SortItem {
     /// `2026-11-23 23:41:00`
     pub taken_at: Option<String>,
     pub action: SortAction,
-    // Task 5〜6（JPEG の用意と移動）が読むまで本番コードに使い手がない。Task 7 で外す
-    #[allow(dead_code)]
     #[serde(skip)]
     pub(crate) jxl_path: PathBuf,
-    #[allow(dead_code)]
     #[serde(skip)]
     pub(crate) paired_jpeg_path: Option<PathBuf>,
 }

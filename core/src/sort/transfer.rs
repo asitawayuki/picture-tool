@@ -1,0 +1,785 @@
+//! 1 枚の移動（spec §6.5 の順序と §6.4 のゴミ箱）
+//!
+//! 写真が消える事態を作らない順に進める: 行き先と同じフォルダーへ一時ファイルを作ってバイト比較で確かめ、
+//! 上書きになる古い版をゴミ箱へ送り、一時ファイルを正式な名前に置き換え、最後に受け箱から消す。
+//! 移動に `rename` は使わない（同じドライブでも常にコピー＋検証）。`rename` するのは一時ファイルを
+//! 同じフォルダーの中で正式な名前にするときだけ。失敗したら一時ファイルを消し、JXL と対の JPEG は受け箱に残す。
+
+use super::scan::{JPEG_DIR, JPEG_EXT};
+use super::{JpegSource, KeepReason, SortAction, SortItem};
+use crate::decode;
+use anyhow::{Context, Result, anyhow, bail};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+
+const TMP_SUFFIX: &str = ".picture-tool-tmp";
+
+pub(crate) trait Discard: Sync {
+    /// 上書きの前に、そのフォルダーで古い版をゴミ箱へ送れるか確かめる（Task 7 の OS 実装は Windows でだけ試す）
+    fn check_folder(&self, dir: &Path) -> Result<()>;
+    fn discard(&self, path: &Path) -> Result<()>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    WriteJpeg,
+    CopyJxl,
+    /// 古い版が無いときも、置き換えの前に必ず通る
+    Discard,
+    PlaceJpeg,
+    PlaceJxl,
+    RemoveInbox,
+}
+
+pub(crate) struct Hooks<'a> {
+    pub discard: &'a dyn Discard,
+    /// テストが段ごとに失敗を注入する。本番は常に Ok
+    pub before: &'a (dyn Fn(Stage) -> std::io::Result<()> + Sync),
+}
+
+#[derive(Debug)]
+pub(crate) enum Outcome {
+    Moved {
+        overwrote: bool,
+        warnings: Vec<String>,
+    },
+    Kept {
+        reason: KeepReason,
+        warnings: Vec<String>,
+    },
+}
+
+fn failed(e: anyhow::Error) -> KeepReason {
+    KeepReason::Failed {
+        message: format!("{e:#}"),
+    }
+}
+
+/// `name` を `.{name}.picture-tool-tmp` にする
+fn temp_name(name: &OsStr) -> OsString {
+    let mut out = OsString::from(".");
+    out.push(name);
+    out.push(TMP_SUFFIX);
+    out
+}
+
+struct Paths<'a> {
+    day: PathBuf,
+    jpeg_dir: PathBuf,
+    jxl_name: &'a OsStr,
+    /// JXL の元の stem ＋ `.jpg`（大文字小文字はそのまま）
+    jpeg_name: OsString,
+    tmp_jxl: PathBuf,
+    tmp_jpeg: PathBuf,
+}
+
+/// `item.action` が `Move` の写真だけを受け取る。`header` は JPEG を作る写真（`Generate`）のときだけ Some
+pub(crate) fn transfer(
+    item: &SortItem,
+    root: &Path,
+    quality: u8,
+    overwrite_approved: bool,
+    header: Option<&decode::Header>,
+    hooks: &Hooks,
+) -> Outcome {
+    let mut warnings = Vec::new();
+    let SortAction::Move {
+        folder,
+        jpeg,
+        overwrite,
+    } = &item.action
+    else {
+        return Outcome::Kept {
+            reason: failed(anyhow!("{} is not planned to move", item.jxl_name)),
+            warnings,
+        };
+    };
+    let (Some(jxl_name), Some(stem)) = (item.jxl_path.file_name(), item.jxl_path.file_stem())
+    else {
+        return Outcome::Kept {
+            reason: failed(anyhow!("No file name: {}", item.jxl_path.display())),
+            warnings,
+        };
+    };
+    let mut jpeg_name = stem.to_os_string();
+    jpeg_name.push(".");
+    jpeg_name.push(JPEG_EXT);
+    let day = root.join(folder);
+    let jpeg_dir = day.join(JPEG_DIR);
+    let paths = Paths {
+        tmp_jxl: day.join(temp_name(jxl_name)),
+        tmp_jpeg: jpeg_dir.join(temp_name(&jpeg_name)),
+        day,
+        jpeg_dir,
+        jxl_name,
+        jpeg_name,
+    };
+
+    let may_overwrite = *overwrite && overwrite_approved;
+    match run(
+        item,
+        &paths,
+        *jpeg,
+        may_overwrite,
+        quality,
+        header,
+        hooks,
+        &mut warnings,
+    ) {
+        Ok(overwrote) => Outcome::Moved {
+            overwrote,
+            warnings,
+        },
+        Err(reason) => {
+            // 置き換え済みの一時ファイルはもう無いので、消せないのは正常
+            for tmp in [&paths.tmp_jpeg, &paths.tmp_jxl] {
+                let _ = fs::remove_file(tmp);
+            }
+            Outcome::Kept { reason, warnings }
+        }
+    }
+}
+
+/// 段を順に進める。Ok は古い版をゴミ箱へ送ったかどうか
+#[allow(clippy::too_many_arguments)]
+fn run(
+    item: &SortItem,
+    p: &Paths,
+    source: JpegSource,
+    may_overwrite: bool,
+    quality: u8,
+    header: Option<&decode::Header>,
+    hooks: &Hooks,
+    warnings: &mut Vec<String>,
+) -> Result<bool, KeepReason> {
+    let before =
+        |stage: Stage| (hooks.before)(stage).with_context(|| format!("Failed before {stage:?}"));
+
+    fs::create_dir_all(&p.jpeg_dir)
+        .with_context(|| format!("Failed to create {}", p.jpeg_dir.display()))
+        .map_err(failed)?;
+
+    before(Stage::WriteJpeg).map_err(failed)?;
+    match (source, &item.paired_jpeg_path, header) {
+        (JpegSource::Paired, Some(paired), _) => copy_verified(paired, &p.tmp_jpeg),
+        (JpegSource::Generate, _, Some(header)) => {
+            super::jpeg::write_distribution_jpeg(&item.jxl_path, header, quality, &p.tmp_jpeg)
+                .map(|w| warnings.extend(w))
+        }
+        (JpegSource::Paired, None, _) => Err(anyhow!("No paired JPEG for {}", item.jxl_name)),
+        (JpegSource::Generate, _, None) => Err(anyhow!("No header for {}", item.jxl_name)),
+    }
+    .map_err(failed)?;
+
+    before(Stage::CopyJxl).map_err(failed)?;
+    copy_verified(&item.jxl_path, &p.tmp_jxl).map_err(failed)?;
+
+    // 計画の後に行き先へ現れたものも拾うため、ここで探し直す。古い JPEG・古い JXL の順
+    let mut old = Vec::new();
+    for (dir, name) in [(&p.jpeg_dir, p.jpeg_name.as_os_str()), (&p.day, p.jxl_name)] {
+        old.extend(same_name_in(dir, name).map_err(failed)?);
+    }
+    if !old.is_empty() && !may_overwrite {
+        let names: Vec<_> = old.iter().map(|o| o.display().to_string()).collect();
+        return Err(failed(anyhow!(
+            "{} appeared in the destination without an approved overwrite",
+            names.join(", ")
+        )));
+    }
+    before(Stage::Discard).map_err(trash_unavailable)?;
+    discard_old(&old, hooks.discard, warnings)?;
+
+    before(Stage::PlaceJpeg).map_err(failed)?;
+    fs::rename(&p.tmp_jpeg, p.jpeg_dir.join(&p.jpeg_name))
+        .with_context(|| format!("Failed to place the JPEG in {}", p.jpeg_dir.display()))
+        .map_err(failed)?;
+
+    let place_jxl = before(Stage::PlaceJxl).and_then(|()| {
+        fs::rename(&p.tmp_jxl, p.day.join(p.jxl_name))
+            .with_context(|| format!("Failed to place the JXL in {}", p.day.display()))
+    });
+    if let Err(e) = place_jxl {
+        let trash_note = if old.is_empty() {
+            ""
+        } else {
+            " (the old versions are in the trash)"
+        };
+        warnings.push(format!(
+            "{}: only the new JPEG was placed in {}; the JXL stays in the inbox{trash_note}",
+            item.jxl_name,
+            p.jpeg_dir.display()
+        ));
+        return Err(failed(e));
+    }
+
+    let removed = before(Stage::RemoveInbox).and_then(|()| {
+        let mut inbox_files = std::iter::once(&item.jxl_path).chain(&item.paired_jpeg_path);
+        inbox_files.try_for_each(|f| {
+            fs::remove_file(f).with_context(|| format!("Failed to remove {}", f.display()))
+        })
+    });
+    if let Err(e) = removed {
+        warnings.push(format!(
+            "{} is now in both {} and the inbox: {e:#}",
+            item.jxl_name,
+            p.day.display()
+        ));
+    }
+    Ok(!old.is_empty())
+}
+
+fn trash_unavailable(e: anyhow::Error) -> KeepReason {
+    KeepReason::TrashUnavailable {
+        message: format!("{e:#}"),
+    }
+}
+
+/// 古い版をゴミ箱へ送る。送る前に、そのフォルダーで送れるかを全部確かめる
+fn discard_old(
+    old: &[PathBuf],
+    discard: &dyn Discard,
+    warnings: &mut Vec<String>,
+) -> Result<(), KeepReason> {
+    for path in old {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        discard.check_folder(dir).map_err(trash_unavailable)?;
+    }
+    for (i, path) in old.iter().enumerate() {
+        if let Err(e) = discard.discard(path) {
+            if i > 0 {
+                let sent: Vec<_> = old[..i].iter().map(|s| s.display().to_string()).collect();
+                warnings.push(format!(
+                    "{} was sent to the trash; only the old JXL remains in the destination: {}",
+                    sent.join(", "),
+                    path.display()
+                ));
+            }
+            return Err(trash_unavailable(e));
+        }
+    }
+    Ok(())
+}
+
+/// `dir` の中で `name` と大文字小文字を区別せずに同じ名前のファイル
+fn same_name_in(dir: &Path, name: &OsStr) -> Result<Option<PathBuf>> {
+    let want = name.to_string_lossy().to_lowercase();
+    for entry in fs::read_dir(dir).with_context(|| format!("Failed to read {}", dir.display()))? {
+        let entry = entry.with_context(|| format!("Failed to read {}", dir.display()))?;
+        if entry.file_name().to_string_lossy().to_lowercase() == want {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
+}
+
+/// `src` を `dest` へコピーし、中身が元と同じことをバイト比較で確かめる
+fn copy_verified(src: &Path, dest: &Path) -> Result<()> {
+    fs::copy(src, dest)
+        .with_context(|| format!("Failed to copy {} to {}", src.display(), dest.display()))?;
+    if !same_bytes(src, dest)
+        .with_context(|| format!("Failed to verify the copy {}", dest.display()))?
+    {
+        bail!("The copy {} differs from {}", dest.display(), src.display());
+    }
+    Ok(())
+}
+
+fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
+    if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (
+        BufReader::new(File::open(a)?),
+        BufReader::new(File::open(b)?),
+    );
+    let (mut buf_a, mut buf_b) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        let n = a.read(&mut buf_a)?;
+        if n == 0 {
+            // 長さが同じなので b も終わっているはず。確かめる
+            return Ok(b.read(&mut buf_b[..1])? == 0);
+        }
+        if b.read_exact(&mut buf_b[..n]).is_err() || buf_a[..n] != buf_b[..n] {
+            return Ok(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_jxl::*;
+    use super::super::*;
+    use super::*;
+    use std::fs;
+    use std::sync::Mutex;
+
+    const DATE: &str = "2026:11:23 23:41:00";
+    const DAY: &str = "261123";
+    const QUALITY: u8 = 90;
+
+    struct Dirs {
+        _tmp: tempfile::TempDir,
+        inbox: PathBuf,
+        root: PathBuf,
+        trash: PathBuf,
+    }
+
+    fn dirs() -> Dirs {
+        let tmp = tempfile::tempdir().unwrap();
+        let [inbox, root, trash] = ["inbox", "root", "trash"].map(|n| tmp.path().join(n));
+        for d in [&inbox, &root, &trash] {
+            fs::create_dir_all(d).unwrap();
+        }
+        Dirs {
+            _tmp: tmp,
+            inbox,
+            root,
+            trash,
+        }
+    }
+
+    fn dated_jxl() -> Vec<u8> {
+        with_metadata(Some(exif_with_date(Some(DATE))), None)
+    }
+
+    fn write(dir: &Path, name: &str, bytes: &[u8]) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(name), bytes).unwrap();
+    }
+
+    fn read(path: &Path) -> Vec<u8> {
+        fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    /// 受け箱に `jxl`（と対の `jpeg`）を置いて計画し、その写真の項目を返す
+    fn planned(d: &Dirs, jxl: &str, jpeg: Option<&str>) -> SortItem {
+        write(&d.inbox, jxl, &dated_jxl());
+        if let Some(jpeg) = jpeg {
+            write(&d.inbox, jpeg, &small_jpeg());
+        }
+        let plan = plan_sort(&d.inbox, &d.root, &SortConfig::default()).unwrap();
+        plan.items
+            .into_iter()
+            .find(|i| i.jxl_name == jxl)
+            .unwrap_or_else(|| panic!("precondition: {jxl} is in the plan"))
+    }
+
+    fn header_of(item: &SortItem) -> Option<decode::Header> {
+        match item.action {
+            SortAction::Move {
+                jpeg: JpegSource::Generate,
+                ..
+            } => Some(decode::probe(&item.jxl_path).unwrap()),
+            _ => None,
+        }
+    }
+
+    fn ok(_: Stage) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn fail_at(stage: Stage) -> impl Fn(Stage) -> std::io::Result<()> + Sync {
+        move |s| {
+            if s == stage {
+                Err(std::io::Error::other(format!("injected failure at {s:?}")))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    /// 送られたファイルを `trash/` へ移して記録する。`fail_on` 回目（1 始まり）の `discard` だけ失敗する
+    struct TestTrash {
+        dir: PathBuf,
+        fail_on: Option<usize>,
+        calls: Mutex<usize>,
+    }
+
+    impl TestTrash {
+        fn new(d: &Dirs) -> Self {
+            Self {
+                dir: d.trash.clone(),
+                fail_on: None,
+                calls: Mutex::new(0),
+            }
+        }
+        fn failing_on(d: &Dirs, n: usize) -> Self {
+            Self {
+                fail_on: Some(n),
+                ..Self::new(d)
+            }
+        }
+    }
+
+    impl Discard for TestTrash {
+        fn check_folder(&self, _dir: &Path) -> Result<()> {
+            Ok(())
+        }
+        fn discard(&self, path: &Path) -> Result<()> {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            if Some(*calls) == self.fail_on {
+                anyhow::bail!("test trash refused {}", path.display());
+            }
+            fs::rename(path, self.dir.join(path.file_name().unwrap()))?;
+            Ok(())
+        }
+    }
+
+    /// 常に失敗する
+    struct NoTrash;
+
+    impl Discard for NoTrash {
+        fn check_folder(&self, dir: &Path) -> Result<()> {
+            anyhow::bail!("no trash for {}", dir.display())
+        }
+        fn discard(&self, path: &Path) -> Result<()> {
+            anyhow::bail!("no trash for {}", path.display())
+        }
+    }
+
+    fn run(
+        d: &Dirs,
+        item: &SortItem,
+        approved: bool,
+        discard: &dyn Discard,
+        before: &(dyn Fn(Stage) -> std::io::Result<()> + Sync),
+    ) -> Outcome {
+        let header = header_of(item);
+        transfer(
+            item,
+            &d.root,
+            QUALITY,
+            approved,
+            header.as_ref(),
+            &Hooks { discard, before },
+        )
+    }
+
+    /// JXL のバイト列が受け箱か行き先のどちらかに必ずある
+    fn assert_photo_survives(d: &Dirs, name: &str, original: &[u8]) {
+        let places = [d.inbox.join(name), d.root.join(DAY).join(name)];
+        assert!(
+            places
+                .iter()
+                .any(|p| fs::read(p).is_ok_and(|b| b == original)),
+            "{name} is lost: neither {places:?} holds the original bytes"
+        );
+    }
+
+    /// ルートの下に残った一時ファイル。前提として、行き先の `jpeg/` まで作られていることを確かめる
+    fn temps_left(d: &Dirs) -> Vec<PathBuf> {
+        let jpeg_dir = d.root.join(DAY).join("jpeg");
+        assert!(
+            jpeg_dir.is_dir(),
+            "precondition: {} exists",
+            jpeg_dir.display()
+        );
+        let mut found = Vec::new();
+        for dir in [d.root.join(DAY), jpeg_dir] {
+            for e in fs::read_dir(&dir).unwrap() {
+                let name = e.unwrap().file_name();
+                if name.to_string_lossy().ends_with(".picture-tool-tmp") {
+                    found.push(dir.join(name));
+                }
+            }
+        }
+        found
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn kept_reason(outcome: Outcome) -> (KeepReason, Vec<String>) {
+        match outcome {
+            Outcome::Kept { reason, warnings } => (reason, warnings),
+            Outcome::Moved { warnings, .. } => panic!("expected Kept, got Moved ({warnings:?})"),
+        }
+    }
+
+    fn moved(outcome: Outcome) -> (bool, Vec<String>) {
+        match outcome {
+            Outcome::Moved {
+                overwrote,
+                warnings,
+            } => (overwrote, warnings),
+            Outcome::Kept { reason, .. } => panic!("expected Moved, got Kept ({reason:?})"),
+        }
+    }
+
+    #[test]
+    fn a_paired_photo_is_moved_byte_for_byte() {
+        let d = dirs();
+        let item = planned(&d, "a.jxl", Some("a.jpg"));
+        let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.jpg")));
+        let (overwrote, warnings) = moved(run(&d, &item, false, &NoTrash, &ok));
+        assert!(!overwrote);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(read(&d.root.join(DAY).join("a.jxl")), jxl);
+        assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
+        assert!(!d.inbox.join("a.jxl").exists());
+        assert!(!d.inbox.join("a.jpg").exists());
+        assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    #[test]
+    fn a_paired_jpeg_is_renamed_to_dot_jpg() {
+        let d = dirs();
+        let item = planned(&d, "a.jxl", Some("a.JPEG"));
+        let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.JPEG")));
+        moved(run(&d, &item, false, &NoTrash, &ok));
+        assert_eq!(names_in(&d.root.join(DAY).join("jpeg")), ["a.jpg"]);
+        assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
+        assert!(!d.inbox.join("a.JPEG").exists());
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    #[test]
+    fn a_generated_jpeg_is_placed_next_to_the_jxl() {
+        let d = dirs();
+        let item = planned(&d, "a.jxl", None);
+        assert!(
+            matches!(
+                item.action,
+                SortAction::Move {
+                    jpeg: JpegSource::Generate,
+                    ..
+                }
+            ),
+            "precondition: the plan generates the JPEG"
+        );
+        let jxl = read(&d.inbox.join("a.jxl"));
+        moved(run(&d, &item, false, &NoTrash, &ok));
+        let jpeg = read(&d.root.join(DAY).join("jpeg/a.jpg"));
+        image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).unwrap();
+        assert_eq!(names_in(&d.root.join(DAY).join("jpeg")), ["a.jpg"]);
+        assert_eq!(read(&d.root.join(DAY).join("a.jxl")), jxl);
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    #[test]
+    fn failure_at_each_stage_keeps_the_photo() {
+        // 前提: 注入しなければ同じ入力が移る
+        {
+            let d = dirs();
+            let item = planned(&d, "a.jxl", Some("a.jpg"));
+            moved(run(&d, &item, false, &TestTrash::new(&d), &ok));
+        }
+        for stage in [
+            Stage::WriteJpeg,
+            Stage::CopyJxl,
+            Stage::Discard,
+            Stage::PlaceJpeg,
+        ] {
+            let d = dirs();
+            let item = planned(&d, "a.jxl", Some("a.jpg"));
+            let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.jpg")));
+            let (reason, _) =
+                kept_reason(run(&d, &item, false, &TestTrash::new(&d), &fail_at(stage)));
+            assert!(
+                matches!(
+                    reason,
+                    KeepReason::Failed { .. } | KeepReason::TrashUnavailable { .. }
+                ),
+                "{stage:?}: {reason:?}"
+            );
+            assert_eq!(read(&d.inbox.join("a.jxl")), jxl, "{stage:?}");
+            assert_eq!(read(&d.inbox.join("a.jpg")), jpeg, "{stage:?}");
+            assert_eq!(temps_left(&d), Vec::<PathBuf>::new(), "{stage:?}");
+            assert!(!d.root.join(DAY).join("a.jxl").exists(), "{stage:?}");
+            assert!(!d.root.join(DAY).join("jpeg/a.jpg").exists(), "{stage:?}");
+            assert_photo_survives(&d, "a.jxl", &jxl);
+        }
+    }
+
+    #[test]
+    fn failure_while_placing_the_jxl_reports_a_mixed_state() {
+        let d = dirs();
+        let item = planned(&d, "a.jxl", Some("a.jpg"));
+        let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.jpg")));
+        let (reason, warnings) =
+            kept_reason(run(&d, &item, false, &NoTrash, &fail_at(Stage::PlaceJxl)));
+        assert!(matches!(reason, KeepReason::Failed { .. }), "{reason:?}");
+        assert!(
+            warnings.iter().any(|w| w.contains("only the new JPEG")),
+            "{warnings:?}"
+        );
+        assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
+        assert!(!d.root.join(DAY).join("a.jxl").exists());
+        assert_eq!(read(&d.inbox.join("a.jxl")), jxl);
+        assert_eq!(read(&d.inbox.join("a.jpg")), jpeg);
+        assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    /// 行き先に古い `A.JXL` と `jpeg/a.jpg` を置き、上書きとして計画された受け箱の `a.jxl`（対の JPEG つき）
+    fn overwrite_case(d: &Dirs) -> SortItem {
+        write(&d.root.join(DAY), "A.JXL", b"old jxl");
+        write(&d.root.join(DAY).join("jpeg"), "a.jpg", b"old jpeg");
+        let item = planned(d, "a.jxl", Some("a.jpg"));
+        assert!(
+            matches!(
+                item.action,
+                SortAction::Move {
+                    overwrite: true,
+                    ..
+                }
+            ),
+            "precondition: the plan is an overwrite"
+        );
+        item
+    }
+
+    #[test]
+    fn failure_after_trashing_only_the_old_jpeg_is_reported() {
+        let d = dirs();
+        let item = overwrite_case(&d);
+        let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.jpg")));
+        let (reason, warnings) =
+            kept_reason(run(&d, &item, true, &TestTrash::failing_on(&d, 2), &ok));
+        assert!(
+            matches!(reason, KeepReason::TrashUnavailable { .. }),
+            "{reason:?}"
+        );
+        assert_eq!(read(&d.trash.join("a.jpg")), b"old jpeg");
+        assert_eq!(read(&d.root.join(DAY).join("A.JXL")), b"old jxl");
+        assert!(
+            warnings.iter().any(|w| w.contains("only the old JXL")),
+            "{warnings:?}"
+        );
+        assert_eq!(read(&d.inbox.join("a.jxl")), jxl);
+        assert_eq!(read(&d.inbox.join("a.jpg")), jpeg);
+        assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    #[test]
+    fn failure_while_removing_from_the_inbox_is_a_warning() {
+        let d = dirs();
+        let item = planned(&d, "a.jxl", Some("a.jpg"));
+        let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.jpg")));
+        let (_, warnings) = moved(run(
+            &d,
+            &item,
+            false,
+            &NoTrash,
+            &fail_at(Stage::RemoveInbox),
+        ));
+        assert!(!warnings.is_empty());
+        assert_eq!(read(&d.root.join(DAY).join("a.jxl")), jxl);
+        assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
+        assert_eq!(read(&d.inbox.join("a.jxl")), jxl);
+        assert_eq!(read(&d.inbox.join("a.jpg")), jpeg);
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    #[test]
+    fn an_approved_overwrite_sends_both_old_versions_to_the_trash() {
+        let d = dirs();
+        let item = overwrite_case(&d);
+        let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.jpg")));
+        let (overwrote, _) = moved(run(&d, &item, true, &TestTrash::new(&d), &ok));
+        assert!(overwrote);
+        assert_eq!(read(&d.trash.join("A.JXL")), b"old jxl");
+        assert_eq!(read(&d.trash.join("a.jpg")), b"old jpeg");
+        assert_eq!(names_in(&d.root.join(DAY)), ["a.jxl", "jpeg"]);
+        assert_eq!(read(&d.root.join(DAY).join("a.jxl")), jxl);
+        assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    #[test]
+    fn an_overwrite_that_cannot_reach_the_trash_keeps_the_photo() {
+        let d = dirs();
+        let item = overwrite_case(&d);
+        let (jxl, jpeg) = (read(&d.inbox.join("a.jxl")), read(&d.inbox.join("a.jpg")));
+        let (reason, _) = kept_reason(run(&d, &item, true, &NoTrash, &ok));
+        assert!(
+            matches!(reason, KeepReason::TrashUnavailable { .. }),
+            "{reason:?}"
+        );
+        assert_eq!(names_in(&d.root.join(DAY)), ["A.JXL", "jpeg"]);
+        assert_eq!(read(&d.root.join(DAY).join("A.JXL")), b"old jxl");
+        assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), b"old jpeg");
+        assert_eq!(read(&d.inbox.join("a.jxl")), jxl);
+        assert_eq!(read(&d.inbox.join("a.jpg")), jpeg);
+        assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    #[test]
+    fn a_name_that_appears_in_the_destination_after_planning_is_not_overwritten() {
+        let d = dirs();
+        let item = planned(&d, "a.jxl", Some("a.jpg"));
+        assert!(
+            matches!(
+                item.action,
+                SortAction::Move {
+                    overwrite: false,
+                    ..
+                }
+            ),
+            "precondition: the plan is not an overwrite"
+        );
+        let jxl = read(&d.inbox.join("a.jxl"));
+        write(&d.root.join(DAY), "A.JXL", b"someone else");
+        // 承認があっても、計画で上書きでなかったものは上書きしない
+        let trash = TestTrash::new(&d);
+        let (reason, _) = kept_reason(run(&d, &item, true, &trash, &ok));
+        match reason {
+            KeepReason::Failed { message } => {
+                assert!(message.contains("appeared in the destination"), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(names_in(&d.root.join(DAY)), ["A.JXL", "jpeg"]);
+        assert_eq!(read(&d.root.join(DAY).join("A.JXL")), b"someone else");
+        assert_eq!(names_in(&d.trash), Vec::<String>::new());
+        assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
+        assert_eq!(read(&d.inbox.join("a.jxl")), jxl);
+        assert_photo_survives(&d, "a.jxl", &jxl);
+    }
+
+    #[test]
+    fn the_copy_check_tells_apart_files_of_the_same_length() {
+        let d = dirs();
+        let big: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+        let mut late = big.clone();
+        *late.last_mut().unwrap() ^= 1;
+        let [a, b, c, short] = ["a", "b", "c", "short"].map(|n| d.inbox.join(n));
+        fs::write(&a, &big).unwrap();
+        fs::write(&b, &big).unwrap();
+        fs::write(&c, &late).unwrap();
+        fs::write(&short, &big[..big.len() - 1]).unwrap();
+        // 前提: 同じ中身なら同じと判定する
+        assert!(same_bytes(&a, &b).unwrap());
+        // 読み込みの区切りを越えた最後の 1 バイトだけ違う
+        assert!(!same_bytes(&a, &c).unwrap());
+        assert!(!same_bytes(&a, &short).unwrap());
+    }
+
+    #[test]
+    fn names_with_japanese_and_spaces_are_moved_intact() {
+        let d = dirs();
+        let item = planned(&d, "夜景 01.jxl", Some("夜景 01.JPG"));
+        let (jxl, jpeg) = (
+            read(&d.inbox.join("夜景 01.jxl")),
+            read(&d.inbox.join("夜景 01.JPG")),
+        );
+        moved(run(&d, &item, false, &NoTrash, &ok));
+        assert_eq!(read(&d.root.join(DAY).join("夜景 01.jxl")), jxl);
+        assert_eq!(read(&d.root.join(DAY).join("jpeg/夜景 01.jpg")), jpeg);
+        assert_eq!(names_in(&d.inbox), Vec::<String>::new());
+        assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
+        assert_photo_survives(&d, "夜景 01.jxl", &jxl);
+    }
+}
