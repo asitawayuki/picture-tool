@@ -14,7 +14,7 @@ use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
-const TMP_SUFFIX: &str = ".picture-tool-tmp";
+pub(super) const TMP_SUFFIX: &str = ".picture-tool-tmp";
 
 pub(crate) trait Discard: Sync {
     /// 上書きの前に、そのフォルダーで古い版をゴミ箱へ送れるか確かめる（Task 7 の OS 実装は Windows でだけ試す）

@@ -14,13 +14,14 @@
 //! | base64 出力（GUI 用） | [`generate_thumbnail_base64`], [`generate_full_image_base64`], [`generate_exif_frame_preview_base64`]（下地は [`ExifFramePreviewSource`]） |
 //! | Exif フレーム | [`exif_frame::render_exif_frame`], [`exif_frame::AssetDirs`], [`exif_frame::ExifAssets`], [`exif_frame::preset`] |
 //! | メタデータ編集 | [`metadata::read_metadata`], [`metadata::write_metadata`], [`metadata::EditableMetadata`] |
+//! | 撮影日での振り分け | [`sort::plan_sort`]（計画。何も書かない）→ [`sort::execute_sort`]（実行。古い版は OS のゴミ箱へ。[`ProgressCallback`] で進捗とキャンセル）, [`sort::SortConfig`], [`sort::SortReport`] |
 //! | 定数・型 | [`Cancelled`]（着手前にキャンセルされた印のエラー型）, [`THUMBNAIL_MAX_DIMENSION`] |
 //!
 //! # 呼び出し側が守ること
 //!
 //! - **画像を開く公開関数はメモリ予算を借りる**（spec 2026-10-28。[`process_image`]・[`process_batch`]・
 //!   [`open_image_oriented`]・[`generate_thumbnail_base64`]・[`generate_full_image_base64`]・
-//!   [`ExifFramePreviewSource::load`]）。**予算待ちで呼び出し元のスレッドが止まることがある。**
+//!   [`ExifFramePreviewSource::load`]・[`sort::execute_sort`]）。**予算待ちで呼び出し元のスレッドが止まることがある。**
 //!   予算は物理メモリの半分で、プロセス全体で 1 つ。上限（物理メモリの 3/4）を超える 1 枚は
 //!   `OverMemoryLimit` の `Err` になる
 //!

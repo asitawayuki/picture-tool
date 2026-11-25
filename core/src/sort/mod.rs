@@ -10,15 +10,14 @@
 //! 名前の衝突も大文字小文字を区別せずに判定する。
 
 mod date;
-// Task 7（実行側）が使うまで本番コードに使い手がない。Task 7 で外す
-#[cfg_attr(not(test), allow(dead_code))]
 mod jpeg;
+mod run;
 mod scan;
-// Task 7（実行側）が使うまで本番コードに使い手がない。Task 7 で外す
-#[cfg_attr(not(test), allow(dead_code))]
 mod transfer;
-/// 計測用の入り口（`lib.rs` の `write_distribution_jpeg_for_measure`）だけが使う。Task 7 で実行側へ繋ぐ
+mod trash;
+/// 計測用の入り口（`lib.rs` の `write_distribution_jpeg_for_measure`）
 pub(crate) use jpeg::write_distribution_jpeg;
+pub use run::{KeptPhoto, MovedPhoto, SortReport, execute_sort};
 #[cfg(test)]
 pub(crate) mod test_jxl;
 
