@@ -35,7 +35,7 @@ impl JpegBytes {
         self.chunks.iter().map(Vec::as_slice)
     }
 
-    /// 1 本の `Vec` にまとめる（塊の分だけ一時的に二重に持つ）
+    /// 1 本の `Vec` にまとめる（まとめ終えるまで、全体を一時的に二重に持つ）
     pub(crate) fn into_vec(self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.len());
         for chunk in &self.chunks {

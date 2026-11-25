@@ -12,9 +12,6 @@ export function createGrantStore() {
   let roots = $state<string[]>([]);
 
   return {
-    get roots() {
-      return roots;
-    },
     allows(path: string): boolean {
       return anyAllows(roots, path);
     },

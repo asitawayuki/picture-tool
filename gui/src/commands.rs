@@ -14,7 +14,9 @@ use tauri_plugin_store::StoreExt;
 /// 各コマンドはこの関数を通したパスだけを触る。理由は `security` モジュール参照。
 ///
 /// フォルダーツリーの子を返す。**ファイルは返さない**（ツリーが使わない）。
-#[tauri::command]
+// `async` を付けないコマンドはメインスレッドで走る。応答しないネットワーク
+// ドライブを開くとウィンドウごと固まるので、ファイルを触るものはスレッドプールへ回す
+#[tauri::command(async)]
 pub fn list_directory(path: String) -> Result<Vec<FolderEntry>, String> {
     let dir = security::existing_dir(&path)?;
 
@@ -54,7 +56,7 @@ pub fn list_directory(path: String) -> Result<Vec<FolderEntry>, String> {
     Ok(entries)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_drives() -> Result<Vec<String>, String> {
     #[cfg(target_os = "windows")]
     {
@@ -518,7 +520,7 @@ fn confirm_delete_originals(app_handle: &tauri::AppHandle, inputs: &[PathBuf]) -
 const FAVORITES_STORE: &str = "favorites.json";
 const FAVORITES_KEY: &str = "favorites";
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_favorites(app_handle: tauri::AppHandle) -> Result<Vec<String>, String> {
     let store = app_handle
         .store(FAVORITES_STORE)
@@ -533,7 +535,7 @@ pub fn load_favorites(app_handle: tauri::AppHandle) -> Result<Vec<String>, Strin
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_favorites(app_handle: tauri::AppHandle, favorites: Vec<String>) -> Result<(), String> {
     // 保存するのは実在するディレクトリの実体パスだけ。
     let validated: Vec<String> = favorites
@@ -679,8 +681,8 @@ pub async fn list_available_fonts() -> Result<Vec<FontInfo>, String> {
 ///
 /// **受け入れる集合を `security::readable_font` と一致させること。** GUI からフォントを
 /// 選ぶ経路はこの一覧しか無いので、ここに出ないフォントは事実上使えない。逆にここに
-/// 出るのに `readable_font` が弾くと「選べるのに保存できない」になる。拡張子の大小を
-/// 区別しないのと、ディレクトリを除くのはそのため（`security` 側は `is_file` を見ている）。
+/// 出るのに `readable_font` が弾くと「選べるのに保存できない」になる。拡張子を
+/// `security` と同じ判定で見るのと、ディレクトリを除くのはそのため（`security` 側は `is_file` を見ている）。
 ///
 /// 並び順は表示名で固定する。`read_dir` の順序は保証が無く、起動のたびに
 /// ドロップダウンの並びが変わる。
@@ -691,11 +693,7 @@ fn scan_user_fonts(dir: &Path) -> Vec<FontInfo> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.is_file())
-        .filter(|path| {
-            path.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
-        })
+        .filter(|path| security::has_font_extension(path))
         .map(|path| FontInfo {
             display_name: format!(
                 "User: {}",

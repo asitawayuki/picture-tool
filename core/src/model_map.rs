@@ -70,11 +70,12 @@ impl ModelMap {
     }
 
     fn merge(&mut self, json: ModelMapJson) -> Result<()> {
-        for (make, entry) in json.logo_match {
+        // 検証をすべて済ませてから反映する。途中で反映すると、拒否したマップの
+        // 前半だけが効いたまま `Err` を返すことになる
+        for (make, entry) in &json.logo_match {
             validate_asset_filename(&entry.maker).with_context(|| {
                 format!("logo_match[{:?}].maker is not a usable filename", make)
             })?;
-            self.logo_match.insert(normalize_maker_key(&make), entry);
         }
         for rule in &json.lens_brand_match {
             // 空パターンは `contains` で全レンズにマッチしてしまう
@@ -89,6 +90,9 @@ impl ModelMap {
                     rule.pattern
                 )
             })?;
+        }
+        for (make, entry) in json.logo_match {
+            self.logo_match.insert(normalize_maker_key(&make), entry);
         }
         // 後から与えたルールを先に評価する（カスタムがバンドルを上書きできる）
         let mut merged = json.lens_brand_match;
@@ -300,5 +304,42 @@ mod tests {
         }
         assert!(validate_asset_filename("sony.svg").is_ok());
         assert!(validate_asset_filename("gmaster_light.png").is_ok());
+    }
+
+    /// 仕様: 拒否したカスタムマップは**何も**効かせない。呼び出し側は
+    /// 「Ignoring custom model map」と警告するので、一部だけ効くと警告が嘘になる。
+    #[test]
+    fn a_rejected_custom_map_changes_nothing() {
+        // 不正なのはレンズ側だけ。メーカー側は単体なら受け付けられる内容
+        let mut map = bundled();
+        let err = map.merge_custom(
+            r#"{
+                "logo_match": {
+                    "CustomMaker": { "maker": "custom.svg" },
+                    "SONY": { "maker": "replaced.svg" }
+                },
+                "lens_brand_match": [
+                    { "pattern": "", "match_type": "contains", "logo": "gmaster.png" }
+                ]
+            }"#,
+        );
+        assert!(err.is_err(), "前提: このマップは拒否される");
+        assert!(map.maker_logo("CustomMaker").is_none());
+        assert_eq!(map.maker_logo("SONY").unwrap().maker, "sony.svg");
+
+        // 不正なのはメーカー側の 1 件だけ。残りの正当なメーカーも効かせない
+        let mut map = bundled();
+        let err = map.merge_custom(
+            r#"{ "logo_match": {
+                "MakerA": { "maker": "a.svg" },
+                "MakerB": { "maker": "b.svg" },
+                "MakerC": { "maker": "c.svg" },
+                "Evil": { "maker": "../evil.svg" }
+            } }"#,
+        );
+        assert!(err.is_err(), "前提: このマップは拒否される");
+        for make in ["MakerA", "MakerB", "MakerC"] {
+            assert!(map.maker_logo(make).is_none(), "{make} が効いている");
+        }
     }
 }

@@ -15,6 +15,7 @@
   let loading = $state(false);
 
   let debounceTimer: ReturnType<typeof setTimeout>;
+  let requestToken = 0;
   /** プレビューは設定を触るたびに再生成されるため、同じ警告を毎回出さないよう記録する */
   const reportedWarnings = new Set<string>();
 
@@ -32,9 +33,13 @@
     // 300ms がそれに当たる）
     loading = true;
     clearTimeout(debounceTimer);
+    // 設定を変えるたびに進める。応答は依頼した順に返るとは限らないので、
+    // 最新の依頼の応答だけを画面に入れる
+    const token = ++requestToken;
     debounceTimer = setTimeout(async () => {
       try {
         const preview = await renderExifFramePreview(path, snapshot, bg);
+        if (token !== requestToken) return;
         src = preview.data_url;
         // アセット由来の警告（カスタム model_map の不備など）は返ってくるので
         // 従来どおり toast する。フレーム描画由来の警告は Rust 側で捨てている
@@ -45,9 +50,10 @@
           toast.error(warning);
         }
       } catch (e) {
+        if (token !== requestToken) return;
         toast.error(`プレビューの生成に失敗しました: ${describeError(e)}`);
       } finally {
-        loading = false;
+        if (token === requestToken) loading = false;
       }
     }, 300);
     return () => clearTimeout(debounceTimer);

@@ -79,19 +79,6 @@ export function computeVisibleRange(
     };
   }
 
-  // 初回描画で幅が 0 の瞬間は行高も 0 になる。割り算を避けて全件描く
-  // （次のフレームで正しい幅が来て縮む）
-  if (!Number.isFinite(rowHeight) || rowHeight <= 0) {
-    return {
-      firstRow: 0,
-      lastRow: totalRows - 1,
-      startIndex: 0,
-      endIndex: itemCount - 1,
-      paddingTop: 0,
-      paddingBottom: 0,
-    };
-  }
-
   // 末尾を超えた scrollTop でも firstRow が最終行を追い越さないよう抑える。
   // 列数を増やすと総高が縮み、要素側が clamp されるまでの 1 フレームだけ
   // 古い scrollTop が残る。抑えないと paddingTop が総高を超えて画面が飛ぶ

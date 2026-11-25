@@ -390,8 +390,8 @@ fn write_inner(path: &Path, values: &EditableMetadata) -> Result<Vec<String>> {
 /// XMP パケットは **`little_exif` を通す前の原本から**取り出す。順序を逆にすると、
 /// EXIF の書き込みが XMP セグメントに何をするかに依存してしまう。
 fn build(original: &[u8], values: &EditableMetadata) -> Result<Vec<u8>> {
-    // 写真 1 枚が数十 MB になりうるので、原本の複製は 2 つに抑える
-    // （`buffer` は Exif の書き込み先を兼ねる）
+    // 写真 1 枚が数十 MB になりうる。ここで作る原本の複製は `buffer`（Exif の
+    // 書き込み先を兼ねる）と `jpeg` の 2 つで、戻り値の `to_vec` がもう 1 つ足す
     let mut buffer = original.to_vec();
     let jpeg = Jpeg::from_bytes(Bytes::from(original.to_vec())).context("JPEG として読めません")?;
     let packet = match xmp::extract(&jpeg)
@@ -942,6 +942,37 @@ mod tests {
                 read.warnings
             );
         }
+    }
+
+    /// 除外（`xmp:Rating="-1"`）の付いた写真に題だけを保存しても、除外が残り、
+    /// 保存後の読み戻し検証（食い違い警告を含む）も通ること
+    #[test]
+    fn saving_a_title_keeps_a_rejection_set_by_another_app() {
+        let (_dir, path) = scratch("exif-only.jpg");
+        let bytes = std::fs::read(&path).unwrap();
+        let mut jpeg = Jpeg::from_bytes(Bytes::from(bytes)).unwrap();
+        xmp::install(
+            &mut jpeg,
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="-1"/></rdf:RDF></x:xmpmeta>"#,
+        )
+        .unwrap();
+        std::fs::write(&path, jpeg.encoder().bytes()).unwrap();
+        assert!(sides(&path).1.rejected, "前提条件: 除外が付いている");
+
+        let warnings = write_metadata(
+            &path,
+            &EditableMetadata {
+                title: Some("夕暮れの港".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(sides(&path).1.rejected, "除外が消えた");
+        let read = read_metadata(&path).unwrap();
+        assert_eq!(read.metadata.title.as_deref(), Some("夕暮れの港"));
+        assert_eq!(read.metadata.rating, None);
     }
 
     /// 一時ファイルが残らないこと。残ると次回の書き込みで衝突しうる

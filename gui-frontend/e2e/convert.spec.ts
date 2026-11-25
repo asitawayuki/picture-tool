@@ -173,3 +173,49 @@ test.describe("変換パネル", () => {
     await expect(dialog.getByRole("button", { name: "キャンセル" })).toBeFocused();
   });
 });
+
+test.describe("変換の後の一覧", () => {
+  /**
+   * 変換は一覧の中身を変える（元ファイルを消す設定なら減り、出力先が同じ
+   * フォルダーなら増える）。結果を閉じたら一覧を読み直し、もう無い写真を
+   * 一覧にも選択にも残さない。
+   */
+  test("結果を閉じると一覧を読み直し、消えた写真を選択から外す", async ({ page }) => {
+    await installTauriStub(page, { imageCount: 12 });
+    // 変換した 1 枚目のファイルが、変換の後は一覧に出てこなくなる（元ファイルの削除）
+    await page.addInitScript(() => {
+      const internals = (window as any).__TAURI_INTERNALS__;
+      const original = internals.invoke.bind(internals);
+      let deleted: string | null = null;
+      internals.invoke = async (cmd: string, args: any) => {
+        const value = await original(cmd, args);
+        if (cmd === "process_images") deleted = args.files[0];
+        if (cmd === "list_images") {
+          return (value as { path: string }[]).filter((img) => img.path !== deleted);
+        }
+        return value;
+      };
+    });
+    await clearStorageOnce(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "photos", exact: false }).first().click();
+
+    const grid = page.getByRole("listbox", { name: "写真" });
+    await grid.getByRole("option", { name: /photo-0000/ }).click();
+    await grid.getByRole("option", { name: /photo-0001/ }).click();
+    await page.getByRole("button", { name: "フォルダーを選択..." }).click();
+    await page.getByRole("button", { name: "2 枚を変換" }).click();
+
+    const dialog = page.getByRole("dialog", { name: "変換結果" });
+    await expect(dialog).toBeVisible();
+    // 前提条件: 閉じる前は、消えたはずの写真がまだ一覧にある
+    await expect(grid.getByRole("option", { name: /photo-0000/ })).toHaveCount(1);
+    // 「閉じる」は見出しの × と下端のボタンの 2 つある。どちらでも同じ
+    await dialog.getByRole("button", { name: "閉じる" }).last().click();
+
+    await expect(grid.getByRole("option", { name: /photo-0000/ })).toHaveCount(0);
+    // 残っている写真は一覧にも選択にも残る
+    await expect(grid.getByRole("option", { name: /photo-0001/ })).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "1 枚を変換" })).toBeVisible();
+  });
+});

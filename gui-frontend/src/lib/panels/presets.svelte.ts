@@ -1,6 +1,7 @@
 import { deletePreset, listPresets, savePreset } from "../api";
 import { describeError, toast } from "../toasts.svelte";
 import type { ExifFrameConfig } from "../types";
+import { BUNDLED_PRESET_NAME } from "./frameDraft.svelte";
 
 /**
  * Exif フレームのプリセット一覧の唯一の保持者。
@@ -8,14 +9,14 @@ import type { ExifFrameConfig } from "../types";
  */
 export function createPresetStore() {
   let presets = $state<ExifFrameConfig[]>([]);
-  let selectedName = $state("default");
+  let selectedName = $state(BUNDLED_PRESET_NAME);
 
   async function reload() {
     try {
       presets = await listPresets();
       // 選択中のプリセットが消えていたら先頭へ落とす
       if (!presets.some((p) => p.name === selectedName)) {
-        selectedName = presets[0]?.name ?? "default";
+        selectedName = presets[0]?.name ?? BUNDLED_PRESET_NAME;
       }
     } catch (e) {
       toast.error(`プリセットの読み込みに失敗しました: ${describeError(e)}`);

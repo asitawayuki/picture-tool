@@ -156,13 +156,16 @@ describe("computeVisibleRange", () => {
     expect(r.paddingBottom).toBe(0);
   });
 
-  test("行高が 0 になっても無限ループや NaN を出さない", () => {
-    // 初回描画で clientWidth が 0 の瞬間に通る経路
+  test("幅も高さも 0 の初回描画でも、要素の範囲内の空でない範囲を返す", () => {
+    // 初回描画で clientWidth / clientHeight がまだ 0 の瞬間。
+    // NaN や範囲外の index を返すと、描画側が 1 枚も描かないか存在しない要素を引く
     const zero = computeGridMetrics(0, 0, 100);
     const r = computeVisibleRange(zero, 0, 0, 100);
-    expect(Number.isFinite(r.startIndex)).toBe(true);
-    expect(Number.isFinite(r.endIndex)).toBe(true);
-    expect(r.endIndex).toBeGreaterThanOrEqual(-1);
+    expect(r.startIndex).toBe(0);
+    expect(r.endIndex).toBeGreaterThanOrEqual(r.startIndex);
+    expect(r.endIndex).toBeLessThanOrEqual(99);
+    expect(r.paddingTop).toBe(0);
+    expect(Number.isFinite(r.paddingBottom)).toBe(true);
   });
 });
 

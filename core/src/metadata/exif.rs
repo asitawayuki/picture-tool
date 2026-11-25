@@ -140,9 +140,22 @@ fn encode_user_comment(text: &str, endian: &Endian) -> Vec<u8> {
     out
 }
 
+/// `UserComment` があり、その識別子が [`decode_user_comment`] の読める種類でない
+fn has_undecodable_user_comment(meta: &Metadata) -> bool {
+    meta.get_tag_by_hex(USER_COMMENT, Some(ExifTagGroup::EXIF))
+        .next()
+        .is_some_and(|tag| match tag {
+            ExifTag::UserComment(bytes) => bytes
+                .first_chunk::<8>()
+                .is_some_and(|id| id != ID_UNICODE && id != ID_ASCII),
+            _ => false,
+        })
+}
+
 /// EXIF 側の 5 箇所を、`values` の内容で置き換える。
 ///
 /// `None` の項目は**タグごと削除する**（空文字のタグを残さない）。
+/// 例外は読めなかった `UserComment` で、コメントが `None` でも残す。
 pub(super) fn apply(meta: &mut Metadata, values: &EditableMetadata) {
     let endian = meta.get_endian();
 
@@ -185,7 +198,11 @@ pub(super) fn apply(meta: &mut Metadata, values: &EditableMetadata) {
         }
         _ => {
             meta.remove_tag_by_hex_group(XP_COMMENT, ExifTagGroup::GENERIC);
-            meta.remove_tag_by_hex_group(USER_COMMENT, ExifTagGroup::EXIF);
+            // 識別子が未知で読めなかった `UserComment`（JIS など）は残す。欄に
+            // 表示できていないので、空欄のままの保存は「消す」という意思ではない
+            if !has_undecodable_user_comment(meta) {
+                meta.remove_tag_by_hex_group(USER_COMMENT, ExifTagGroup::EXIF);
+            }
         }
     }
 
@@ -422,6 +439,71 @@ mod tests {
     fn user_comment_rejects_an_unknown_identifier() {
         let bytes = b"\0\0\0\0\0\0\0\0hello".to_vec();
         assert_eq!(decode_user_comment(&bytes, &Endian::Little), None);
+    }
+
+    fn user_comment_bytes(meta: &Metadata) -> Option<Vec<u8>> {
+        meta.get_tag_by_hex(USER_COMMENT, Some(ExifTagGroup::EXIF))
+            .next()
+            .and_then(|tag| match tag {
+                ExifTag::UserComment(bytes) => Some(bytes.clone()),
+                _ => None,
+            })
+    }
+
+    /// 仕様: 欄が空のままの保存で消してよいのは、欄に表示できた値だけ。
+    /// 読めなかったコメント（JIS など）は利用者に見えていないので、空欄は
+    /// 「消す」という意思ではない
+    #[test]
+    fn an_unreadable_user_comment_survives_a_save_that_leaves_the_comment_empty() {
+        let mut jis = b"JIS\0\0\0\0\0".to_vec();
+        jis.extend_from_slice(&[0x39, 0x41, 0x24, 0x4E]);
+        let mut meta = Metadata::new();
+        meta.set_tag(ExifTag::UserComment(jis.clone()));
+        assert!(
+            read(&meta).comment_user.is_none(),
+            "前提: このコメントは読めない"
+        );
+
+        apply(
+            &mut meta,
+            &EditableMetadata {
+                rating: Some(3),
+                ..Default::default()
+            },
+        );
+        assert_eq!(user_comment_bytes(&meta), Some(jis));
+    }
+
+    /// 上の対照。読めて表示できたコメントは、空欄で保存すれば消える
+    #[test]
+    fn a_readable_user_comment_is_removed_by_a_save_that_leaves_the_comment_empty() {
+        let mut meta = Metadata::new();
+        apply(
+            &mut meta,
+            &EditableMetadata {
+                comment: Some("hello".into()),
+                ..Default::default()
+            },
+        );
+        assert!(user_comment_bytes(&meta).is_some(), "前提: コメントがある");
+
+        apply(&mut meta, &EditableMetadata::default());
+        assert_eq!(user_comment_bytes(&meta), None);
+    }
+
+    /// 読めなかったコメントでも、利用者が新しく書いたなら置き換える
+    #[test]
+    fn a_new_comment_replaces_an_unreadable_user_comment() {
+        let mut meta = Metadata::new();
+        meta.set_tag(ExifTag::UserComment(b"JIS\0\0\0\0\0\x39\x41".to_vec()));
+        apply(
+            &mut meta,
+            &EditableMetadata {
+                comment: Some("新しい".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(read(&meta).comment_user.as_deref(), Some("新しい"));
     }
 
     /// **読み取りは前後の空白を落とす。**

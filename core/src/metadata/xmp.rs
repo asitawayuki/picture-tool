@@ -40,6 +40,9 @@ pub(super) struct XmpSide {
     pub description: Option<String>,
     /// `xmp:Rating`（0〜5）。0 と -1（rejected）は `None` に落とす
     pub rating: Option<u8>,
+    /// `xmp:Rating` が -1（rejected）。★としては未評価と同じ `None` だが、
+    /// 保存時に消さないよう区別して持つ（`patch` 参照）
+    pub rejected: bool,
     pub ms_rating_percent: Option<u16>,
 }
 
@@ -47,7 +50,10 @@ impl XmpSide {
     /// 4 プロパティなら対応するフィールドへ入れる（要素のテキストも属性の値も同じ規則）
     fn assign(&mut self, uri: &[u8], local: &[u8], text: &str) {
         match (uri, local) {
-            (u, b"Rating") if u == NS_XMP.as_bytes() => self.rating = parse_stars(text),
+            (u, b"Rating") if u == NS_XMP.as_bytes() => {
+                self.rating = parse_stars(text);
+                self.rejected = is_rejected(text);
+            }
             (u, b"Rating") if u == NS_MS_PHOTO.as_bytes() => {
                 self.ms_rating_percent = text.trim().parse().ok()
             }
@@ -105,6 +111,13 @@ fn parse_stars(text: &str) -> Option<u8> {
     let value: f64 = text.trim().parse().ok()?;
     let rounded = value.round();
     (1.0..=5.0).contains(&rounded).then_some(rounded as u8)
+}
+
+/// `xmp:Rating` が -1（rejected）か。XMP の仕様で負の値は -1 だけが定義されている
+fn is_rejected(text: &str) -> bool {
+    text.trim()
+        .parse::<f64>()
+        .is_ok_and(|value| value.round() == -1.0)
 }
 
 /// **読み取りも `patch` と同じ深さの規則に従う。** 4 プロパティとみなすのは
@@ -271,6 +284,10 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
         return Ok(new_packet(values));
     }
 
+    // **★を付けない保存では、他アプリが付けた除外（`xmp:Rating="-1"`）を残す。**
+    // UI は除外を表示も編集もできない（読むと★なしになる）ので、★が空のままの
+    // 保存は「除外を外す」意思ではない。★を付けたときだけ★で置き換える
+    let keep_rejection = !matches!(values.rating, Some(1..=5)) && read(packet)?.rejected;
     let mut reader = NsReader::from_str(packet);
     let mut writer = Writer::new(Vec::new());
     let mut stack: Vec<Frame> = Vec::new();
@@ -303,7 +320,7 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
                         None => writer.write_event(Event::Start(start.clone()))?,
                     }
                     if !injected {
-                        write_properties(&mut writer, values)?;
+                        write_properties(&mut writer, values, keep_rejection)?;
                         injected = true;
                     }
                     stack.push(frame);
@@ -330,7 +347,7 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
                         // 空要素のままでは子を持てないので Start + 子 + End に開く
                         let end = tag.to_end().into_owned();
                         writer.write_event(Event::Start(tag))?;
-                        write_properties(&mut writer, values)?;
+                        write_properties(&mut writer, values, keep_rejection)?;
                         writer.write_event(Event::End(end))?;
                         injected = true;
                     }
@@ -406,8 +423,9 @@ fn strip_owned_attributes(
 fn write_properties<W: std::io::Write>(
     writer: &mut Writer<W>,
     values: &EditableMetadata,
+    keep_rejection: bool,
 ) -> Result<()> {
-    let xml = properties_xml(values);
+    let xml = properties_xml(values, keep_rejection);
     if xml.is_empty() {
         return Ok(());
     }
@@ -417,8 +435,14 @@ fn write_properties<W: std::io::Write>(
     Ok(())
 }
 
-fn properties_xml(values: &EditableMetadata) -> String {
+fn properties_xml(values: &EditableMetadata, keep_rejection: bool) -> String {
     let mut out = String::new();
+    if keep_rejection {
+        // MicrosoftPhoto:Rating には除外に当たる値が無いので xmp:Rating だけ
+        out.push_str(&format!(
+            r#"<xmp:Rating xmlns:xmp="{NS_XMP}">-1</xmp:Rating>"#
+        ));
+    }
     if let Some(stars @ 1..=5) = values.rating {
         out.push_str(&format!(
             r#"<xmp:Rating xmlns:xmp="{NS_XMP}">{stars}</xmp:Rating>"#
@@ -468,7 +492,7 @@ pub(super) fn new_packet(values: &EditableMetadata) -> String {
 <rdf:RDF xmlns:rdf=\"{NS_RDF}\">\
 <rdf:Description rdf:about=\"\">{}</rdf:Description>\
 </rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>",
-        properties_xml(values)
+        properties_xml(values, false)
     )
 }
 
@@ -634,6 +658,97 @@ mod tests {
             );
             assert_eq!(read(&packet).unwrap().rating, None, "xmp:Rating={}", value);
         }
+    }
+
+    /// `xmp:Rating` の -1（Lightroom などの「除外」）を表す 2 つの書き方
+    const REJECTED_ATTRIBUTE: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    xmp:Rating="-1" crs:Exposure2012="+0.35"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    const REJECTED_ELEMENT: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+   <xmp:Rating>-1</xmp:Rating>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+
+    /// ★は「未評価」と同じく `None` だが、除外の印は 0（未評価）と区別して読む
+    #[test]
+    fn only_minus_one_reads_as_rejected() {
+        for (value, rejected) in [("-1", true), ("0", false), ("3", false)] {
+            let packet = format!(
+                r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="{}"/>
+ </rdf:RDF>"#,
+                value
+            );
+            assert_eq!(
+                read(&packet).unwrap().rejected,
+                rejected,
+                "xmp:Rating={}",
+                value
+            );
+        }
+    }
+
+    /// **★を付けずに保存しても、他アプリが付けた除外の印は消えない。**
+    /// UI は除外を表示も編集もできないので、★が空のままの保存は「除外を外す」意思ではない
+    #[test]
+    fn a_rejection_survives_a_save_without_stars() {
+        for (label, packet) in [
+            ("属性形式", REJECTED_ATTRIBUTE),
+            ("要素形式", REJECTED_ELEMENT),
+        ] {
+            assert!(read(packet).unwrap().rejected, "前提条件: {label}");
+
+            let patched = patch(
+                packet,
+                &EditableMetadata {
+                    title: Some("夕暮れの港".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+            let side = read(&patched).unwrap();
+            assert!(side.rejected, "{label} の除外が消えた:\n{patched}");
+            assert_eq!(side.rating, None, "{label}");
+            assert_eq!(side.title.as_deref(), Some("夕暮れの港"), "{label}");
+        }
+        // 属性形式の他名前空間の値は残る
+        let patched = patch(REJECTED_ATTRIBUTE, &EditableMetadata::default()).unwrap();
+        assert!(patched.contains("crs:Exposure2012=\"+0.35\""), "{patched}");
+    }
+
+    /// 除外でない写真（★4）を★なしで保存しても、除外にはならない
+    #[test]
+    fn clearing_stars_does_not_turn_into_a_rejection() {
+        assert_eq!(read(ELEMENT_FORM).unwrap().rating, Some(4)); // 前提条件
+        let patched = patch(ELEMENT_FORM, &EditableMetadata::default()).unwrap();
+        assert!(!read(&patched).unwrap().rejected, "{patched}");
+        assert!(!patched.contains("xmp:Rating"), "{patched}");
+    }
+
+    /// ★を付けて保存したら、除外は★に置き換わる（両方は残さない）
+    #[test]
+    fn giving_stars_replaces_a_rejection() {
+        let patched = patch(
+            REJECTED_ATTRIBUTE,
+            &EditableMetadata {
+                rating: Some(3),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let side = read(&patched).unwrap();
+        assert_eq!(side.rating, Some(3));
+        assert!(!side.rejected, "除外の印が残っている:\n{patched}");
+        assert_eq!(patched.matches("xmp:Rating").count(), 2, "{patched}"); // 開始タグと終了タグの 1 組だけ
     }
 
     /// `xml:lang` の付いていない `rdf:li` しかない場合も拾う
