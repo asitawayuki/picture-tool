@@ -7,19 +7,23 @@
   interface Props {
     progress: ProgressPayload | null;
     onCancel: () => void;
+    /** ダイアログの見出し。振り分けも同じ部品を使う */
+    title?: string;
+    /** 進捗バーの読み上げ名 */
+    label?: string;
   }
 
-  let { progress, onCancel }: Props = $props();
+  let { progress, onCancel, title = "変換中...", label = "変換の進捗" }: Props = $props();
 </script>
 
 {#if progress}
   <!-- 変換中は Esc や scrim クリックで閉じさせない。閉じても処理は止まらず、
        進捗の見えない状態になるだけなので -->
-  <Dialog title="変換中..." dismissible={false} onClose={onCancel}>
+  <Dialog {title} dismissible={false} onClose={onCancel}>
     <LinearProgress
       value={progress.total > 0 ? progress.current : null}
       max={progress.total}
-      label="変換の進捗"
+      {label}
     />
     <div class="info">
       <span>{progress.current} / {progress.total}</span>

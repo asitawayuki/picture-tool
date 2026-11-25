@@ -1,0 +1,108 @@
+<script lang="ts">
+  import Button from "../ui/Button.svelte";
+  import Card from "../ui/Card.svelte";
+  import Dialog from "../ui/Dialog.svelte";
+  import type { SortReport } from "../types";
+  import { keepReasonLabel } from "./sortLabels";
+
+  interface Props {
+    report: SortReport;
+    onClose: () => void;
+  }
+
+  let { report, onClose }: Props = $props();
+
+  let overwrote = $derived(report.moved.filter((m) => m.overwrote).length);
+
+  /** 写真ごとの警告と全体の警告をまとめる */
+  let warnings = $derived([
+    ...report.warnings.map((message) => ({ file: "", message })),
+    ...report.moved.flatMap((m) => m.warnings.map((message) => ({ file: m.jxl_name, message }))),
+    ...report.kept.flatMap((k) => k.warnings.map((message) => ({ file: k.jxl_name, message }))),
+  ]);
+
+  let hasIssues = $derived(
+    report.kept.length > 0 || report.not_started.length > 0 || warnings.length > 0
+  );
+</script>
+
+<Dialog title="振り分け結果" onClose={onClose}>
+  <p class="headline">
+    {report.moved.length} 枚を振り分けました{#if overwrote > 0}（うち上書き {overwrote} 枚）{/if}
+  </p>
+
+  {#if !hasIssues}
+    <p class="all-ok">受け箱に残った写真はありません。</p>
+  {/if}
+
+  <div class="sections">
+    {#if report.kept.length > 0}
+      <Card level={1} title="受け箱に残った写真 ({report.kept.length})">
+        <ul>
+          {#each report.kept as k (k.jxl_name)}
+            <li>{k.jxl_name} — {keepReasonLabel(k.reason)}</li>
+          {/each}
+        </ul>
+      </Card>
+    {/if}
+
+    {#if report.not_started.length > 0}
+      <Card level={1} title="キャンセルにより未着手 ({report.not_started.length})">
+        <p class="note">受け箱に元のまま残っています。</p>
+        <ul>
+          {#each report.not_started as name (name)}
+            <li>{name}</li>
+          {/each}
+        </ul>
+      </Card>
+    {/if}
+
+    {#if warnings.length > 0}
+      <Card level={1} title="警告 ({warnings.length})">
+        <ul>
+          {#each warnings as w, i (i)}
+            <li>{w.file ? `${w.file} — ` : ""}{w.message}</li>
+          {/each}
+        </ul>
+      </Card>
+    {/if}
+  </div>
+
+  {#snippet actions()}
+    <Button variant="filled" onclick={onClose}>閉じる</Button>
+  {/snippet}
+</Dialog>
+
+<style>
+  .headline {
+    margin: 0 0 var(--space-4);
+    font: var(--md-sys-typescale-title-md);
+  }
+
+  .all-ok {
+    margin: 0;
+  }
+
+  .sections {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  ul {
+    margin: 0;
+    padding-left: var(--space-5);
+  }
+
+  li {
+    font: var(--md-sys-typescale-body-sm);
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+
+  .note {
+    margin: 0 0 var(--space-2);
+    font: var(--md-sys-typescale-body-sm);
+    color: var(--md-sys-color-on-surface-variant);
+  }
+</style>

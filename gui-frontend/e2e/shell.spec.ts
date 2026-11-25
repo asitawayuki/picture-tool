@@ -7,10 +7,10 @@ test.describe("アプリシェル", () => {
     await clearStorageOnce(page);
   });
 
-  test("rail の 3 destination が切り替わる", async ({ page }) => {
+  test("rail の 4 destination が切り替わる", async ({ page }) => {
     await page.goto("/");
     const rail = page.getByRole("navigation", { name: "モード" });
-    for (const label of ["変換", "情報", "フレーム"]) {
+    for (const label of ["変換", "情報", "フレーム", "振り分け"]) {
       await rail.getByRole("button", { name: label }).click();
       await expect(rail.getByRole("button", { name: label })).toHaveAttribute(
         "aria-current",
@@ -24,7 +24,7 @@ test.describe("アプリシェル", () => {
     const rail = page.getByRole("navigation", { name: "モード" });
     // 前提条件: rail の幅が仕様どおり 80px であること
     expect((await rail.boundingBox())!.width).toBe(80);
-    for (const label of ["変換", "情報", "フレーム"]) {
+    for (const label of ["変換", "情報", "フレーム", "振り分け"]) {
       const box = await rail.getByText(label, { exact: true }).boundingBox();
       expect(box!.width, `${label} が rail からはみ出す`).toBeLessThanOrEqual(80);
     }

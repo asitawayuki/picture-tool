@@ -23,6 +23,10 @@ const TEMPLATE = {
   font: dto.fontInfoBundled,
   metadata: dto.metadataRead,
   emptyMetadata: dto.editableMetadataEmpty,
+  sortSettings: dto.sortSettings,
+  sortSettingsUnregistered: dto.sortSettingsUnregistered,
+  sortPlan: dto.sortPlan,
+  sortReport: dto.sortReport,
 };
 type Template = typeof TEMPLATE;
 
@@ -65,6 +69,17 @@ export interface StubOptions {
    * 映さないので、Rust が portal から読んだ値をこのコマンドで渡している）。
    */
   osColorScheme?: "light" | "dark";
+  /** 受け箱とルートが登録済みか（既定 true）。false なら `load_sort_settings` が未登録を返す */
+  sortRegistered?: boolean;
+  /** `run_sort` が null を返す（利用者が OS ダイアログで上書きを断った） */
+  sortRunRefused?: boolean;
+  /**
+   * `run_sort` を `window.__releaseHeld()` が呼ばれるまで返さない。
+   * 実行中の画面（進捗・他モードのボタンの無効化）を検査するための止め具
+   */
+  holdSort?: boolean;
+  /** `process_images` を `window.__releaseHeld()` が呼ばれるまで返さない */
+  holdProcess?: boolean;
 }
 
 /**
@@ -84,6 +99,10 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       denyGrant: boolean;
       seedRatings: Record<number, number>;
       osColorScheme: "light" | "dark";
+      sortRegistered: boolean;
+      sortRunRefused: boolean;
+      holdSort: boolean;
+      holdProcess: boolean;
       template: Template;
     }) => {
     const {
@@ -94,6 +113,10 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       denyGrant,
       seedRatings,
       osColorScheme,
+      sortRegistered,
+      sortRunRefused,
+      holdSort,
+      holdProcess,
       template,
     } = opts;
     /** サムネイルは 24 種類だけ作って使い回す。
@@ -193,6 +216,38 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       });
     }
 
+    /** 止め具。`hold()` を await している呼び出しを `__releaseHeld()` が全部放す */
+    const holders: (() => void)[] = [];
+    (window as unknown as Record<string, unknown>).__releaseHeld = () => {
+      holders.splice(0).forEach((release) => release());
+    };
+    function hold(): Promise<void> {
+      return new Promise((resolve) => holders.push(resolve));
+    }
+
+    // 振り分け。計画は「移す（対の JPEG）・作る・上書き・撮影日なし・名前の衝突」を 1 行ずつ。
+    // 形は契約（dto.sortPlan）の行から取り、名前と値だけ差し替える
+    const planMove = template.sortPlan.items[0];
+    const planOverwrite = template.sortPlan.items[1];
+    const planNoDate = template.sortPlan.items[2];
+    const planCollision = template.sortPlan.items[6];
+    const sortPlanItems = [
+      { ...planMove, jxl_name: "20261123-DSC05534.jxl", paired_jpeg_name: "20261123-DSC05534.jpg" },
+      {
+        ...planMove,
+        jxl_name: "20261124-DSC05535.jxl",
+        paired_jpeg_name: null,
+        taken_at: "2026-11-24 01:12:00",
+        action: { kind: "move", folder: "261123", jpeg: "generate", overwrite: false },
+      },
+      { ...planOverwrite, jxl_name: "20261124-DSC05536.jxl" },
+      { ...planNoDate, jxl_name: "20261124-DSC05537.jxl" },
+      { ...planCollision, jxl_name: "20261124-DSC05538.jxl" },
+    ];
+    let sortSettings = sortRegistered
+      ? { ...template.sortSettings }
+      : { ...template.sortSettingsUnregistered };
+
     const presets = [template.preset];
     /** 保存済みメタデータ。パスごとに保持し、保存 → 読み直しを繋げる */
     const stored = new Map<string, unknown>();
@@ -262,8 +317,9 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       // 変換の通し検査（Task 10 Step 7）のために、依頼された分だけ成功を返し、
       // 渡された引数を残す。空配列を返すと結果ダイアログが常に
       // 「0 成功 / N 未処理」になり、何を送ったかも見えない
-      process_images: (a) => {
+      process_images: async (a) => {
         (window as any).__lastProcessArgs = a;
+        if (holdProcess) await hold();
         return {
           results: (a.files as string[]).map((input_path) => ({
             ...template.result,
@@ -278,6 +334,35 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
         };
       },
       cancel_processing: () => null,
+      load_sort_settings: () => sortSettings,
+      // 登録の保存を再現する（選んだ先は /inbox・/root 固定）
+      pick_sort_folder: ({ target }: { target: "inbox" | "root" }) => {
+        sortSettings = { ...sortSettings, [target]: `/${target}` };
+        return sortSettings;
+      },
+      // Tauri は camelCase の引数を受ける。api.ts の綴りと合わせること
+      save_sort_options: ({ cutoffHour, quality }: { cutoffHour: number; quality: number }) => {
+        sortSettings = { ...sortSettings, cutoff_hour: cutoffHour, quality };
+        return sortSettings;
+      },
+      preview_sort: () => ({
+        ...template.sortPlan,
+        inbox: sortSettings.inbox ?? "",
+        root: sortSettings.root ?? "",
+        items: sortPlanItems,
+        warnings: [],
+      }),
+      run_sort: async () => {
+        if (sortRunRefused) return null;
+        (window as any).__emitTauriEvent("sort-progress", {
+          current: 1,
+          total: 3,
+          file_name: "20261123-DSC05534.jxl",
+        });
+        if (holdSort) await hold();
+        return template.sortReport;
+      },
+      cancel_sort: () => null,
       // 生成の回数を残す。「同じ警告が二度出ない」の検査は、二度目の生成が
       // 実際に起きたことを前提条件として見ないと、生成されていないだけで成立する
       render_exif_frame_preview: (a) => {
@@ -370,6 +455,10 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       denyGrant: options.denyGrant ?? false,
       seedRatings: options.seedRatings ?? {},
       osColorScheme: options.osColorScheme ?? "light",
+      sortRegistered: options.sortRegistered ?? true,
+      sortRunRefused: options.sortRunRefused ?? false,
+      holdSort: options.holdSort ?? false,
+      holdProcess: options.holdProcess ?? false,
       template: TEMPLATE,
     }
   );

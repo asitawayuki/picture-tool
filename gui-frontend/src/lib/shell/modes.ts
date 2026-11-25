@@ -1,4 +1,4 @@
-export type AppMode = "convert" | "metadata" | "frame";
+export type AppMode = "convert" | "metadata" | "frame" | "sort";
 
 /**
  * rail の destination（spec §3-3）。
@@ -11,4 +11,5 @@ export const MODES: { value: AppMode; label: string; icon: string }[] = [
   { value: "convert", label: "変換", icon: "⇄" },
   { value: "metadata", label: "情報", icon: "ℹ" },
   { value: "frame", label: "フレーム", icon: "▣" },
+  { value: "sort", label: "振り分け", icon: "⇲" },
 ];

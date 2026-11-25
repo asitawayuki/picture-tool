@@ -24,8 +24,23 @@
    */
   let leftKey = $derived<ColumnKey>(mode === "frame" ? "presets" : "folder");
   let rightKey = $derived<ColumnKey>(
-    mode === "convert" ? "convert" : mode === "metadata" ? "metadata" : "frame"
+    mode === "convert"
+      ? "convert"
+      : mode === "metadata"
+        ? "metadata"
+        : mode === "sort"
+          ? "sort"
+          : "frame"
   );
+
+  /**
+   * 振り分けモードは左カラム（フォルダーツリー）もそのハンドルも出さない。
+   * 受け箱はツリーで選ぶものではなく、登録したフォルダー 1 つだけを見る（spec §8）。
+   * 右パネルを畳む操作はグリッドヘッダーにあり、このモードには無い。
+   * 畳んだ状態を持ち越すと、登録を変えるボタンごと消えて戻せなくなるので、常に出す
+   */
+  let showLeft = $derived(mode !== "sort");
+  let showRight = $derived(mode === "sort" || !layout.rightPanelCollapsed);
 
   let shell: HTMLDivElement | undefined = $state();
   let dragging = $state<"left" | "right" | null>(null);
@@ -81,6 +96,7 @@
 
   <!-- data-region は Tab 順の検査（spec §7-3）が「いまどの領域にフォーカスが
        あるか」を読むための目印。見た目には影響しない -->
+  {#if showLeft}
   <div class="column" data-region="left" style="width: {layout.widths[leftKey]}px;">
     {@render left()}
   </div>
@@ -106,12 +122,13 @@
     onpointercancel={endDrag}
     onkeydown={(e) => nudge(e, "left")}
   ></div>
+  {/if}
 
   <div class="center" data-region="center">
     {@render center()}
   </div>
 
-  {#if !layout.rightPanelCollapsed}
+  {#if showRight}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
       class="handle"
