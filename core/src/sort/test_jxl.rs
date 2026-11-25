@@ -67,6 +67,31 @@ pub(crate) fn exif_with_date(date: Option<&str>) -> Vec<u8> {
     tiff_with(&fields)
 }
 
+/// 位置情報と個体識別を含む TIFF（配布用 JPEG が全部残すことの確認用）。
+/// `DateTimeOriginal`・`BodySerialNumber`・`GPSLatitude`（35 度）・`Orientation`（6）を持つ
+pub(crate) fn exif_with_gps_and_serial(date: &str) -> Vec<u8> {
+    tiff_with(&[
+        ascii(Tag::Make, "TestMake"),
+        Field {
+            tag: Tag::Orientation,
+            ifd_num: In::PRIMARY,
+            value: Value::Short(vec![6]),
+        },
+        ascii(Tag::DateTimeOriginal, date),
+        ascii(Tag::BodySerialNumber, "SN-12345"),
+        ascii(Tag::GPSLatitudeRef, "N"),
+        Field {
+            tag: Tag::GPSLatitude,
+            ifd_num: In::PRIMARY,
+            value: Value::Rational(vec![
+                exif::Rational { num: 35, denom: 1 },
+                exif::Rational { num: 0, denom: 1 },
+                exif::Rational { num: 0, denom: 1 },
+            ]),
+        },
+    ])
+}
+
 /// `DateTime`（更新日時）だけを持つ TIFF
 pub(crate) fn exif_with_datetime_only(date: &str) -> Vec<u8> {
     tiff_with(&[ascii(Tag::DateTime, date)])

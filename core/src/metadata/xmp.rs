@@ -38,8 +38,6 @@ pub(super) const OWNED: [(&str, &str); 4] = [
 
 /// 配布用の JPEG に写す XMP から落とす、出力の画素や Exif と食い違うプロパティ
 /// （向き・寸法・色空間・ICC。出力は回転済みで sRGB、寸法も変わる）
-// Task 5 の `sort::jpeg` が使うまで本番からは呼ばれない。使い始めたら外す
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const DIVERGENT: [(&str, &str); 7] = [
     (NS_TIFF, "Orientation"),
     (NS_TIFF, "ImageWidth"),
@@ -257,8 +255,6 @@ fn read_first_text(
 const MAX_APP1_CONTENTS: usize = 65_533;
 
 /// APP1 に入る XMP パケット本体の上限（`MAX_APP1_CONTENTS` から `XMP_ID` を引いた長さ）
-// Task 5 の `sort::jpeg` が使うまで本番からは呼ばれない。使い始めたら外す
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MAX_XMP_PACKET_LEN: usize = MAX_APP1_CONTENTS - XMP_ID.len();
 
 /// `patch` と検査器が「XML のどこにいるか」を見るための枠。
@@ -404,8 +400,6 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
 /// 最上位のすべての `rdf:Description`（`Frame::TopDescription`）から `drop` のプロパティを、
 /// 要素形式・属性形式の両方で落とす。入れ子の `rdf:Description`（`xmpMM:Pantry` の中など）は
 /// 他の資料のものなので触らない。落とす属性が無い開始タグを含め、他は元のバイトのまま流す
-// Task 5 の `sort::jpeg` が使うまで本番からは呼ばれない。使い始めたら外す
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn without_properties(packet: &str, drop: &[(&str, &str)]) -> Result<String> {
     let mut reader = NsReader::from_str(packet);
     let mut writer = Writer::new(Vec::new());

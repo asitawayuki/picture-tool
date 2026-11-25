@@ -103,8 +103,6 @@ pub(crate) enum ExifPolicy {
     /// 共有用（Instagram）。位置情報と個体識別のタグを消す
     Share,
     /// 配布用。GPS と個体識別のタグも残す。ほかの除外と書き換えは `Share` と同じ
-    // Task 5 の `sort::jpeg` が使うまで本番からは呼ばれない。使い始めたら外す
-    #[cfg_attr(not(test), allow(dead_code))]
     KeepAll,
 }
 

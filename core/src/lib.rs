@@ -793,6 +793,22 @@ pub fn estimate_conversion(
     Ok(estimate(&decode::probe(path)?, &work))
 }
 
+/// 配布用 JPEG（撮影日での振り分け）1 枚のピーク見積もり（バイト）。**計測用**（`core/examples/sort_peak.rs`）
+#[doc(hidden)]
+pub fn estimate_sort(path: &Path) -> Result<u64> {
+    Ok(estimate(&decode::probe(path)?, &Work::Sort))
+}
+
+/// 配布用 JPEG を 1 枚書く。予算は借りない。警告を返す。**計測用**（`core/examples/sort_peak.rs`）
+#[doc(hidden)]
+pub fn write_distribution_jpeg_for_measure(
+    path: &Path,
+    quality: u8,
+    dest: &Path,
+) -> Result<Vec<String>> {
+    sort::write_distribution_jpeg(path, &decode::probe(path)?, quality, dest)
+}
+
 /// [`process_batch`] の本体。予算と、プールのスレッド数（`None` で既定。テストだけが指定する）を受け取る
 ///
 /// 各要素は ① 取り消しを確認 → 寸法を読む → ② 借りる → ③ もう一度取り消しを確認 → ④ 借りない版で変換、の順

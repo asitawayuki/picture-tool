@@ -142,8 +142,6 @@ pub(super) fn raw_exif(r: impl Read + Seek) -> Result<Option<Vec<u8>>> {
 }
 
 /// XMP ボックス（`xml `、または中身が `xml ` の `brob`）のパケットをそのまま取り出す。無ければ `None`
-// Task 5 の `sort::jpeg` が使うまで本番からは呼ばれない。使い始めたら外す
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn raw_xmp(r: impl Read + Seek) -> Result<Option<Vec<u8>>> {
     find_box(r, b"xml ")
 }

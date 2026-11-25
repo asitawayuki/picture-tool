@@ -31,8 +31,6 @@ pub(crate) struct Embed<'a> {
     /// Exif の TIFF 本体（`"Exif\0\0"` は含まない）
     pub exif: Option<&'a [u8]>,
     /// XMP のパケット本体（`XMP_ID` は含まない）。Exif の後の APP1 に書く
-    // Task 5 の `sort::jpeg` が使うまで本番では常に `None`。使い始めたら外す
-    #[cfg_attr(not(test), allow(dead_code))]
     pub xmp: Option<&'a [u8]>,
 }
 

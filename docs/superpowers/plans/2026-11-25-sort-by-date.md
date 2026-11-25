@@ -1513,3 +1513,27 @@ JXL は `JxlDecoder`（`image` 経由）で 8bit の RGB にし（`to_rgb8`）�
 基準に従い、いったん止めて利用者に報告し、見比べ用の画像（左が JPEG、右が JXL から作った画像。1/4 に縮小）を見てもらった。
 
 **利用者の判断（2026-11-25）: 合格。** 平均の基準 2 は計画の実行時に見積もりで決めた値で、2.11 の組（20261031-DSC06801）は並べた画像の見比べで差が無いとして合格にした。
+
+### Task 5
+
+配布用 JPEG（`sort::jpeg::write_distribution_jpeg`）と `Work::Sort` を足した。Task 3 が残していた一時の `allow(dead_code)`
+（`ExifPolicy::KeepAll`・`jxl_xmp` と `raw_xmp`・`DIVERGENT`・`MAX_XMP_PACKET_LEN`・`without_properties`・`Embed.xmp`）は外した。
+`sort::jpeg` 自身の `dead_code` 許可は `mod jpeg` の宣言に付け、Task 7 で外す。
+
+**ピーク RSS の計測**（リリースビルド、`core/examples/sort_peak.rs`、利用者の実物 9984×6656・16bit の JPEG XL、品質 90、電源モードは tuned `balanced`）:
+
+- 実行ファイルは直前にビルドしたもの（更新時刻 18:45:06、実行時刻 18:45:10）で、実行ごとに `estimate_sort` の行を出すことも確かめた
+- 5 回の `/usr/bin/time -f "%M %e"` の出力（RSS は KB、秒）: `1982004 4.92`、`1982148 4.90`、`1980636 5.04`、`1981116 5.16`、`1981928 4.86`
+- 中央値 1,981,928 KB（= 2,029,494,272 B）
+- 見積もり（`estimate_sort`）2,535,540,027 B。**実測の中央値の 1.249 倍で、5 回の最大（1,982,148 KB = 2,029,719,552 B）も上回る**ので、係数は直していない
+- 出力の JPEG は 14,139,261 B
+
+**実物の XMP と Exif を新しい経路に通した結果**（`exiv2` と、箱・パケットのバイト列の照合）:
+
+- 出力の JPEG に XMP がある（14,341 B）。入力の XMP パケットとバイト単位で一致した
+- 7 つの `DIVERGENT` プロパティ（`tiff:Orientation`・`tiff:ImageWidth`・`tiff:ImageLength`・`exif:PixelXDimension`・`exif:PixelYDimension`・`exif:ColorSpace`・`photoshop:ICCProfile`）は、**この実物の入力の XMP に元から無かった**
+  （各名前の素の文字列が入力に 0 件）。そのため「落ちた」ことは実物では確かめられていない。落とす動作は単体テスト
+  （`the_jpeg_carries_xmp_without_divergent_properties`）で確かめた
+- `crs:` は入力と出力で 240 件ずつ残った
+- Task 3 のレビューで予想されていた「落とした属性があるとき、主の `rdf:Description` の開始タグが組み直される」は、**実物では起きていない**（落とすものが無く、開始タグは元のバイトのまま）。落とした場合の挙動は未確認
+- Exif は `DateTimeOriginal` と `BodySerialNumber` が出力に残った。**この実物の入力には GPS も Orientation も無い**ので、実物では GPS の保持は確かめていない（単体テスト `the_jpeg_carries_srgb_icc_and_all_exif` で GPS の緯度と `BodySerialNumber`、Orientation が 1 になることを確かめた）

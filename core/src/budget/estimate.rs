@@ -33,6 +33,9 @@ pub(crate) enum Work {
     /// 開いて縮小し、JPEG にするだけ（サムネイル・ビューアー・Exif フレームのプレビューの下地・
     /// `open_image_oriented`）
     View,
+    /// 撮影日での振り分けの配布用 JPEG（`sort::jpeg`）。JPEG XL を原寸のまま RGB8 にして、品質を決め打ちで 1 回書く。
+    /// 品質の探索をしないので採用候補の項は無い
+    Sort,
 }
 
 /// jxl-oxide の作業領域（アルファなし、1 画素あたり）。正当な入力が通る最小の `max_alloc` の
@@ -129,6 +132,10 @@ fn oriented(header: &Header, w: u32, h: u32, work: &Work) -> u128 {
             // エンコード: 縮小後 ＋ `to_rgb8` ＋ エンコーダ（原寸の画像はまだ生きている）。品質の探索はしない
             let encode = o + vw * vh * (bpp.max(3) + 3) + encoder(vw * vh);
             decode.max(after).max(resize).max(encode)
+        }
+        Work::Sort => {
+            // `into_rgb8`: 元画像 ＋ RGB8（元画像はここで手放す）。続くエンコード: RGB8 ＋ エンコーダ
+            decode.max(o + 3 * p).max(3 * p + encoder(p))
         }
         Work::Convert {
             mode,
@@ -304,6 +311,22 @@ mod tests {
             let e = estimate(&x66(color), &FRAMED_PAD);
             assert!(e <= BUDGET_8GB_PC, "{color:?}: {e}");
         }
+    }
+
+    #[test]
+    fn sort_estimate_covers_decode_and_full_resolution_encode() {
+        let h = x66(ColorType::Rgb16);
+        let p = 6656u128 * 9984;
+        let o = p * 6; // Rgb16
+        let e = u128::from(estimate(&h, &Work::Sort));
+        let decode = u128::from(jxl_working_bytes(&h)) + o + u128::from(h.file_len);
+        assert!(e >= decode, "decode {decode} > {e}");
+        assert!(e >= o + 3 * p, "into_rgb8 {} > {e}", o + 3 * p);
+        assert!(
+            e >= 3 * p + encoder(p),
+            "encode {} > {e}",
+            3 * p + encoder(p)
+        );
     }
 
     #[test]

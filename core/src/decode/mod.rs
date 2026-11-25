@@ -313,8 +313,6 @@ pub(crate) fn jxl_container_is_complete(path: &Path) -> Result<bool> {
 
 /// JPEG XL の XMP ボックス（`xml `、または中身が `xml ` の `brob`）を取り出す。
 /// 無い（または上限を超えて大きい）ときは `Ok(None)`、箱が壊れているときは `Err`
-// Task 5 の `sort::jpeg` が使うまで本番からは呼ばれない。使い始めたら外す
-#[allow(dead_code)]
 pub(crate) fn jxl_xmp(path: &Path) -> Result<Option<Vec<u8>>> {
     guarded(|| jxl::raw_xmp(BufReader::new(File::open(path)?)))
 }
