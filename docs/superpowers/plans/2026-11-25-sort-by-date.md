@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 受け箱の JPEG XL を撮影日（区切り時刻つき）の `ルート/yymmdd/` へ移し、配布用の JPEG を `yymmdd/jpeg/` に置く（受け箱に同名の JPEG があれば移すだけ、無ければフル解像度・SDR・sRGB で作る）振り分けを、`core` の新モジュールと GUI の 4 つ目のモード・CLI の `sort` サブコマンドとして作る。
+**Goal:** 受け箱の JPEG XL を撮影日（区切り時刻つき）の `ルート/yymmdd/` へ移し、配布用の JPEG を `yymmdd/jpeg/` に置く（受け箱に同名の JPEG があれば移すだけ、無ければフル解像度・SDR・sRGB で作る。対の JPEG が無い HDR の JXL は受け箱に残す）振り分けを、`core` の新モジュールと GUI の 4 つ目のモード・CLI の `sort` サブコマンドとして作る。
 
-**Architecture:** `core/src/sort/` に、計画（受け箱の列挙・撮影日・行き先・対の JPEG・衝突・上書きの判定。画素は読まない）と実行（1 枚ずつ「一時ファイル → 検証 → 古い版をゴミ箱 → 置き換え → 受け箱から消す」）を置く。実行は計画を受け取り、一括変換と同じ専用プールとメモリ予算に乗る。HDR の JXL を SDR の sRGB に変換する処理は `core/src/decode` の JXL の読み込みに入れ、全機能に効かせる。GUI は Rust 側が受け箱とルートを保存し、コマンドはパスを受け取らない。
+**Architecture:** `core/src/sort/` に、計画（受け箱の列挙・撮影日・行き先・対の JPEG・衝突・上書きの判定。画素は読まない）と実行（1 枚ずつ「一時ファイル → 検証 → 古い版をゴミ箱 → 置き換え → 受け箱から消す」）を置く。実行は計画を受け取り、一括変換と同じ専用プールとメモリ予算に乗る。JXL の読み込みは変えない（Task 1 で実物が HDR でないと分かり、利用者が変換を作らないと判断した。spec §7.2）。HDR（PQ / HLG）の判定はヘッダだけで行い、対の JPEG が無ければ受け箱に残す。GUI は Rust 側が受け箱とルートを保存し、コマンドはパスを受け取らない。
 
-**Tech Stack:** Rust（`picture-tool-core` / `picture-tool` / `picture-tool-gui`）、jxl-oxide 0.12.6（`JxlImage` を直接使う。`request_color_encoding`・`hdr_type`・`AllocTracker`）、kamadak-exif 0.6、quick-xml 0.37、trash 5.4.0（新規）、clap 4.5、Tauri 2（dialog・store は Rust 側だけ）、Svelte 5 runes、Playwright
+**Tech Stack:** Rust（`picture-tool-core` / `picture-tool` / `picture-tool-gui`）、jxl-oxide 0.12.6（HDR の判定に `JxlImage::hdr_type` を使う）、kamadak-exif 0.6、quick-xml 0.37、trash 5.4.0（新規）、clap 4.5、Tauri 2（dialog・store は Rust 側だけ）、Svelte 5 runes、Playwright
 
 **Spec:** [`docs/superpowers/specs/2026-11-25-sort-by-date-design.md`](../specs/2026-11-25-sort-by-date-design.md)（以下 spec）。§3・§5・§6.4・§12 の「設計者の判断」は確定済みで、この計画では再議論しない
 
@@ -19,8 +19,8 @@
   本番で使い始めるのは Task 5 の `sort::jpeg` なので、それぞれに同じ属性を付けて Task 3 を通し、**Task 5 で外す**
   （`allow(dead_code)` の下にある `sort::jpeg` から呼ばれれば使われている扱いになる）
 - **Task 1 の結果で spec の前提が崩れたら、そこで止めて利用者に報告し、spec に戻す。** Task 2 以降に進まない
-- **HDR の変換（Task 2）を、JPEG を作る経路（Task 5）より先に入れる。** spec §12 の「HDR の JXL を変換せずに JPEG にする状態を
-  利用者に出さない」を、暫定の除外処理ではなく実装の順序で満たす（暫定の除外は作らない）
+- **HDR の判定（Task 2）と、対の JPEG が無い HDR の JXL を受け箱に残す計画（Task 4）を、JPEG を作る経路（Task 5）より先に入れる。** spec §12 の
+  「HDR の JXL を変換せずに JPEG にする状態を利用者に出さない」を実装の順序で満たす。HDR から SDR への変換は作らない（spec §7.2。利用者の判断。2026-11-25）
 - 振り分けの規則の値（spec から逐語）: 区切り時刻の既定 **4**（0〜23 の整数。0 は暦どおり）、品質の既定 **90**（1〜100）、
   フォルダー名 **`yymmdd`**、JPEG のサブフォルダー名 **`jpeg`**、JPEG の拡張子 **`.jpg`**、対象は受け箱の**直下**の `.jxl`
   （大文字小文字を区別しない）、対の JPEG は `.jpg` / `.jpeg`（同）、名前の衝突は大文字小文字を区別せずに判定
@@ -56,7 +56,6 @@
 | クレート | 版 | 置き場所 | 理由 |
 |---|---|---|---|
 | `trash` | `=5.4.0`（既定の feature） | `core/Cargo.toml` | 上書きされる古い版を OS のゴミ箱へ送る（spec §6.4）。ゴミ箱の扱いは OS ごとに挙動が違い、版で変わりうるので固定する |
-| jxl-oxide の `moxcms` feature | — | `core/Cargo.toml` | **Task 1 で実物の色が ICC だけで記述されていた場合に限り**足す（spec §7.2）。jxl-oxide 0.12.6 の `moxcms` は `0.8.1` に依存し、既存の `moxcms = "=0.8.1"` と同じ版に解決される（計画時に `jxl-oxide-0.12.6/Cargo.toml` で確認） |
 
 `trash` 5.4.0 の挙動（計画時に `~/.cargo/registry/src/*/trash-5.4.0/src/` を読んで確認。**Windows の実機での挙動は未確認**）。
 **振り分けは macOS を対象外（未検証）とする**（利用者の判断。2026-11-25）。macOS のゴミ箱の挙動は調べず、README にその旨を書く（Task 11）:
@@ -81,6 +80,7 @@
 | 撮影日時が読めない | `KeepReason::NoCaptureDate` | `sort/scan.rs` |
 | 中身が JXL でない・Exif が壊れている・書きかけ | `KeepReason::Unreadable { message }` | `sort/scan.rs` |
 | 対の候補が 2 つ以上 | `KeepReason::AmbiguousPair { candidates }` | `sort/scan.rs` |
+| HDR（PQ / HLG）の JXL で対の JPEG が無い | `KeepReason::HdrWithoutPair` | `sort/scan.rs` |
 | 受け箱の中で大文字小文字だけ違う名前が同じ行き先 | `KeepReason::NameCollision { others }` | `sort/scan.rs` |
 | CLI で `--overwrite` なし | `KeepReason::OverwriteNotApproved` | `sort/run.rs` |
 | ゴミ箱へ送れない・ゴミ箱の無い場所 | `KeepReason::TrashUnavailable { message }` | `sort/transfer.rs` / `sort/trash.rs` |
@@ -173,130 +173,61 @@ git commit  # feat(core): 撮影日での振り分け: 実物の JPEG XL の箱�
 
 ---
 
-### Task 2: HDR の JXL を SDR の sRGB で読む
+### Task 2: 実物の JXL の色を確かめ、HDR の JXL を判定できるようにする
 
-spec §7.2・§7.4。JXL の読み込み（`decode::open_with_warnings` と `decode::open`）で、HDR（PQ / HLG）の JXL を SDR の sRGB に変換してから返す。
-HDR でない JXL は今の経路（`JxlDecoder`）のまま変えない。
+Task 1 で、利用者の実物の JXL は HDR ではない（色は enum の sRGB、`hdr_type()` は `None`、輝度目標 255、整数 16bit）と分かった。
+利用者の判断（2026-11-25）で **HDR から SDR への変換は作らない**（spec §7.2・§7.4）。このタスクは 2 つ:
+(1) 今の読み込み（`decode::open`）で実物の JXL を 8bit の sRGB にした絵が、同じ写真の LrC の SDR・sRGB の JPEG と明らかな差がないことを数値で確かめる。
+(2) HDR（PQ / HLG）の JXL をヘッダだけで判定する関数を作る（Task 4 が、対の JPEG が無い HDR の JXL を受け箱に残すのに使う）。
 
 **Files:**
 - Create: `core/src/decode/jxl_hdr.rs`
-- Create: `core/examples/hdr_compare.rs`
+- Create: `core/examples/sdr_compare.rs`
 - Create: `core/tests/fixtures/hdr_pq.jxl`、`core/tests/fixtures/hdr_hlg.jxl`（`core/tests/fixtures/make_jxl_avif.py` に生成を足す）
-- Modify: `core/src/decode/mod.rs`（`open_with_warnings` の `Format::Jxl` の腕、`mod jxl_hdr;`）
-- Modify: `core/Cargo.toml`（Task 1 で ICC だけと分かった場合のみ `features = ["image", "moxcms"]`）
-- Modify: `README.md`（既知の制限の「HDR・広色域の JPEG XL」の記述）
-- Test: `core/src/decode/mod.rs` の `mod tests`
+- Modify: `core/src/decode/mod.rs`（`mod jxl_hdr;` と、crate 内に公開する `jxl_is_hdr`）
+- Modify: この計画の実施メモ
+- Test: `core/src/decode/jxl_hdr.rs` の `mod tests`
 
 **Interfaces:**
-- Produces（crate 内）:
-  - `is_hdr` と `decode_sdr` は `JxlImage` を 1 つの組み立て関数で作る。その関数は**コードストリームだけを渡す**
-    （`jxl::Codestream` で剥がし、署名を確かめる。`jxl_decoder` と同じ。コンテナを jxl-oxide に渡さない）
-  - `pub(crate) fn decode::jxl_hdr::is_hdr(path: &Path) -> Result<bool>` — 上の組み立て関数でヘッダまで読んで `JxlImage::hdr_type().is_some()`
-  - `pub(crate) fn decode::jxl_hdr::decode_sdr(path: &Path, header: &Header) -> Result<DynamicImage>` — 上の組み立て関数で
-    `JxlImage::builder().pool(JxlThreadPool::none()).alloc_tracker(AllocTracker::with_limit(jxl_working_bytes(header)))` として作り、
-    sRGB を要求して描画し、`header.color` と同じ色型で返す
-  - `open_with_warnings` の JXL の腕は `is_hdr` が真なら `decode_sdr`、偽なら今の `JxlDecoder` の経路
-- `Header` の形・`probe` の判定・512MB の判定は変えない（`probe` の色型と `decode_sdr` の色型が一致すること）。
-  例外は Step 6 で見積もりが実測を下回った場合だけ（Step 6 に書いた形で `Header` に欄を足す）
+- Produces（crate 内）: `pub(crate) fn decode::jxl_is_hdr(path: &Path) -> Result<bool>` — コードストリームだけを jxl-oxide に渡し
+  （`jxl::Codestream` で剥がし、署名を確かめる。`jxl_decoder` と同じ。コンテナを jxl-oxide に渡さない）、ヘッダまで読んで
+  `JxlImage::hdr_type().is_some()` を返す。画素は読まない。Task 4 で `sort::scan` から使い始めるまで本番から呼ばれないので、
+  Global Constraints と同じく `#[cfg_attr(not(test), allow(dead_code))]` を付け、**Task 4 で外す**
+- `decode::open`・`open_with_warnings`・`probe`・`Header`・見積もりは変えない
 
 - [ ] **Step 1: HDR のフィクスチャを作る**
 
-`make_jxl_avif.py` に追加する。64×16 の 16bit RGB の横 4 帯で、PQ の符号値 0・PQ(100 nit)・PQ(203 nit)・PQ(1000 nit)、
-HLG は信号値 0・0.25・0.5・0.75 を入れ、原色 BT.709 で、伝達関数を PQ / HLG として JPEG XL の色の記述（enum）に書く
-（ffmpeg の libjxl なら `-color_primaries bt709 -color_trc smpte2084` / `arib-std-b67`）。**輝度目標（`intensity_target`）は Task 1 で読んだ実物の値に揃えて
-明示的に書く**（jxl-color は 255 nit を超えるときだけトーンマッピングをかけるので、既定値任せにすると実物と違う経路を試すことになる）。生成後、`jxl_inspect` で
-`hdr_type` が `Pq` / `Hlg` で、輝度目標が指定どおりであることを確かめ、実施メモに貼る。書けなければ別の手段（ImageMagick の libjxl 等）を探し、手段を実施メモに書く。
+`make_jxl_avif.py` に追加する。64×16 の 16bit RGB で、原色 BT.709、伝達関数を PQ / HLG として JPEG XL の色の記述（enum）に書く
+（ffmpeg の libjxl なら `-color_primaries bt709 -color_trc smpte2084` / `arib-std-b67`）。画素の値は判定に使わないので何でもよい。
+生成後、`jxl_inspect` で `hdr_type` が `Pq` / `Hlg` であることを確かめ、出力を実施メモに貼る。書けなければ別の手段（ImageMagick の libjxl 等）を探し、手段を実施メモに書く。
 
 - [ ] **Step 2: 失敗するテストを書く**（`test-integrity` を起動してから）
 
-```rust
-#[test]
-fn hdr_fixtures_are_detected_as_hdr() {
-    // 前提: 以下の変換のテストが「HDR として扱われた」ことに依っている
-    assert!(jxl_hdr::is_hdr(&fixture("hdr_pq.jxl")).unwrap());
-    assert!(jxl_hdr::is_hdr(&fixture("hdr_hlg.jxl")).unwrap());
-    assert!(!jxl_hdr::is_hdr(&fixture("rotated.jxl")).unwrap());
-}
+- `pq_and_hlg_are_detected_as_hdr` — `hdr_pq.jxl`・`hdr_hlg.jxl` が `true`
+- `sdr_jxl_is_not_hdr` — HDR でない既存のフィクスチャすべて（`rotated` / `split` / `nested` / `exif_o6` / `lossy_24mp` と、コンテナに包まれたもの）が `false`
+- `a_non_jxl_is_an_error` — 中身が PNG のファイルで `Err`
 
-#[test]
-fn pq_reference_white_is_not_left_as_the_raw_code_value() {
-    // 帯の中央の画素を 8bit で読む。変換されたことだけを確かめる:
-    // 同じフィクスチャを変換しない経路（jxl-oxide の `JxlDecoder` を直接使う読み込み）で読んだ値と、
-    // 黒以外の帯で違うこと。白の絶対値は期待しない（輝度目標でトーンマッピングの結果が変わる。
-    // 明るさの妥当さは Step 5 の実物の比較で決める）
-    let img = open(&fixture("hdr_pq.jxl")).to_rgb8();
-    let raw = open_without_conversion(&fixture("hdr_pq.jxl")).to_rgb8();
-    let [black, ..] = band_centres(&img);
-    assert!(black.0.iter().all(|&c| c <= 2));
-    assert_ne!(band_centres(&img)[1..], band_centres(&raw)[1..]);
-}
+Run: `cargo test -p picture-tool-core decode::jxl_hdr`
+Expected: コンパイルエラー
 
-#[test]
-fn hdr_bands_keep_their_order() { /* PQ と HLG の 4 帯で、輝度が単調に増えること */ }
+- [ ] **Step 3: `jxl_hdr.rs` を実装し、テストが通ることを確かめる**
 
-#[test]
-fn non_hdr_jxl_pixels_are_unchanged() {
-    // HDR でない既存のフィクスチャすべて（rotated / split / nested / exif_o6 / lossy_24mp）を、
-    // `decode::open` と jxl-oxide の `JxlDecoder` を直接使った読み込み（変更前の経路）で読み、画素が一致すること
-}
-```
+- [ ] **Step 4: 実物で色を比べる（`sdr_compare`）**
 
-Run: `cargo test -p picture-tool-core decode::tests`
-Expected: `pq_reference_white_is_not_left_as_the_raw_code_value` と `hdr_bands_keep_their_order`（HLG）が FAIL（生の符号値のまま）、`hdr_fixtures_are_detected_as_hdr` はコンパイルエラー
+`core/examples/sdr_compare.rs <jxl> <jpg>` は、JXL を `decode::open` 相当（公開 API の `picture_tool_core` の読み込み。無ければ jxl-oxide の `JxlDecoder` を
+`image` 経由で使う、今の読み込みと同じ経路）で 8bit の sRGB にし、LrC の JPEG（sRGB の ICC つき。既存の `color::to_srgb` と同じ扱い）との画素ごとの差を、
+チャンネルごとの**平均と 99 パーセンタイルと最大**で出す。寸法が違えば差を取らずにそれを出す。
+実物の対 7 組すべてで実行し、全値を実施メモに貼る（要約しない）。
 
-- [ ] **Step 3: `jxl_hdr.rs` を実装し、`open_with_warnings` から使う**
+**合格の値: 7 組すべてで、各チャンネルの平均の差が 2 以下、99 パーセンタイルが 10 以下（8bit の段階）。** JXL（XYB の非可逆）と JPEG はどちらも非可逆なので
+0 にはならない。合格なら次へ進む。**外れた組があれば止めて利用者に報告する**（その組の JPEG と、JXL から作った JPEG を並べた 1 枚の画像をスクラッチに置き、
+見比べてもらう）。
 
-既定の方式は **A: jxl-oxide に sRGB を要求する**（`request_color_encoding(EnumColourEncoding::srgb(RenderingIntent::Relative))`。
-jxl-color 0.11.0 が PQ / HLG から変換し、`intensity_target` が 255 nit を超えれば Rec.2408 のトーンマッピングをかける）。
-Task 1 で色が ICC だけだった場合は `core/Cargo.toml` で jxl-oxide の `moxcms` feature を有効にし、`image.set_cms(jxl_oxide::Moxcms)` を呼ぶ。
-画素は `render_frame(0)?.stream()` の `write_to_buffer::<u16>`（16bit）/ `::<u8>`（8bit）/ `::<f32>`（`Rgb32F`・`Rgba32F`。浮動小数や 17bit 以上の整数の JXL）で
-`header.color` の色型の `ImageBuffer` に書く。
-
-- [ ] **Step 4: テストが通ることを確かめる**
-
-Run: `cargo test -p picture-tool-core decode::tests`
-Expected: PASS
-
-Step 1〜4 の分をここで一度コミットする（方式 A のまま。`make check` を通す）。Step 5 で利用者の見比べを待つ間は、
-Task 2 の産物を使わない Task 3・Task 4 を先に進めてよい。Task 5 以降は Task 2 の完了（Step 5〜8）を待つ。
+- [ ] **Step 5: `make check` を通して Commit**
 
 ```bash
-git commit  # feat(core): 撮影日での振り分け: HDR の JPEG XL を jxl-oxide で SDR の sRGB に変換して読む
-```
-
-- [ ] **Step 5: 実物で方式を比べる（`hdr_compare`）**
-
-`core/examples/hdr_compare.rs <lrc.jxl> <lrc.jpg> <out_dir>` は、JXL を候補の方式で 8bit の sRGB にし、LrC の JPEG（sRGB の ICC つき。
-既存の `color::to_srgb` と同じ扱い）との画素ごとの差を、チャンネルごとの**平均と 99 パーセンタイル**で出し、各候補の JPEG を `<out_dir>` に書く。候補:
-- **A**: 上の既定（jxl-oxide に sRGB を要求）
-- **B**: 線形の sRGB 原色（`EnumColourEncoding` の伝達関数を `Linear` にしたもの）を要求し、参照白を 1.0 に合わせる倍率をかけて [0, 1] に切り詰め、
-  sRGB の曲線をかける。倍率は `intensity_target ÷ 203`（BT.2408 の参照白）を出発点に、100 nit 相当も試す
-
-実物の対（Task 1 のもの）全部で実行し、全値を実施メモに貼る。**どちらを採るかと、合格の値（平均・99 パーセンタイルの上限）は数値と、
-利用者に見比べてもらった結果で決める。** 見比べる材料は、LrC の JPEG・A・B を並べた 1 枚の画像にまとめてスクラッチに置き、利用者に 1 回で見てもらう。
-B を採るなら `decode_sdr` を B に替え、Step 2 のテストの値を B の出力で確かめ直す（テストの閾値は変えない）。
-**A も B も利用者が不合格とした場合は、止めて利用者に報告し spec §7.2 に戻る**（第 3 の方式をこの計画の中で探さない）。
-実物の (b) の JPEG が届くまで、このステップは始められない。
-
-- [ ] **Step 6: メモリの見積もりを確かめ直す**
-
-spec §7.4。HDR の経路は `JxlDecoder` と違う確保をしうる。実物（67MP・16bit の HDR JXL。Task 1 のもの）を `decode::open` で開く example
-（既存の `core/examples/budget_batch.rs` に「開くだけ」のモードがあればそれ、無ければ足す）でピーク RSS を 5 回測り、
-`estimate(header, &Work::View)` 以下であることを確かめて全値を実施メモに貼る。上回ったら HDR の JXL にだけ効く係数を足す
-（係数は実測 × 1.25 を切り上げ。既存の係数の決め方に揃える）。`Header` には HDR かどうかの欄が無いので、そのときは
-`Header` に `jxl_hdr: bool` を足し、`probe` の JXL の腕で `is_hdr` と同じ組み立て関数から `hdr_type` を読んで埋め、`jxl_working_bytes` がそれを見て
-係数を替える。HDR でない JXL の見積もりと既存の見積もりのテストの期待は変えない。`open_with_warnings` の分岐もこの欄で行う（`is_hdr` を 2 回読まない）。**作業領域の上限（`max_alloc`）で正当な実物が落ちないこと**も同じ実行で確かめる。
-
-- [ ] **Step 7: README の既知の制限を直す**
-
-「HDR・広色域の JPEG XL / AVIF は色管理せず 8bit に落とす」から JPEG XL の HDR（PQ / HLG）を外し、「SDR の sRGB に変換して読む（明るさの対応は
-採った方式の説明）」を書く。広色域の JPEG XL と AVIF の記述は残す。
-
-- [ ] **Step 8: `make check` を通して Commit**
-
-```bash
-git add core/src/decode core/examples/hdr_compare.rs core/tests/fixtures README.md core/Cargo.toml Cargo.lock docs/superpowers/plans/2026-11-25-sort-by-date.md
-git commit  # feat(core): 撮影日での振り分け: HDR の JPEG XL の変換方式を実物の比較で確定し、見積もりと README を直す
+git add core/src/decode core/examples/sdr_compare.rs core/tests/fixtures docs/superpowers/plans/2026-11-25-sort-by-date.md
+git commit  # feat(core): 撮影日での振り分け: HDR の JPEG XL をヘッダで判定し、実物の色が LrC の JPEG と揃うことを確かめる
 ```
 
 ---
@@ -367,7 +298,7 @@ spec §6.1〜§6.4。受け箱を列挙して、写真ごとの行き先と JPEG
 **Files:**
 - Create: `core/src/sort/mod.rs`（公開の型と関数）、`core/src/sort/date.rs`、`core/src/sort/scan.rs`
 - Modify: `core/src/lib.rs`（`pub mod sort;`。`allow(dead_code)` は Global Constraints のとおり `sort/mod.rs` 側に付ける）
-- Modify: `core/src/decode/jxl.rs`（`container_is_complete`）
+- Modify: `core/src/decode/jxl.rs`（`container_is_complete`）、`core/src/decode/mod.rs`（Task 2 で `jxl_is_hdr` に付けた `allow(dead_code)` を外す）
 - Create: `core/src/sort/test_jxl.rs`（テスト用の JXL の組み立て。`sort/mod.rs` に `#[cfg(test)] pub(crate) mod test_jxl;`。Task 5〜7 のユニットテストも使う）
 - Create: `core/tests/fixtures/sort_base.jxl`（素のコードストリーム 40×20。`make_jxl_avif.py` の `plain.jxl` と同じ作り方で、コミットする）
 
@@ -401,7 +332,7 @@ pub enum JpegSource { Paired, Generate }
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum KeepReason {
-    NoCaptureDate, Unreadable { message: String }, AmbiguousPair { candidates: Vec<String> },
+    NoCaptureDate, Unreadable { message: String }, AmbiguousPair { candidates: Vec<String> }, HdrWithoutPair,
     NameCollision { others: Vec<String> }, OverwriteNotApproved, TrashUnavailable { message: String },
     Failed { message: String },
 }
@@ -444,6 +375,8 @@ pub enum KeepReason {
 - `a_jxl_moves_to_its_capture_day_folder` — `Move { folder: "261123", jpeg: Generate, overwrite: false }`、`taken_at == "2026-11-23 23:41:00"`
 - `a_same_named_jpeg_is_paired_regardless_of_extension_case` — `a.jxl` ＋ `a.JPEG` → `Paired`、`paired_jpeg_name == "a.JPEG"`
 - `two_pair_candidates_keep_the_photo` — `a.jpg` と `a.jpeg` → `AmbiguousPair { candidates: ["a.jpeg", "a.jpg"] }`
+- `an_hdr_jxl_without_a_paired_jpeg_stays_in_the_inbox` — `hdr_pq.jxl` のコードストリームを撮影日入りの Exif と包んだ JXL だけ → `HdrWithoutPair`。
+  `an_hdr_jxl_with_a_paired_jpeg_moves` — 同じ JXL ＋ 対の JPEG → `Move { jpeg: Paired, .. }`（spec §7.2。`sort::test_jxl` にコードストリームを差し替えて包む関数を足す）
 - `a_jxl_without_capture_date_stays_in_the_inbox` — Exif なし → `NoCaptureDate`
 - `a_jxl_with_only_datetime_stays_in_the_inbox` — `DateTime` だけ → `NoCaptureDate`（Review Focus 3）
 - `a_file_named_jxl_that_is_not_jxl_is_unreadable` — 中身が PNG → `Unreadable`
@@ -462,7 +395,7 @@ Expected: コンパイルエラー
 
 `plan_sort` は `validate_sort_folders` → `read_dir(inbox)`（ファイルだけ。シンボリックリンクは辿らない）→ 小文字の拡張子で `.jxl` と `.jpg`/`.jpeg` を分け、
 stem の小文字で対を作る → JXL ごとに `decode::sniff` が `Jxl` か・`jxl_container_is_complete`・対の JPEG の EOI・`decode::jxl_exif` から
-`DateTimeOriginal`（`In::PRIMARY` の ASCII）→ 行き先 `root/<folder>/` と `root/<folder>/jpeg/` を `read_dir` して小文字名の集合と照合（無いフォルダーは空）→
+`DateTimeOriginal`（`In::PRIMARY` の ASCII）・対の JPEG が無ければ `decode::jxl_is_hdr`（真なら `HdrWithoutPair`）→ 行き先 `root/<folder>/` と `root/<folder>/jpeg/` を `read_dir` して小文字名の集合と照合（無いフォルダーは空）→
 受け箱の中の衝突（同じ行き先の同じ小文字名）を最後に判定、の順。読めない 1 枚は `Keep` にして次へ進む（`Err` は受け箱・ルートが不正なときだけ）。
 
 - [ ] **Step 4: テストが通ることを確かめ、`make check` を通して Commit**
@@ -485,7 +418,7 @@ spec §7.1・§7.3・§7.4。JXL 1 枚から、フル解像度・SDR・sRGB・�
 - Test: `core/src/sort/jpeg.rs` の `mod tests`、`core/src/budget/estimate.rs` の `mod tests`
 
 **Interfaces:**
-- Consumes: `decode::open_with_warnings`（Task 2）、`output_exif::build(.., ExifPolicy::KeepAll)`・`decode::jxl_xmp`・`metadata::xmp::{without_properties, DIVERGENT, MAX_XMP_PACKET_LEN}`・`Embed.xmp`（Task 3）
+- Consumes: `decode::open_with_warnings`（既存。変えない）、`output_exif::build(.., ExifPolicy::KeepAll)`・`decode::jxl_xmp`・`metadata::xmp::{without_properties, DIVERGENT, MAX_XMP_PACKET_LEN}`・`Embed.xmp`（Task 3）
 - Produces（crate 内）:
   - `pub(crate) fn sort::jpeg::write_distribution_jpeg(jxl: &Path, header: &decode::Header, quality: u8, dest: &Path) -> Result<Vec<String>>` —
     `dest` を `File::create`（既存の残骸は切り詰めて上書き）して書き、警告を返す。**借りない版**（借りるのは Task 7 の実行側）
@@ -519,7 +452,7 @@ Expected: コンパイルエラー
 
 `core/examples/sort_peak.rs <jxl> <dest.jpg>` は `estimate_sort` を stderr に出し、1 枚を `execute_sort` 相当で作る（Task 7 前なので
 `#[doc(hidden)] pub fn write_distribution_jpeg_for_measure(path, quality, dest)` を `lib.rs` に足し、予算を借りずに呼ぶ）。
-実物の 67MP・16bit の HDR JXL（Task 1）で 5 回測り、全値と見積もりを実施メモに貼る。**見積もりが実測を下回ったら係数を直す**（spec §7.4）。
+実物の 67MP・16bit の JXL（Task 1 のもの）で 5 回測り、全値と見積もりを実施メモに貼る。**見積もりが実測を下回ったら係数を直す**（spec §7.4）。
 
 - [ ] **Step 5: `make check` を通して Commit**
 
@@ -676,7 +609,7 @@ spec §10。既存の `picture-tool -i ... -o ...` を変えずに動かした�
     `--cutoff-hour` は `value_parser!(u8).range(0..=23)`、`--quality` は `range(1..=100)`
   - `pub fn plan_line(item: &SortItem) -> String` — タブ区切りで `名前・撮影日時（無ければ "-"）・行き先（"261123" か "inbox"）・"move"/"generate"・状態（"overwrite"・理由・空）`
   - `pub fn keep_reason_text(reason: &KeepReason) -> String` — `no capture date` / `unreadable: {message}` / `ambiguous pair: a.jpg, a.jpeg` /
-    `name collision: A.jxl` / `would overwrite (use --overwrite)` / `recycle bin unavailable: {message}` / `failed: {message}`
+    `hdr without a paired jpeg` / `name collision: A.jxl` / `would overwrite (use --overwrite)` / `recycle bin unavailable: {message}` / `failed: {message}`
   - `pub fn sort_exit_code(report: &SortReport) -> ExitCode` — `kept` と `not_started` が空なら 0、それ以外 1（警告は 0 のまま）
 
 - [ ] **Step 1: 失敗するテストを書く**（`test-integrity` を起動してから）
@@ -798,7 +731,7 @@ spec §8。既存のトークンとプリミティブ（`Button`・`Card`・`Dia
 - Consumes: Task 9 のコマンドと DTO
 - Produces:
   - `modes.ts` に `{ value: "sort", label: "振り分け", icon: "⇲" }`（rail 幅 80px に収まることを e2e のスクリーンショットで確かめる）
-  - `sortLabels.ts`: `keepReasonLabel(reason: KeepReason): string`（`撮影日時が読めない`・`読めない: …`・`同じ名前の JPEG が複数ある`・`名前が衝突`・`上書きを承認していない`・`ゴミ箱へ送れない`・`失敗: …`）、
+  - `sortLabels.ts`: `keepReasonLabel(reason: KeepReason): string`（`撮影日時が読めない`・`読めない: …`・`同じ名前の JPEG が複数ある`・`HDR で対の JPEG が無い`・`名前が衝突`・`上書きを承認していない`・`ゴミ箱へ送れない`・`失敗: …`）、
     `summarize(plan: SortPlan): { photos: number; folders: number; overwrites: number; kept: number }`
   - `createSortRun()`: `settings`・`plan`・`running`・`progress`・`result` と `load()`・`pickFolder(target)`・`saveOptions()`・`refresh()`・`run()`・`cancel()`。
     一覧は開いたとき・設定を変えたとき・実行の後・「読み直す」ボタンで `preview_sort` を呼び直す（spec §8）
@@ -892,7 +825,7 @@ git commit  # docs: 撮影日での振り分け: 振り分けの移動と上書�
 | Exif の TIFF が 65,527 バイト以下 | 最小 910・最大 1,158 バイト。MakerNote は 25 枚とも無し、GPS は 18 枚に有り・7 枚に無し | 次へ |
 | 色が enum で、`hdr_type()` が `Pq` か `Hlg` | enum 25（原色 sRGB・白色点 D65・伝達関数 **sRGB**・意図 Perceptual）。`hdr_type()` は **25 枚すべて `None`**、`intensity_target` は 255（既定値）、ビット深度は整数 16 | **外れ（`None`）**。ICC ではなく enum なので `moxcms` feature は要らない。Task 2 は「変換不要」を確かめるだけになり、利用者へ報告する |
 
-その他: 寸法は 9984x6656（13 枚）ほか 12 通り、向きは 25 枚とも 1（縦位置の 1 枚は 6656x9984 で焼き込み済み）。
+その他: 寸法は 9984x6656（13 枚）ほか 11 通り、向きは 25 枚とも 1（縦位置の 1 枚は 6656x9984 で焼き込み済み）。
 
 #### 判断が要る点（利用者へ報告）
 
@@ -1478,3 +1411,14 @@ git commit  # docs: 撮影日での振り分け: 振り分けの移動と上書�
   xyb_encoded: true
   size: 9984x6656 (with orientation 9984x6656) orientation=1
 ```
+
+#### Task 1 の結果を受けた利用者の判断（2026-11-25）
+
+色の行が外れた（実物は HDR ではない）ことを利用者に報告し、利用者は「Task 2 は確認だけにする」を選んだ。これに合わせて spec と計画を直した:
+
+- spec §7.2 を「HDR の JXL（変換しない）」に書き換え、§3・§7.4・§10・§11・§12・§13 の HDR の変換に関わる記述を直した
+- 計画の Task 2 を「実物の JXL の色を LrC の JPEG と比べる（`sdr_compare`）＋ HDR をヘッダで判定する（`decode::jxl_is_hdr`）」に置き換えた。
+  HDR から SDR への変換（旧 Step 3・5〜7：方式 A/B の比較、メモリの見積もりの再確認、README の既知の制限の更新）は行わない
+- HDR（PQ / HLG）の JXL で対の JPEG が無いものは `KeepReason::HdrWithoutPair` で受け箱に残す（Task 4）。CLI と GUI の理由の文言を Task 8・10 に足した
+- 関門の表の「ICC だけなら `moxcms` feature を足す」は不要になった（実物は enum）。新しい依存の表から `moxcms` feature の行を外した
+- 実物の JXL は整数 16bit なので、画素が 1.0 を超える拡張値は持てない。今の読み込みとの色の一致は Task 2 Step 4 の比較で確かめる
