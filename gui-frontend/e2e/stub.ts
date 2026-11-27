@@ -80,6 +80,10 @@ export interface StubOptions {
   holdSort?: boolean;
   /** `process_images` を `window.__releaseHeld()` が呼ばれるまで返さない */
   holdProcess?: boolean;
+  /** `write_image_metadata` を `window.__releaseHeld()` が呼ばれるまで返さない（保存中の画面を検査する） */
+  holdWrite?: boolean;
+  /** 一覧のうち、この index の写真を PNG にする（JPEG 以外には書き込めない画面の検査用） */
+  pngIndexes?: number[];
   /**
    * 計画と結果に、表示名がまったく同じ写真を 2 枚ずつ入れる。
    * 表示名は `to_string_lossy` で作るので、別の写真が同じ名前で届きうる
@@ -108,6 +112,8 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       sortRunRefused: boolean;
       holdSort: boolean;
       holdProcess: boolean;
+      holdWrite: boolean;
+      pngIndexes: number[];
       sortDuplicateNames: boolean;
       template: Template;
     }) => {
@@ -123,6 +129,8 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       sortRunRefused,
       holdSort,
       holdProcess,
+      holdWrite,
+      pngIndexes,
       sortDuplicateNames,
       template,
     } = opts;
@@ -157,7 +165,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
     }
 
     function indexOfPath(path: string): number {
-      const m = /(\d+)\.jpg$/.exec(path);
+      const m = /(\d+)\.(?:jpg|png)$/.exec(path);
       return m ? Number(m[1]) : 0;
     }
 
@@ -205,11 +213,12 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
     function imagesFor(folder: string) {
       const dir = folder.replace(/\/+$/, "") || "/photos";
       return Array.from({ length: imageCount }, (_, i) => {
-        const path = `${dir}/${i}.jpg`;
+        const ext = pngIndexes.includes(i) ? "png" : "jpg";
+        const path = `${dir}/${i}.${ext}`;
         const saved = stored.get(path) as { rating: number | null } | undefined;
         return {
           ...template.image,
-          name: `photo-${String(i).padStart(4, "0")}.jpg`,
+          name: `photo-${String(i).padStart(4, "0")}.${ext}`,
           path,
           // 更新日は**隣り合う 2 枚を入れ替えた順**に振る（0↔1, 2↔3, ...）。
           // 名前順・その逆順のどちらとも一致しない並びなので、
@@ -427,10 +436,11 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       // 呼ばれた回数を記録する。「連打しても実際の書き込みは1回だけ」を
       // 検査するときの前提条件（本当に1回しか実行されていないか）に使う
       // （Task 15 fix round 裁定 T4 Minor#4）
-      write_image_metadata: ({ path, metadata }: { path: string; metadata: unknown }) => {
+      write_image_metadata: async ({ path, metadata }: { path: string; metadata: unknown }) => {
         const log = ((window as any).__writeMetadataRequests ??= []);
         log.push({ path });
         if (!granted) throw "This folder has not been approved for metadata editing";
+        if (holdWrite) await hold();
         const normalized = normalizeMetadata(metadata);
         stored.set(path, normalized);
         return { ...template.metadata, metadata: normalized, warnings: [] };
@@ -482,6 +492,8 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       sortRunRefused: options.sortRunRefused ?? false,
       holdSort: options.holdSort ?? false,
       holdProcess: options.holdProcess ?? false,
+      holdWrite: options.holdWrite ?? false,
+      pngIndexes: options.pngIndexes ?? [],
       sortDuplicateNames: options.sortDuplicateNames ?? false,
       template: TEMPLATE,
     }

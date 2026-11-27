@@ -26,17 +26,132 @@ test.describe("メタデータモード", () => {
       .click();
   });
 
-  test("spec §5-2 の 7 要素がすべて場所を持つ", async ({ page }) => {
+  test("情報インスペクターは上から ヘッダー部・3 見出し・フッター の順に並ぶ（spec §5-2）", async ({
+    page,
+  }) => {
     const panel = page.locator('[data-region="right"]');
 
-    await expect(panel.getByText("photo-0000.jpg")).toBeVisible();
+    // 各要素が存在し、編集部品も見えていること（順序だけ見て中身が無いのを通さない）
     await expect(page.getByLabel("タイトル")).toBeVisible();
     await expect(page.getByLabel("コメント")).toBeVisible();
     await expect(page.getByRole("slider", { name: "レーティング" })).toBeVisible();
-    await expect(panel.getByText("撮影情報")).toBeVisible();
-    await expect(panel.getByText("書き込みの許可")).toBeVisible();
-    await expect(page.getByRole("button", { name: "保存して次の写真へ" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "保存", exact: true })).toBeVisible();
+
+    const tops: [string, number][] = [];
+    const targets: [string, ReturnType<typeof panel.locator>][] = [
+      ["ヘッダー部（ファイル名）", panel.getByText("photo-0000.jpg")],
+      ["タイトルとコメント", panel.getByRole("button", { name: "タイトルとコメント" })],
+      ["レーティング", panel.getByRole("button", { name: "レーティング" })],
+      ["撮影情報", panel.getByRole("button", { name: "撮影情報" })],
+      ["フッター（保存して次の写真へ）", panel.getByRole("button", { name: "保存して次の写真へ" })],
+      ["フッター（保存）", panel.getByRole("button", { name: "保存", exact: true })],
+    ];
+    for (const [name, loc] of targets) {
+      await expect(loc, name).toBeVisible();
+      tops.push([name, (await loc.boundingBox())!.y]);
+    }
+    for (let i = 1; i < tops.length; i++) {
+      expect(tops[i][1], `${tops[i][0]} は ${tops[i - 1][0]} より下`).toBeGreaterThan(tops[i - 1][1]);
+    }
+    // 取り除いたカードが残っていないこと（前提: 上で panel が描画済み）
+    await expect(panel.getByText("書き込みの許可")).toHaveCount(0);
+    await expect(panel.getByText("編集できない形式")).toHaveCount(0);
+  });
+
+  test("写真が未選択のときは空の案内だけで、フッターは出ない", async ({ page }) => {
+    await installTauriStub(page, { imageCount: 4 });
+    await page.goto("/");
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "情報" })
+      .click();
+    const panel = page.locator('[data-region="right"]');
+    await expect(panel.getByText("グリッドで写真を 1 枚選んでください")).toBeVisible();
+    await expect(panel.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: "保存して次の写真へ" })).toHaveCount(0);
+  });
+
+  test("grant link sits in the footer at 1440×800", async ({ page }) => {
+    const panel = page.locator('[data-region="right"]');
+    const reason = panel.getByText("このフォルダーへの書き込みが未許可です");
+    const link = panel.getByRole("button", { name: "許可する…" });
+    await expect(reason).toBeInViewport();
+    await expect(link).toBeInViewport();
+    // 前提: まだ許可済みの印は無い
+    await expect(panel.getByText("書き込み許可済み")).toHaveCount(0);
+
+    await link.click();
+    await expect(panel.getByText("書き込み許可済み")).toBeVisible();
+    await expect(reason).toHaveCount(0);
+    await expect(link).toHaveCount(0);
+  });
+
+  test("saving label replaces the pressed button", async ({ page }) => {
+    await installTauriStub(page, { imageCount: 4, holdWrite: true });
+    await page.goto("/");
+    await page.getByRole("button", { name: "photos", exact: false }).first().click();
+    await page.getByRole("listbox", { name: "写真" }).getByRole("option").first().click();
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "情報" })
+      .click();
+    const panel = page.locator('[data-region="right"]');
+    await panel.getByRole("button", { name: "許可する…" }).click();
+    await page.getByLabel("タイトル").fill("港");
+
+    const next = panel.getByRole("button", { name: "保存して次の写真へ" });
+    await next.click();
+    await expect(panel.getByRole("button", { name: "保存しています…" })).toHaveCount(1);
+    // 押したのは主ボタン。そのボタンだけが替わり、「保存」は元の文言のまま
+    await expect(next).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+    // 後から確認できるよう、保存中の瞬間の文言を取る
+    expect(await panel.getByRole("button").allInnerTexts()).toContain("保存しています…");
+
+    await page.evaluate(() => (window as any).__releaseHeld());
+    await expect(panel.getByRole("button", { name: "保存しています…" })).toHaveCount(0);
+    await expect(panel.getByText("photo-0001.jpg")).toBeVisible();
+  });
+
+  test("collapsed header save follows the same reason", async ({ page }) => {
+    const panel = page.locator('[data-region="right"]');
+    // 前提: 畳む前の右パネルでも同じ理由が出ている
+    await expect(panel.getByText("このフォルダーへの書き込みが未許可です")).toBeVisible();
+
+    await page.getByRole("button", { name: "右パネルを畳む" }).click();
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByText("このフォルダーへの書き込みが未許可です")).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+
+    await page.getByRole("button", { name: "許可する…" }).click();
+    await expect(page.getByText("このフォルダーへの書き込みが未許可です")).toHaveCount(0);
+    // 許可しただけでは変更が無いので、まだ押せない（理由の行も出さない）
+    await expect(page.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+
+    // 右パネルを開き直して編集してから、また畳む
+    await page.getByRole("button", { name: "右パネルを開く" }).click();
+    await page.getByLabel("タイトル").fill("夕暮れの港");
+    await page.getByRole("button", { name: "右パネルを畳む" }).click();
+    await expect(page.getByRole("button", { name: "保存", exact: true })).toBeEnabled();
+  });
+
+  test("non-JPEG shows its reason", async ({ page }) => {
+    await installTauriStub(page, { imageCount: 4, pngIndexes: [1] });
+    await page.goto("/");
+    await page.getByRole("button", { name: "photos", exact: false }).first().click();
+    const grid = page.getByRole("listbox", { name: "写真" });
+    await grid.getByRole("option").first().click();
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "情報" })
+      .click();
+    const panel = page.locator('[data-region="right"]');
+    // 前提: JPEG のときはこの理由は出ない
+    await expect(panel.getByText("この形式には書き込めません（JPEG のみ）")).toHaveCount(0);
+
+    await grid.getByRole("option").nth(1).click();
+    await expect(panel.getByText("photo-0001.png")).toBeVisible();
+    await expect(panel.getByText("この形式には書き込めません（JPEG のみ）")).toBeVisible();
+    await expect(panel.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
   });
 
   test("承認前は保存できない（spec §衝突2）", async ({ page }) => {
@@ -49,8 +164,8 @@ test.describe("メタデータモード", () => {
   });
 
   test("承認すると保存でき、値がファイルに残る", async ({ page }) => {
-    await page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." }).click();
-    await expect(page.getByText("このフォルダーへ書き込めます", { exact: false })).toBeVisible();
+    await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
+    await expect(page.locator('[data-region="right"]').getByText("書き込み許可済み")).toBeVisible();
 
     const panel = page.locator('[data-region="right"]');
     await page.getByLabel("タイトル").fill("夕暮れの港");
@@ -81,7 +196,7 @@ test.describe("メタデータモード", () => {
       .getByRole("button", { name: "情報" })
       .click();
 
-    await page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." }).click();
+    await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
 
     // grants.request() が拒否を承認と取り違えると、この通知だけが出なくなる
     // （表示状態自体は roots が変わらない限り崩れないので、通知を見ないと
@@ -89,9 +204,9 @@ test.describe("メタデータモード", () => {
     await expect(page.getByText("書き込みは許可されませんでした。")).toBeVisible();
 
     // 拒否されても承認済みの表示にはならず、許可ボタンも消えない
-    await expect(page.getByText("このフォルダーへ書き込めます", { exact: false })).toBeHidden();
+    await expect(page.locator('[data-region="right"]').getByText("書き込み許可済み")).toBeHidden();
     await expect(
-      page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." })
+      page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" })
     ).toBeVisible();
 
     // 前提条件: 未保存の変更はある
@@ -105,7 +220,7 @@ test.describe("メタデータモード", () => {
   test("保存で正規化された値が saved に採られる（送った値ではなく戻り値を使う）", async ({
     page,
   }) => {
-    await page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." }).click();
+    await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
 
     const panel = page.locator('[data-region="right"]');
     // 前後に空白を付けて保存する。スタブは保存時に trim して返す（core の正規化を模す）
@@ -141,7 +256,7 @@ test.describe("メタデータモード", () => {
   });
 
   test("「保存して次の写真へ」は編集対象を 1 つ進める", async ({ page }) => {
-    await page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." }).click();
+    await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
     await page.getByLabel("タイトル").fill("一枚目");
     await page.getByRole("button", { name: "保存して次の写真へ" }).click();
     await expect(
@@ -178,6 +293,11 @@ test.describe("メタデータモード", () => {
 
   test("撮影情報は実データ（get_exif_info）が出る", async ({ page }) => {
     const panel = page.locator('[data-region="right"]');
+    // 前提: 見出しはあり、既定では閉じている（開く前は実データが出ていない）
+    const heading = panel.getByRole("button", { name: "撮影情報" });
+    await expect(heading).toHaveAttribute("aria-expanded", "false");
+    await expect(panel.getByText("ILCE-7M4", { exact: false })).toHaveCount(0);
+    await heading.click();
     await expect(panel.getByText("ILCE-7M4", { exact: false })).toBeVisible();
     await expect(panel.getByText("FE 35mm F1.4 GM")).toBeVisible();
   });
@@ -220,7 +340,7 @@ test.describe("メタデータモード", () => {
       .getByRole("navigation", { name: "モード" })
       .getByRole("button", { name: "情報" })
       .click();
-    await page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." }).click();
+    await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
 
     for (let i = 0; i < 30; i++) {
       // 「保存して次の写真へ」は isDirty を要求する（spec の disabled 判定どおり）。
@@ -352,7 +472,7 @@ test.describe("メタデータモード", () => {
   test("裁定R1: 保存して移動を連打しても成功トーストは書き込めた分しか出ない", async ({
     page,
   }) => {
-    await page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." }).click();
+    await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
     await page.getByLabel("タイトル").fill("書きかけ");
     await page.getByRole("listbox", { name: "写真" }).getByRole("option").nth(1).click();
 
@@ -396,7 +516,7 @@ test.describe("メタデータモード", () => {
     await page.getByLabel("タイトル").fill("書きかけ");
     await expect.poll(lastUnsaved).toBe(true);
 
-    await page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." }).click();
+    await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
     await page.getByRole("button", { name: "保存", exact: true }).click();
     await expect.poll(lastUnsaved).toBe(false);
   });
@@ -464,7 +584,7 @@ test.describe("メタデータモード", () => {
     // ★は list_images が返すので、付いていれば開いた瞬間から出ている
     await expect(tile.getByText("★", { exact: false })).toBeHidden();
 
-    await page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." }).click();
+    await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
     const rating = page.getByRole("slider", { name: "レーティング" });
     await rating.focus();
     await rating.press("ArrowRight");

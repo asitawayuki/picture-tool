@@ -7,7 +7,13 @@
   import type { AppMode } from "./lib/shell/modes";
   import FolderTree from "./lib/browser/FolderTree.svelte";
   import PhotoGrid from "./lib/browser/PhotoGrid.svelte";
-  import { convertBlocker, sortBlocker as sortBlockerOf, type BlockerAction } from "./lib/panels/blockers";
+  import {
+    convertBlocker,
+    metadataBlocker as metadataBlockerOf,
+    sortBlocker as sortBlockerOf,
+    type Blocker,
+    type BlockerAction,
+  } from "./lib/panels/blockers";
   import BlockerLine from "./lib/panels/BlockerLine.svelte";
   import ConvertPanel from "./lib/panels/ConvertPanel.svelte";
   import MetadataPanel from "./lib/panels/MetadataPanel.svelte";
@@ -146,6 +152,20 @@
   let editingFolder = $derived(editingPath === null ? "" : parentFolder(editingPath));
   let canWriteEditing = $derived(editingPath !== null && grants.allows(editingPath));
   let editingIsJpeg = $derived(editingImage !== null && isEditableImage(editingImage.name));
+  // 情報の主ボタンの可否と理由は 1 つの式から導く（D-3）。写真が無いときは
+  // 理由を出さず、無効にだけする（パネルは空の状態を出し、ヘッダーは行を出さない）
+  let metadataBlock = $derived<Blocker | null>(
+    editingImage === null
+      ? { message: null, action: null }
+      : metadataBlockerOf({
+          editable: editingIsJpeg,
+          canWrite: canWriteEditing,
+          saving: metadata.saving,
+          dirty: metadata.isDirty,
+        })
+  );
+  // ヘッダーの `保存` が自分で押されたときだけ文言を替える
+  let headerSavePressed = $state(false);
   // 「次へ」は**画面に出ている並び**を辿る。絞り込みの外へ飛ぶと、送った先が
   // グリッドに無い（選択枠も付かない）状態になる。編集中の写真が絞り込みで
   // 隠れている場合は index が -1 になり、次が無い扱いになる
@@ -387,6 +407,19 @@
     if (action === "pick-output") void convert.pickOutput(currentFolder);
   }
 
+  function handleMetadataBlockerAction(action: BlockerAction) {
+    if (action === "grant") void handleGrant();
+  }
+
+  async function handleHeaderSave() {
+    headerSavePressed = true;
+    try {
+      await handleSaveMetadata();
+    } finally {
+      headerSavePressed = false;
+    }
+  }
+
   function handleProcess() {
     if (canProcess) convert.request(selectedImages, presets.active);
   }
@@ -532,8 +565,10 @@
         draft={metadata}
         canWrite={canWriteEditing}
         editable={editingIsJpeg}
+        blocker={metadataBlock}
+        onBlockerAction={handleMetadataBlockerAction}
         hasNext={nextImagePath !== null}
-        onGrant={handleGrant}
+        showThumbnail={true}
         onSave={handleSaveMetadata}
         onSaveAndNext={handleSaveAndNext}
         thumbnailFor={thumbnails.get}
@@ -588,10 +623,9 @@
       {selectedPaths.size} 枚を変換
     </Button>
   {:else if mode === "metadata"}
-    <Button
-      variant="filled"
-      disabled={!canWriteEditing || !editingIsJpeg || !metadata.isDirty || metadata.saving}
-      onclick={handleSaveMetadata}>保存</Button>
+    <BlockerLine blocker={metadataBlock} onAction={handleMetadataBlockerAction} />
+    <Button variant="filled" disabled={metadataBlock !== null} onclick={handleHeaderSave}
+      >{metadata.saving && headerSavePressed ? "保存しています…" : "保存"}</Button>
   {/if}
 {/snippet}
 

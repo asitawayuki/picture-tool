@@ -131,7 +131,7 @@ test.describe("グリッドの絞り込みと並び順", () => {
 
     // 「保存して次の写真へ」は canSave も見る（承認済み・変更あり）。
     // それを満たさないまま disabled を見ても、次があるかどうかの検査にならない
-    await page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." }).click();
+    await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
     await page.getByLabel("タイトル").fill("夕暮れの港");
 
     const next = page.getByRole("button", { name: "保存して次の写真へ" });
@@ -241,7 +241,7 @@ test.describe("グリッドの絞り込みと並び順", () => {
 
     // canSave を満たす（承認済み ＋ 変更あり）。満たさないままボタンを押しても
     // 何も起きないので、検査そのものが成立しない
-    await page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." }).click();
+    await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
     await page.getByLabel("タイトル").fill("夕暮れの港");
     // ★を 5 から 3 へ落とす。保存すると「★5」の条件から外れる
     const rating = page.getByRole("slider", { name: "レーティング" });
@@ -269,7 +269,7 @@ test.describe("グリッドの絞り込みと並び順", () => {
       .getByRole("navigation", { name: "モード" })
       .getByRole("button", { name: "情報" })
       .click();
-    await page.getByRole("button", { name: "このフォルダーへの書き込みを許可..." }).click();
+    await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
     await page.getByLabel("タイトル").fill("夕暮れの港");
     const rating = page.getByRole("slider", { name: "レーティング" });
     await rating.focus();

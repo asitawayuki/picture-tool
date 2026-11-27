@@ -1,7 +1,9 @@
 <script lang="ts">
   import Icon from "../ui/Icon.svelte";
   import Button from "../ui/Button.svelte";
-  import Card from "../ui/Card.svelte";
+  import Section from "../ui/Section.svelte";
+  import BlockerLine from "./BlockerLine.svelte";
+  import type { Blocker, BlockerAction } from "./blockers";
   import Rating from "../ui/Rating.svelte";
   import TextField from "../ui/TextField.svelte";
   import { getExifInfo } from "../api";
@@ -12,15 +14,19 @@
   interface Props {
     image: ImageEntry | null;
     draft: ReturnType<typeof createMetadataDraft>;
-    /** このフォルダーへの書き込みが承認済みか */
+    /** このフォルダーへの書き込みが承認済みか（ヘッダー部の `書き込み許可済み` 用） */
     canWrite: boolean;
     /** JPEG 以外は編集できない（Rust 側が弾く） */
     editable: boolean;
+    /** 保存できない理由。null なら保存できる（App の `metadataBlocker`。D-3） */
+    blocker: Blocker | null;
+    onBlockerAction: (action: BlockerAction) => void;
     /** 「保存して次の写真へ」で送る先があるか */
     hasNext: boolean;
-    onGrant: () => void;
-    onSave: () => void;
-    onSaveAndNext: () => void;
+    /** 1 枚表示ではサムネイルが写真そのものなので出さない（Task 7） */
+    showThumbnail: boolean;
+    onSave: () => void | Promise<unknown>;
+    onSaveAndNext: () => void | Promise<unknown>;
     thumbnailFor: (path: string, size: number) => string | undefined;
     onRequestThumbnail: (
       path: string,
@@ -35,16 +41,34 @@
     draft,
     canWrite,
     editable,
+    blocker,
+    onBlockerAction,
     hasNext,
-    onGrant,
+    showThumbnail,
     onSave,
     onSaveAndNext,
     thumbnailFor,
     onRequestThumbnail,
   }: Props = $props();
 
-  // 保存できるのは「JPEG で、承認済みで、変更があって、保存中でない」とき
-  let canSave = $derived(editable && canWrite && draft.isDirty && !draft.saving);
+  // 保存できるかは理由の式（blocker）と同じ判定から導く
+  let canSave = $derived(blocker === null);
+
+  /**
+   * このパネルの中で最後に押した保存ボタン。保存中の文言を替えるのはこのボタンだけ
+   * （未保存ガードのダイアログやヘッダーから始まった保存では替えない）。
+   * 保存が終わったら必ず戻す ── 残すと、後で別の経路から始まった保存で文言が替わる
+   */
+  let pressed = $state<"save" | "saveAndNext" | null>(null);
+
+  async function press(which: "save" | "saveAndNext", action: () => void | Promise<unknown>) {
+    pressed = which;
+    try {
+      await action();
+    } finally {
+      pressed = null;
+    }
+  }
 
   const THUMB = 160;
 
@@ -94,31 +118,33 @@
 </script>
 
 <div class="panel">
-  <div class="scroll">
-    {#if !image}
-      <p class="empty">グリッドで写真を 1 枚選んでください。</p>
-    {:else}
-      {@const thumb = thumbnailFor(image.path, THUMB)}
-      <!-- 1. サムネイル + ファイル名 + 未保存表示 -->
-      <Card level={1} padding="var(--space-3)">
-        <div class="head">
+  {#if !image}
+    <p class="empty-center">グリッドで写真を 1 枚選んでください</p>
+  {:else}
+    {@const thumb = thumbnailFor(image.path, THUMB)}
+    <div class="scroll">
+      <!-- ヘッダー部: サムネイル（任意）・ファイル名・寸法・未保存の印・許可済みの印 -->
+      <div class="head">
+        {#if showThumbnail}
           {#if thumb}
             <img class="thumb" src="data:image/jpeg;base64,{thumb}" alt="" />
           {:else}
             <div class="thumb placeholder" aria-hidden="true"><Icon name="image" size={32} /></div>
           {/if}
-          <div class="head-text">
-            <p class="name">{image.name}</p>
-            <p class="dims">{image.width}×{image.height}</p>
-            {#if draft.isDirty}
-              <p class="unsaved">未保存の変更があります</p>
-            {/if}
-          </div>
+        {/if}
+        <div class="head-text">
+          <p class="name">{image.name}</p>
+          <p class="dims">{image.width}×{image.height}</p>
+          {#if draft.isDirty}
+            <p class="unsaved">未保存の変更があります</p>
+          {/if}
+          {#if canWrite}
+            <p class="granted">書き込み許可済み</p>
+          {/if}
         </div>
-      </Card>
+      </div>
 
-      <!-- 2. タイトル / 3. コメント -->
-      <Card level={1} title="タイトルとコメント">
+      <Section id="metadata.text" title="タイトルとコメント">
         <TextField
           bind:value={draft.values.title}
           label="タイトル"
@@ -142,15 +168,14 @@
             <p class="warning">{warning}</p>
           {/each}
         </div>
-      </Card>
+      </Section>
 
-      <!-- 4. レーティング -->
-      <Card level={1} title="レーティング">
+      <Section id="metadata.rating" title="レーティング">
         <Rating bind:value={draft.values.rating} disabled={!editable || draft.loading || draft.saving} />
-      </Card>
+      </Section>
 
-      <!-- 5. 撮影情報（読み取り専用） -->
-      <Card level={1} title="撮影情報">
+      <!-- 撮影情報（読み取り専用。既定で閉） -->
+      <Section id="metadata.exif" title="撮影情報">
         {#if exifRows.length === 0}
           <p class="empty">Exif がありません。</p>
         {:else}
@@ -161,37 +186,22 @@
             {/each}
           </dl>
         {/if}
-      </Card>
+      </Section>
+    </div>
 
-      {#if !editable}
-        <Card level={1} title="編集できない形式">
-          <p class="empty">タイトル・コメント・評価を書き込めるのは JPEG だけです。</p>
-        </Card>
-      {/if}
-
-      <!-- 6. 書き込み承認の状態表示 -->
-      <Card level={1} title="書き込みの許可">
-        {#if canWrite}
-          <p class="empty">このフォルダーへ書き込めます（アプリを終了すると解除されます）。</p>
-        {:else}
-          <p class="empty">このフォルダーへの書き込みはまだ許可されていません。</p>
-          <div class="sub">
-            <Button variant="outlined" onclick={onGrant}>このフォルダーへの書き込みを許可...</Button>
-          </div>
-        {/if}
-      </Card>
-    {/if}
-  </div>
-
-  <!-- 7. 連続して付けていく作業が主なので、次へ送りを主ボタンに置く（spec §5-2） -->
-  <div class="action">
-    <Button
-      variant="filled"
-      full
-      disabled={!canSave || !hasNext}
-      onclick={onSaveAndNext}>保存して次の写真へ</Button>
-    <Button variant="outlined" full disabled={!canSave} onclick={onSave}>保存</Button>
-  </div>
+    <!-- 連続して付けていく作業が主なので、次へ送りを主ボタンに置く（spec §5-2） -->
+    <div class="action">
+      <BlockerLine {blocker} onAction={onBlockerAction} />
+      <Button
+        variant="filled"
+        full
+        disabled={!canSave || !hasNext}
+        onclick={() => press("saveAndNext", onSaveAndNext)}
+        >{draft.saving && pressed === "saveAndNext" ? "保存しています…" : "保存して次の写真へ"}</Button>
+      <Button variant="outlined" full disabled={!canSave} onclick={() => press("save", onSave)}
+        >{draft.saving && pressed === "save" ? "保存しています…" : "保存"}</Button>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -232,6 +242,24 @@
   .head {
     display: flex;
     gap: var(--space-3);
+  }
+
+  .empty-center {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    padding: var(--space-3);
+    text-align: center;
+    font: var(--md-sys-typescale-body-sm);
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .granted {
+    margin: var(--space-1) 0 0;
+    font: var(--md-sys-typescale-body-sm);
+    color: var(--md-sys-color-on-surface-variant);
   }
 
   .thumb {
