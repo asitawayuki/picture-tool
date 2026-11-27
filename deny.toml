@@ -9,14 +9,16 @@ all-features = true
 ignore = [
   # quick-xml 0.37 の 2 件（修正は 0.41 以降）。属性の重複検査が属性数の 2 乗の時間（0194）、
   # NsReader の名前空間宣言が上限なく確保される（0195）。どちらも細工した XMP での DoS。
-  # 当方の XMP の読み取りは JPEG（APP1 で 64KB 以下）と JPEG XL の XMP 箱（1MiB 以下）だけで、
-  # 2026-11-27 の実測（quick-xml 0.37.5、release）: 1MiB の開始タグ 1 つに属性 105,417 個で
-  # 属性の読み取りが約 11.7 秒、名前空間宣言 62,334 個で 3ms・ピーク RSS 7MB。
-  # 細工したファイル 1 枚の処理が十数秒遅くなるに留まる。
-  # 解消には core/src/metadata/xmp.rs の 0.42 への移行が要る（文字参照が別のイベントになる
-  # 挙動の変更があるので別作業）。little_exif 0.6.23（最新）も 0.37 に依存している
-  { id = "RUSTSEC-2026-0194", reason = "XMP は 1MiB 以下。quick-xml 0.42 への移行は別作業" },
-  { id = "RUSTSEC-2026-0195", reason = "XMP は 1MiB 以下。quick-xml 0.42 への移行は別作業" },
+  # 当方の XMP の読み取り（core/src/metadata/xmp.rs）は 0.42 に移った。
+  # 残る 0.37 は little_exif 0.6.23（最新・`=` で固定）の依存で、little_exif が使うのは PNG の
+  # 書き込み（png/mod.rs の clear_exif_from_xmp_metadata）だけ。core は little_exif を
+  # FileExtension::JPEG でしか呼ばないので、リンクはされるが当方の処理からは通らない。
+  # 1MiB の開始タグ 1 つに属性 105,425 個を並べたときの属性の読み取り（release、2026-11-27）:
+  # 0.37.5 は約 11.6 秒、0.42.0 は 12ms。名前空間宣言 62,334 個は 0.37.5 で 6ms・ピーク RSS 7MB、
+  # 0.42.0 は既定の上限（128）を超えた時点で Err（LrC の書き出し 50 枚の宣言は 12〜13 個）。
+  # little_exif が 0.41 以降に上がったら、ここの 2 件を消す
+  { id = "RUSTSEC-2026-0194", reason = "当方の読み取りは 0.42 に移った。残る 0.37 は little_exif の PNG 書き込み用で、core は JPEG でしか呼ばない" },
+  { id = "RUSTSEC-2026-0195", reason = "当方の読み取りは 0.42 に移った。残る 0.37 は little_exif の PNG 書き込み用で、core は JPEG でしか呼ばない" },
 ]
 
 [licenses]

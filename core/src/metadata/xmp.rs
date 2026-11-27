@@ -10,7 +10,8 @@
 use anyhow::{Result, anyhow, bail};
 use img_parts::Bytes;
 use img_parts::jpeg::{Jpeg, JpegSegment, markers};
-use quick_xml::events::{BytesStart, BytesText, Event};
+use quick_xml::escape::{resolve_xml_entity, unescape_with};
+use quick_xml::events::{BytesRef, BytesStart, BytesText, Event};
 use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::{NsReader, Writer};
 
@@ -63,17 +64,15 @@ pub(super) struct XmpSide {
 
 impl XmpSide {
     /// 4 プロパティなら対応するフィールドへ入れる（要素のテキストも属性の値も同じ規則）
-    fn assign(&mut self, uri: &[u8], local: &[u8], text: &str) {
+    fn assign(&mut self, uri: &str, local: &str, text: &str) {
         match (uri, local) {
-            (u, b"Rating") if u == NS_XMP.as_bytes() => {
+            (NS_XMP, "Rating") => {
                 self.rating = parse_stars(text);
                 self.rejected = is_rejected(text);
             }
-            (u, b"Rating") if u == NS_MS_PHOTO.as_bytes() => {
-                self.ms_rating_percent = text.trim().parse().ok()
-            }
-            (u, b"title") if u == NS_DC.as_bytes() => self.title = cleaned(text),
-            (u, b"description") if u == NS_DC.as_bytes() => self.description = cleaned(text),
+            (NS_MS_PHOTO, "Rating") => self.ms_rating_percent = text.trim().parse().ok(),
+            (NS_DC, "title") => self.title = cleaned(text),
+            (NS_DC, "description") => self.description = cleaned(text),
             _ => {}
         }
     }
@@ -103,21 +102,43 @@ pub(super) fn extract(jpeg: &Jpeg) -> Result<Option<String>> {
     Ok(Some(xml.to_owned()))
 }
 
-fn is_owned_name(ns: &ResolveResult<'_>, local: &[u8], names: &[(&str, &str)]) -> bool {
+fn is_owned_name(ns: &ResolveResult<'_>, local: &str, names: &[(&str, &str)]) -> bool {
     names
         .iter()
         .any(|(uri, name)| matches(ns, local, uri, name))
 }
 
-fn uri_of<'ns>(ns: &ResolveResult<'ns>) -> Option<&'ns [u8]> {
+fn uri_of<'ns>(ns: &ResolveResult<'ns>) -> Option<&'ns str> {
     match ns {
         ResolveResult::Bound(Namespace(uri)) => Some(*uri),
         _ => None,
     }
 }
 
-fn matches(ns: &ResolveResult<'_>, local: &[u8], uri: &str, name: &str) -> bool {
-    uri_of(ns) == Some(uri.as_bytes()) && local == name.as_bytes()
+fn matches(ns: &ResolveResult<'_>, local: &str, uri: &str, name: &str) -> bool {
+    uri_of(ns) == Some(uri) && local == name
+}
+
+/// 文字参照（`&#x6E2F;`）と XML の定義済み実体参照（`&amp;` など）を解決する。
+/// **定義されていない実体は `Err`。** 黙って落とすと、欠けた値を正しい値として扱ってしまう
+fn resolve_reference(reference: &BytesRef<'_>) -> Result<String> {
+    if let Some(ch) = reference.resolve_char_ref()? {
+        return Ok(ch.to_string());
+    }
+    resolve_xml_entity(reference)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            anyhow!(
+                "XMP に定義されていない実体参照があります: &{};",
+                &**reference
+            )
+        })
+}
+
+/// 属性の値の参照を解決する。空白の正規化（改行・タブを空白へ）はしない
+/// （quick-xml 0.37 の `unescape_value` と同じ値にするため）
+fn attribute_value(raw: &str) -> Result<String> {
+    Ok(unescape_with(raw, resolve_xml_entity)?.into_owned())
 }
 
 /// `xmp:Rating` の文字列を★にする。
@@ -162,13 +183,13 @@ pub(super) fn read(packet: &str) -> Result<XmpSide> {
                 }
             }
             Event::Start(ref start) => {
-                let local = start.local_name().as_ref().to_vec();
+                let local = start.local_name().as_ref().to_owned();
                 let frame = frame_of(&ns, &local, stack.last());
                 // 4 プロパティなら、その名前空間 URI（`ns` の借用を終わらせるため写す）
                 let owned_uri = (stack.last() == Some(&Frame::TopDescription))
                     .then(|| uri_of(&ns).filter(|_| is_owned_name(&ns, &local, &OWNED)))
                     .flatten()
-                    .map(<[u8]>::to_vec);
+                    .map(str::to_owned);
                 if frame == Frame::TopDescription {
                     read_compact_attributes(&reader, start, &mut side)?;
                     stack.push(frame);
@@ -201,16 +222,20 @@ fn read_compact_attributes(
 ) -> Result<()> {
     for attribute in start.attributes() {
         let attribute = attribute?;
-        let (ns, local) = reader.resolve_attribute(attribute.key);
+        let (ns, local) = reader.resolver().resolve_attribute(attribute.key);
         let Some(uri) = uri_of(&ns) else { continue };
-        let value = attribute.unescape_value()?.into_owned();
+        let value = attribute_value(&attribute.value)?;
         side.assign(uri, local.as_ref(), &value);
     }
     Ok(())
 }
 
 /// 要素の中から最初の非空テキストを取る。`rdf:Alt` があれば
-/// `xml:lang="x-default"` の `rdf:li` を優先する
+/// `xml:lang="x-default"` の `rdf:li` を優先する。
+///
+/// **1 つの値は、連続するテキストと参照のイベントをつないだもの。** quick-xml 0.38 以降は
+/// `A &amp; B` が `Text("A ")` `GeneralRef("amp")` `Text(" B")` の 3 つで届くので、
+/// 最初のテキストのイベントだけを拾うと `&` から後ろが黙って欠ける
 fn read_first_text(
     reader: &mut NsReader<&[u8]>,
     end: &quick_xml::events::BytesEnd<'_>,
@@ -218,32 +243,42 @@ fn read_first_text(
     let mut preferred: Option<String> = None;
     let mut first: Option<String> = None;
     let mut in_default = false;
+    let mut pending = String::new();
 
     loop {
         let (ns, event) = reader.read_resolved_event()?;
         match event {
+            Event::Text(ref text) => {
+                pending.push_str(text);
+                continue;
+            }
+            Event::GeneralRef(ref reference) => {
+                pending.push_str(&resolve_reference(reference)?);
+                continue;
+            }
+            _ => {}
+        }
+        // テキスト以外のイベントで値が区切れる。`in_default` を更新する前に確定させる
+        let text = pending.trim();
+        if !text.is_empty() {
+            if in_default && preferred.is_none() {
+                preferred = Some(text.to_owned());
+            }
+            if first.is_none() {
+                first = Some(text.to_owned());
+            }
+        }
+        pending.clear();
+        match event {
             Event::Eof => break,
             Event::Start(ref start) if matches(&ns, start.local_name().as_ref(), NS_RDF, "li") => {
                 in_default = start.attributes().flatten().any(|attribute| {
-                    attribute.key.as_ref() == b"xml:lang"
-                        && attribute.value.as_ref() == b"x-default"
+                    attribute.key.as_ref() == "xml:lang" && attribute.value == "x-default"
                 });
             }
             Event::End(ref e) if e.name() == end.name() => break,
             Event::End(ref e) if matches(&ns, e.local_name().as_ref(), NS_RDF, "li") => {
                 in_default = false;
-            }
-            Event::Text(text) => {
-                let text = text.unescape()?.trim().to_string();
-                if text.is_empty() {
-                    continue;
-                }
-                if in_default && preferred.is_none() {
-                    preferred = Some(text.clone());
-                }
-                if first.is_none() {
-                    first = Some(text);
-                }
             }
             _ => {}
         }
@@ -279,7 +314,7 @@ enum Frame {
     Other,
 }
 
-fn frame_of(ns: &ResolveResult<'_>, local: &[u8], parent: Option<&Frame>) -> Frame {
+fn frame_of(ns: &ResolveResult<'_>, local: &str, parent: Option<&Frame>) -> Frame {
     let at_packet_top = matches!(parent, None | Some(Frame::PacketRoot));
     if at_packet_top && matches(ns, local, NS_RDF, "RDF") {
         Frame::RdfRoot
@@ -473,7 +508,7 @@ fn strip_owned_attributes(
     let mut dropped = false;
     for attribute in start.attributes() {
         let attribute = attribute?;
-        let (ns, local) = reader.resolve_attribute(attribute.key);
+        let (ns, local) = reader.resolver().resolve_attribute(attribute.key);
         if is_owned_name(&ns, local.as_ref(), names) {
             dropped = true;
         } else {
@@ -483,8 +518,7 @@ fn strip_owned_attributes(
     if !dropped {
         return Ok(None);
     }
-    let name = String::from_utf8(start.name().as_ref().to_vec())?;
-    let mut cleaned = BytesStart::new(name);
+    let mut cleaned = BytesStart::new(start.name().as_ref().to_owned());
     for attribute in kept {
         // **生バイトのまま push してはならない。** `Attribute::value` は引用符の
         // 内側の生バイトで、元が**単一引用符**で囲まれていれば `"` を含みうる
@@ -493,9 +527,8 @@ fn strip_owned_attributes(
         // `(&str, &str)` 版は値をエスケープするので、表現は変わっても値は不変。
         // 不正な実体参照はここで `Err` になる ── 壊れたものを黙って書くより、
         // 保存を失敗させて元ファイルを無傷で残す（Task 9 の置換は原子的）
-        let key = String::from_utf8(attribute.key.as_ref().to_vec())?;
-        let value = attribute.unescape_value()?.into_owned();
-        cleaned.push_attribute((key.as_str(), value.as_str()));
+        let value = attribute_value(&attribute.value)?;
+        cleaned.push_attribute((attribute.key.as_ref(), value.as_str()));
     }
     Ok(Some(cleaned))
 }
@@ -917,16 +950,35 @@ mod tests {
         let mut path: Vec<Name> = Vec::new();
         // 本ツールのプロパティの部分木を飛ばしている間、その開始深さを持つ
         let mut skip_at: Option<usize> = None;
+        // 連続するテキストと参照のイベントをつないだ値（`read_first_text` と同じ理由）
+        let mut pending = String::new();
 
         loop {
             let (ns, event) = reader.read_resolved_event().unwrap();
+            match event {
+                Event::Text(ref text) => {
+                    pending.push_str(text);
+                    continue;
+                }
+                Event::GeneralRef(ref reference) => {
+                    pending.push_str(&resolve_reference(reference).unwrap());
+                    continue;
+                }
+                _ => {}
+            }
+            let text = pending.trim();
+            if skip_at.is_none() && !text.is_empty() {
+                let parent = path.last().map_or(String::new(), show);
+                out.push(format!("#{parent}={text}"));
+            }
+            pending.clear();
             let is_start = matches!(event, Event::Start(_));
             match event {
                 Event::Eof => break,
                 Event::Start(ref s) | Event::Empty(ref s) => {
                     path.push((
-                        uri_of(&ns).map(|u| String::from_utf8_lossy(u).into_owned()),
-                        String::from_utf8_lossy(s.local_name().as_ref()).into_owned(),
+                        uri_of(&ns).map(str::to_owned),
+                        s.local_name().as_ref().to_owned(),
                     ));
                     let self_is_top = ends_at_top_description(&path);
                     let parent_is_top = ends_at_top_description(&path[..path.len() - 1]);
@@ -940,10 +992,11 @@ mod tests {
                         out.push(format!("<{}>", show(name)));
                         for attribute in s.attributes() {
                             let attribute = attribute.unwrap();
-                            let (a_ns, a_local) = reader.resolve_attribute(attribute.key);
+                            let (a_ns, a_local) =
+                                reader.resolver().resolve_attribute(attribute.key);
                             let a_name: Name = (
-                                uri_of(&a_ns).map(|u| String::from_utf8_lossy(u).into_owned()),
-                                String::from_utf8_lossy(a_local.as_ref()).into_owned(),
+                                uri_of(&a_ns).map(str::to_owned),
+                                a_local.as_ref().to_owned(),
                             );
                             // 圧縮形式（トップレベル `rdf:Description` の属性）に
                             // 書かれた本ツールのプロパティだけを対象外にする。
@@ -958,7 +1011,7 @@ mod tests {
                             out.push(format!(
                                 "@{}={}",
                                 show(&a_name),
-                                attribute.unescape_value().unwrap()
+                                attribute_value(&attribute.value).unwrap()
                             ));
                         }
                     }
@@ -975,17 +1028,6 @@ mod tests {
                     if skip_at == Some(path.len()) {
                         skip_at = None;
                     }
-                }
-                Event::Text(ref text) => {
-                    if skip_at.is_some() {
-                        continue;
-                    }
-                    let text = text.unescape().unwrap().trim().to_string();
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let parent = path.last().map_or(String::new(), show);
-                    out.push(format!("#{parent}={text}"));
                 }
                 _ => {}
             }
@@ -1736,7 +1778,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(patched.contains("<crs:Note>a &nbsp; b</crs:Note>"), "{patched}");
+        assert!(
+            patched.contains("<crs:Note>a &nbsp; b</crs:Note>"),
+            "{patched}"
+        );
 
         let out = without_properties(&packet, &DIVERGENT).unwrap();
         assert_eq!(out, packet, "落とすものが無いので丸ごと同じ");

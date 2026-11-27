@@ -37,11 +37,12 @@ kamadak-exif = "0.6"
 little_exif = "=0.6.23"
 img-parts = "=0.4.1"
 # XMP パケット内をプロパティ単位で差し替えるためのパーサ。
-# **0.37 系であることが重要**: little_exif 0.6.23 が quick-xml 0.37.5 に依存しており、
-# core に 0.42 を足すと、同じクレートの 2 版が core にリンクされる（workspace Cargo.toml の S6-M19）。
-# `cargo tree --workspace -d` に 0.42 が出るのは tauri の依存（plist → tauri-utils →
-# tauri-codegen。proc-macro とビルドスクリプトで使うだけ）由来で、core にはリンクされない。
-quick-xml = "0.37"
+# **0.42 と 0.37 の 2 版が core にリンクされるのは承知の上**（workspace Cargo.toml の S6-M19）:
+# 0.37 には細工した XMP での DoS（RUSTSEC-2026-0194 / 0195。deny.toml）があり、修正は 0.41 以降。
+# 0.37.5 は little_exif 0.6.23（最新）の依存で、当方からは外せない（little_exif が使うのは PNG の
+# 書き込みだけで、core は JPEG でしか呼ばない）。
+# little_exif が 0.41 以降に上がったら、版を揃えて 1 つに戻す
+quick-xml = "0.42"
 # 入力専用の JPEG XL デコーダ。純 Rust（C ライブラリ不要）。
 # `image` は image::ImageDecoder 実装を有効にする。`rayon` は入れない
 # （1 枚の中は並列にしない。理由は core/src/decode/mod.rs の `jxl_decoder`）
