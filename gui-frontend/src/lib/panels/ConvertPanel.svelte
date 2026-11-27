@@ -1,6 +1,8 @@
 <script lang="ts">
   import Button from "../ui/Button.svelte";
-  import Card from "../ui/Card.svelte";
+  import Section from "../ui/Section.svelte";
+  import BlockerLine from "./BlockerLine.svelte";
+  import type { Blocker, BlockerAction } from "./blockers";
   import Select from "../ui/Select.svelte";
   import SegmentedButton from "../ui/SegmentedButton.svelte";
   import Slider from "../ui/Slider.svelte";
@@ -12,11 +14,13 @@
     config: ProcessingConfig;
     outputFolder: string;
     selectedCount: number;
-    canProcess: boolean;
+    /** 押せない理由。null なら押せる（App の `convertBlocker`） */
+    blocker: Blocker | null;
     exifFrameEnabled: boolean;
     presetNames: string[];
     selectedPresetName: string;
     onPickOutputFolder: () => void;
+    onBlockerAction: (action: BlockerAction) => void;
     onProcess: () => void;
     /** フレームモードへ切り替える。プリセットの編集はそちらで行う（spec §5-3） */
     onEditFrame: () => void;
@@ -26,11 +30,12 @@
     config = $bindable(),
     outputFolder,
     selectedCount,
-    canProcess,
+    blocker,
     exifFrameEnabled = $bindable(),
     presetNames,
     selectedPresetName = $bindable(),
     onPickOutputFolder,
+    onBlockerAction,
     onProcess,
     onEditFrame,
   }: Props = $props();
@@ -81,7 +86,7 @@
 
 <div class="panel">
   <div class="scroll">
-    <Card level={1} title="変換モード">
+    <Section id="convert.mode" title="変換モード">
       <SegmentedButton
         bind:value={config.mode}
         label="変換モード"
@@ -104,9 +109,9 @@
           <p class="hint">透過部分をこの色で塗ります</p>
         {/if}
       </div>
-    </Card>
+    </Section>
 
-    <Card level={1} title="出力">
+    <Section id="convert.output" title="出力">
       <Slider bind:value={config.quality} label="品質" min={1} max={100} suffix="%" />
       <div class="sub">
         <TextField
@@ -146,10 +151,10 @@
           </div>
         {/if}
       </div>
-    </Card>
+    </Section>
 
     {#if config.mode === "pad"}
-      <Card level={1} title="Exif フレーム">
+      <Section id="convert.frame" title="Exif フレーム">
         <Switch bind:checked={exifFrameEnabled} label="Exif フレームを付ける" />
         {#if exifFrameEnabled}
           <div class="sub">
@@ -163,29 +168,33 @@
             <Button variant="text" onclick={onEditFrame}>プリセットを編集...</Button>
           </div>
         {/if}
-      </Card>
+      </Section>
     {/if}
 
-    <Card level={1} title="出力先">
+    <Section id="convert.destination" title="出力先">
+      {#snippet aside()}
+        {#if !outputFolder}<span class="caution">未選択</span>{/if}
+      {/snippet}
       <p class="path" title={outputFolder || undefined}>
         {outputFolder || "未選択"}
       </p>
       <Button variant="outlined" onclick={onPickOutputFolder}>フォルダーを選択...</Button>
-    </Card>
+    </Section>
 
-    <Card level={1} title="元ファイル">
+    <Section id="convert.originals" title="元ファイル">
       <Switch bind:checked={config.delete_originals} label="元ファイルを削除" danger />
       {#if config.delete_originals}
         <p class="hint danger">
           変換実行時に確認します。削除したファイルは元に戻せません。
         </p>
       {/if}
-    </Card>
+    </Section>
   </div>
 
   <!-- 主ボタンはパネル最下部に固定（spec §5-1） -->
   <div class="action">
-    <Button variant="filled" full disabled={!canProcess} onclick={onProcess}>
+    <BlockerLine {blocker} onAction={onBlockerAction} />
+    <Button variant="filled" full disabled={blocker !== null} onclick={onProcess}>
       {selectedCount} 枚を変換
     </Button>
   </div>
@@ -241,8 +250,15 @@
     overflow-wrap: anywhere;
   }
 
+  .caution {
+    color: var(--md-sys-color-caution);
+  }
+
   .action {
     flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
     padding: var(--space-3);
     border-top: 1px solid var(--md-sys-color-outline-variant);
     background: var(--md-sys-color-surface-container);

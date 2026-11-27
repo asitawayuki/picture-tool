@@ -10,6 +10,7 @@ import {
 } from "../api";
 import { describeError, toast } from "../toasts.svelte";
 import type { ProgressPayload, SortFolder, SortPlan, SortReport, SortSettings } from "../types";
+import { sortBlocker } from "../panels/blockers";
 import { summarize } from "./sortLabels";
 
 /**
@@ -34,9 +35,7 @@ export function createSortRun() {
   let registered = $derived(settings !== null && settings.inbox !== null && settings.root !== null);
 
   /** 実行できるか。移す写真が 1 枚も無いときは押させない */
-  let canRun = $derived(
-    registered && !running && plan !== null && summarize(plan).photos > 0
-  );
+  let canRun = $derived(sortBlocker({ registered, running, converting: false, plan }) === null);
 
   async function refresh(): Promise<void> {
     const token = ++refreshToken;

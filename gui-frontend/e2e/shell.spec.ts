@@ -148,8 +148,11 @@ test.describe("アプリシェル", () => {
     await page.goto("/");
     await page.getByRole("button", { name: "photos", exact: false }).first().click();
 
-    // 前提条件: 畳む前は右パネルの中に主ボタンがある
+    // 前提条件: 畳む前は右パネルの中に主ボタンと理由の行がある
     await expect(page.getByRole("button", { name: "0 枚を変換" })).toHaveCount(1);
+    const reason = page.getByText("写真を選ぶと変換できます");
+    await expect(reason).toHaveCount(1);
+    await expect(page.locator('[data-region="right"]').getByText("写真を選ぶと変換できます")).toHaveCount(1);
     await expect(page.getByRole("separator", { name: "右パネルの幅" })).toBeVisible();
 
     await page.getByRole("button", { name: "右パネルを畳む" }).click();
@@ -160,8 +163,11 @@ test.describe("アプリシェル", () => {
     await expect(
       page.locator('[data-region="topbar"]').getByRole("button", { name: "右パネルを開く" })
     ).toBeVisible();
-    // 主導線もヘッダーへ移る
+    // 主導線もヘッダーへ移る。理由の行も主ボタンの脇に残る（パネルの中ではなく、ヘッダーに）
     await expect(page.getByRole("button", { name: "0 枚を変換" })).toHaveCount(1);
+    await expect(reason).toBeVisible();
+    await expect(reason).toHaveCount(1);
+    await expect(page.locator('[data-region="right"]').getByText("写真を選ぶと変換できます")).toHaveCount(0);
 
     await page.getByRole("button", { name: "右パネルを開く" }).click();
     await expect(page.getByRole("separator", { name: "右パネルの幅" })).toBeVisible();

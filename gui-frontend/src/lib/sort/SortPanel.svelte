@@ -1,6 +1,8 @@
 <script lang="ts">
   import Button from "../ui/Button.svelte";
-  import Card from "../ui/Card.svelte";
+  import Section from "../ui/Section.svelte";
+  import BlockerLine from "../panels/BlockerLine.svelte";
+  import type { Blocker } from "../panels/blockers";
   import Select from "../ui/Select.svelte";
   import Slider from "../ui/Slider.svelte";
   import type { SortFolder, SortPlan, SortSettings } from "../types";
@@ -10,15 +12,15 @@
     /** 未読込のあいだは null */
     settings: SortSettings | null;
     plan: SortPlan | null;
-    registered: boolean;
-    canRun: boolean;
+    /** 押せない理由。null なら押せる（`sortBlocker`） */
+    blocker: Blocker | null;
     /** 区切り時刻か品質が変わった。保存して一覧を読み直す */
     onOptionsChange: () => void;
     onPickFolder: (target: SortFolder) => void;
     onRun: () => void;
   }
 
-  let { settings, plan, registered, canRun, onOptionsChange, onPickFolder, onRun }: Props =
+  let { settings, plan, blocker, onOptionsChange, onPickFolder, onRun }: Props =
     $props();
 
   const HOURS = Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: `${h} 時` }));
@@ -35,18 +37,18 @@
 
 <div class="panel">
   <div class="scroll">
-    <Card level={1} title="受け箱">
+    <Section id="sort.inbox" title="受け箱">
       <p class="path" title={settings?.inbox ?? undefined}>{settings?.inbox ?? "未登録"}</p>
       <Button variant="outlined" onclick={() => onPickFolder("inbox")}>受け箱を選択...</Button>
-    </Card>
+    </Section>
 
-    <Card level={1} title="ルート">
+    <Section id="sort.root" title="ルート">
       <p class="path" title={settings?.root ?? undefined}>{settings?.root ?? "未登録"}</p>
       <Button variant="outlined" onclick={() => onPickFolder("root")}>ルートを選択...</Button>
-    </Card>
+    </Section>
 
     {#if settings}
-      <Card level={1} title="設定">
+      <Section id="sort.options" title="設定">
         <Select label="区切り時刻" options={HOURS} bind:value={() => cutoff, setCutoff} />
         <p class="hint">この時刻より前の撮影は、前日のフォルダーへ入れます。</p>
         <div class="sub">
@@ -60,25 +62,21 @@
             onchange={onOptionsChange}
           />
         </div>
-      </Card>
+      </Section>
     {/if}
 
     {#if summary}
-      <Card level={1} title="実行内容">
+      <Section id="sort.summary" title="実行内容">
         <p class="headline">{summary.photos} 枚 → {summary.folders} フォルダー</p>
         <p class="line" class:warn={summary.overwrites > 0}>うち上書き {summary.overwrites} 枚</p>
         <p class="line">受け箱に残る {summary.kept} 枚</p>
-      </Card>
+      </Section>
     {/if}
   </div>
 
   <div class="action">
-    {#if !registered}
-      <p class="hint">受け箱とルートを登録すると実行できます。</p>
-    {:else if summary && summary.photos === 0}
-      <p class="hint">振り分けられる写真がありません。</p>
-    {/if}
-    <Button variant="filled" full disabled={!canRun} onclick={onRun}>振り分けを実行</Button>
+    <BlockerLine {blocker} onAction={() => {}} />
+    <Button variant="filled" full disabled={blocker !== null} onclick={onRun}>振り分けを実行</Button>
   </div>
 </div>
 
@@ -151,9 +149,5 @@
     padding: var(--space-3);
     border-top: 1px solid var(--md-sys-color-outline-variant);
     background: var(--md-sys-color-surface-container);
-  }
-
-  .action .hint {
-    margin: 0;
   }
 </style>

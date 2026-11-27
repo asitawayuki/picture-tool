@@ -7,6 +7,8 @@
   import type { AppMode } from "./lib/shell/modes";
   import FolderTree from "./lib/browser/FolderTree.svelte";
   import PhotoGrid from "./lib/browser/PhotoGrid.svelte";
+  import { convertBlocker, sortBlocker as sortBlockerOf, type BlockerAction } from "./lib/panels/blockers";
+  import BlockerLine from "./lib/panels/BlockerLine.svelte";
   import ConvertPanel from "./lib/panels/ConvertPanel.svelte";
   import MetadataPanel from "./lib/panels/MetadataPanel.svelte";
   import PresetList from "./lib/panels/PresetList.svelte";
@@ -122,11 +124,23 @@
     editingPath === null ? null : (images.find((img) => img.path === editingPath) ?? null)
   );
   // 選択（App）と変換の設定（convert）にまたがるのでここで導く
-  let canProcess = $derived(
-    selectedImages.length > 0 &&
-      !convert.processing &&
-      !sort.running &&
-      convert.outputFolder !== ""
+  let convertBlock = $derived(
+    convertBlocker({
+      processing: convert.processing,
+      sorting: sort.running,
+      selectedCount: selectedImages.length,
+      outputFolder: convert.outputFolder,
+    })
+  );
+  let canProcess = $derived(convertBlock === null);
+  // 変換の実行中かどうかは App が渡す（sort.canRun は変換側を知らない。D-3）
+  let sortBlock = $derived(
+    sortBlockerOf({
+      registered: sort.registered,
+      running: sort.running,
+      converting: convert.processing,
+      plan: sort.plan,
+    })
   );
 
   let editingFolder = $derived(editingPath === null ? "" : parentFolder(editingPath));
@@ -369,6 +383,10 @@
     }
   }
 
+  function handleConvertBlockerAction(action: BlockerAction) {
+    if (action === "pick-output") void convert.pickOutput(currentFolder);
+  }
+
   function handleProcess() {
     if (canProcess) convert.request(selectedImages, presets.active);
   }
@@ -499,11 +517,12 @@
         config={convert.config}
         outputFolder={convert.outputFolder}
         selectedCount={selectedPaths.size}
-        {canProcess}
+        blocker={convertBlock}
         bind:exifFrameEnabled={convert.exifFrameEnabled}
         presetNames={presets.presets.map((p) => p.name)}
         bind:selectedPresetName={presets.selectedName}
         onPickOutputFolder={() => convert.pickOutput(currentFolder)}
+        onBlockerAction={handleConvertBlockerAction}
         onProcess={handleProcess}
         onEditFrame={() => handleModeChange("frame")}
       />
@@ -524,8 +543,7 @@
       <SortPanel
         settings={sort.settings}
         plan={sort.plan}
-        registered={sort.registered}
-        canRun={sort.canRun && !convert.processing}
+        blocker={sortBlock}
         onOptionsChange={() => void sort.saveOptions()}
         onPickFolder={(target) => void sort.pickFolder(target)}
         onRun={() => void sort.run()}
@@ -565,6 +583,7 @@
 
 {#snippet collapsedPrimaryAction()}
   {#if mode === "convert"}
+    <BlockerLine blocker={convertBlock} onAction={handleConvertBlockerAction} />
     <Button variant="filled" disabled={!canProcess} onclick={handleProcess}>
       {selectedPaths.size} 枚を変換
     </Button>

@@ -82,7 +82,7 @@ test.describe("振り分けモード", () => {
     await open(page, { sortRegistered: false });
     await openSort(page);
     await expect(runButton(page)).toBeDisabled();
-    await expect(page.getByText("受け箱とルートを登録", { exact: false }).first()).toBeVisible();
+    await expect(page.getByText("受け箱とルートを登録すると実行できます")).toBeVisible();
 
     // 登録すれば（前提の裏返し）実行できる。両方そろうまで無効のまま
     const panel = page.locator('[data-region="right"]');
@@ -90,6 +90,7 @@ test.describe("振り分けモード", () => {
     await expect(runButton(page)).toBeDisabled();
     await panel.getByRole("button", { name: "ルートを選択..." }).click();
     await expect(runButton(page)).toBeEnabled();
+    await expect(page.getByText("受け箱とルートを登録すると実行できます")).toHaveCount(0);
     await expect(list(page).getByRole("rowgroup").last().getByRole("row")).toHaveCount(5);
   });
 
@@ -160,6 +161,8 @@ test.describe("振り分けモード", () => {
       "page"
     );
     await expect(page.getByRole("button", { name: "1 枚を変換" })).toBeDisabled();
+    // 振り分けの実行中は理由の行が出る（進捗ではなく変換側の理由）
+    await expect(page.getByText("振り分けの実行中は変換できません")).toBeVisible();
   });
 
   test("変換の実行中は振り分けを開始できない", async ({ page }) => {
@@ -178,6 +181,7 @@ test.describe("振り分けモード", () => {
       "page"
     );
     await expect(runButton(page)).toBeDisabled();
+    await expect(page.getByText("変換の実行中は振り分けできません")).toBeVisible();
   });
 
   test("振り分けモードでは左カラムが出ない", async ({ page }) => {
