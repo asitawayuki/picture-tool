@@ -43,6 +43,11 @@
 //! - 画像の読み込みに失敗したらスキップして次へ進む。1 枚の失敗でバッチを
 //!   止めない。
 
+// 上の「`eprintln!` しない」を機械で守る。examples と spike のテストは計測のために
+// 出力するので、Cargo.toml の [lints]（全ターゲットにかかる）ではなくライブラリにだけ掛ける
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+#![forbid(unsafe_code)]
+
 mod budget;
 mod color;
 mod decode;

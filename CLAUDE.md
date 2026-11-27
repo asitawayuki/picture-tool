@@ -9,7 +9,7 @@ Instagram投稿用の画像一括変換ツール。Cargo Workspace（`core` / `c
 ## 検証
 
 ```bash
-make check   # CI と同等（lint / cargo test / typecheck / bun test）。変更したら必ず通す
+make check   # CI と同等（lint / stylelint / cargo-deny / cargo test / typecheck / bun test）。変更したら必ず通す
 ```
 
 `make check` に入らないもの:
@@ -22,7 +22,9 @@ make check   # CI と同等（lint / cargo test / typecheck / bun test）。変�
 
 ## 守る不変条件
 
-**破ってもコンパイルとテストが通ってしまう**ものだけを挙げる。理由と詳細はリンク先にある。
+**破ってもコンパイルとテストが通ってしまう**ものを挙げる。理由と詳細はリンク先にある。
+一部は `make check` が機械で検査するようになった（各項目の「検査:」）。検査は不変条件の一部しか
+見ないので、通っても守れているとは限らない
 
 - **webview から来たパス・フォント・プリセット名は `gui/src/security.rs` の検証関数を通す。**
   Tauri v2 の capabilities/ACL は自作コマンドに効かないので、自作コマンド自身が唯一の信頼境界。
@@ -32,16 +34,19 @@ make check   # CI と同等（lint / cargo test / typecheck / bun test）。変�
   検証済みの移動（振り分けで受け箱から消すこと）は含まない。振り分けの上書きは含む
 - **webview にプラグイン権限を与えない**（`gui/capabilities/default.json` は `core:default` のみ）。
   フォルダー選択もお気に入りの保存も、パスを Rust 側に固定したコマンドで行う → 同ファイルの `description`
+  （検査: `gui/src/security.rs` の `webview_is_granted_only_core_default`）
 - **設定ディレクトリのパスを組み立てるのは `core::exif_frame::AssetDirs` の1箇所だけ。** 直書きしない
   → `core/src/exif_frame/mod.rs` の `user_config_dir`
 - **生の色を書いてよいのは `gui-frontend/src/styles/` の2ファイルだけ。**
   余白・角丸・タイポもトークン経由（部品固有の内部寸法だけは例外）→ `styles/tokens.css` 冒頭
+  （検査: `make lint-css` が CSS の色だけを見る。`style:color={...}` と TS からの代入、余白などは見ない）
 - **`gui-frontend/src/lib/dto.contract.ts` は自動生成物。手で編集しない。**
   ヘッダも生成元（`gui/src/types.rs` の `mod contract`）側にある → 同ファイル冒頭
 - **`data-theme` は常に明示的に書く。** メディアクエリ任せにしない
   （Linux では WebKitGTK の `prefers-color-scheme` が OS の設定を映さないため）→ `gui/src/theme.rs` 冒頭
 - **`core` は `eprintln!` しない。** 伝えるべき事象は `warnings` に積み、出すか捨てるかは
   境界（CLI は stderr、GUI は `gui/src/commands.rs`）が決める → `core/src/lib.rs` 冒頭
+  （検査: `core/src/lib.rs` の `#![deny(clippy::print_stderr, clippy::print_stdout)]`）
 - **Svelte 5 の runes 構文（`$state` / `$derived` / `$effect`）を使う。** 旧構文は使わない
 
 ## コードを探すとき

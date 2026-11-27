@@ -6,6 +6,7 @@ description = "vstroebel/jpeg-encoder 0.7.1 を取り込んだ JPEG エンコー
 # 取り込み元は (MIT OR Apache-2.0) と IJG（量子化・Huffman 周りの IJG 由来部分）。
 # ワークスペースの MIT を継承しない
 license = "(MIT OR Apache-2.0) AND IJG"
+publish = false
 
 [features]
 default = ["std"]

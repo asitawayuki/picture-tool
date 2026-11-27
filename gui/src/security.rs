@@ -710,4 +710,52 @@ mod tests {
         assert!(existing_dir(&as_str(&file)).is_err());
         assert!(existing_dir(&as_str(&dir.path().join("missing"))).is_err());
     }
+
+    /// CLAUDE.md の不変条件「webview にプラグイン権限を与えない」。乗っ取られた webview が
+    /// dialog / store などのプラグインを直接呼べると、Rust 側に固定したコマンドを迂回できる。
+    /// 新しい capability ファイルを足したり、`tauri.conf.json` に直接書いたりしても
+    /// 素通りしないよう、capability の置き場所をすべて見る
+    #[test]
+    fn webview_is_granted_only_core_default() {
+        use serde_json::{Value, json};
+
+        let gui = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read_json = |path: &Path| -> Value {
+            serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+        };
+
+        let mut capabilities: Vec<(String, Value)> = Vec::new();
+        for entry in fs::read_dir(gui.join("capabilities")).unwrap() {
+            let path = entry.unwrap().path();
+            assert_eq!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("json"),
+                "{} はこの検査が読めない形式。検査を広げること",
+                path.display()
+            );
+            capabilities.push((path.display().to_string(), read_json(&path)));
+        }
+        // 文字列は上のファイルの identifier を指すだけなので、オブジェクトだけを見る
+        let conf = read_json(&gui.join("tauri.conf.json"));
+        if let Some(inline) = conf
+            .pointer("/app/security/capabilities")
+            .and_then(Value::as_array)
+        {
+            for capability in inline.iter().filter(|c| c.is_object()) {
+                capabilities.push(("tauri.conf.json".into(), capability.clone()));
+            }
+        }
+
+        assert!(
+            !capabilities.is_empty(),
+            "前提: capability を 1 つも読めていない"
+        );
+        for (origin, capability) in &capabilities {
+            assert_eq!(
+                capability["permissions"],
+                json!(["core:default"]),
+                "{origin}"
+            );
+        }
+    }
 }
