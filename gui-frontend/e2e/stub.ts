@@ -82,6 +82,8 @@ export interface StubOptions {
   holdProcess?: boolean;
   /** `write_image_metadata` を `window.__releaseHeld()` が呼ばれるまで返さない（保存中の画面を検査する） */
   holdWrite?: boolean;
+  /** `list_images` を `window.__releaseHeld()` が呼ばれるまで返さない（フォルダーの読み込み中の画面を検査する） */
+  holdList?: boolean;
   /** 一覧のうち、この index の写真を PNG にする（JPEG 以外には書き込めない画面の検査用） */
   pngIndexes?: number[];
   /**
@@ -113,6 +115,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       holdSort: boolean;
       holdProcess: boolean;
       holdWrite: boolean;
+      holdList: boolean;
       pngIndexes: number[];
       sortDuplicateNames: boolean;
       template: Template;
@@ -130,6 +133,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       holdSort,
       holdProcess,
       holdWrite,
+      holdList,
       pngIndexes,
       sortDuplicateNames,
       template,
@@ -332,7 +336,10 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
         { ...template.folder, name: "photos", path: "/photos" },
         { ...template.folder, name: "archive", path: "/archive" },
       ],
-      list_images: (a) => imagesFor(a.path ?? "/photos"),
+      list_images: async (a) => {
+        if (holdList) await hold();
+        return imagesFor(a.path ?? "/photos");
+      },
       // 取得の記録を残す。サムネイルは「出ている」だけでは検査にならず、
       // どの解像度で何回取りに来たかを見ないと再取得の有無が判らない
       get_thumbnail: (a) => {
@@ -493,6 +500,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       holdSort: options.holdSort ?? false,
       holdProcess: options.holdProcess ?? false,
       holdWrite: options.holdWrite ?? false,
+      holdList: options.holdList ?? false,
       pngIndexes: options.pngIndexes ?? [],
       sortDuplicateNames: options.sortDuplicateNames ?? false,
       template: TEMPLATE,

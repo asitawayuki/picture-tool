@@ -17,7 +17,11 @@ test.describe("エラー経路（スタブ無し）", () => {
 
     // シェルは出る
     await expect(page.getByRole("navigation", { name: "モード" })).toBeVisible();
-    await expect(page.getByRole("listbox", { name: "写真" })).toBeVisible();
+    // 中央も描かれている。フォルダー未選択なのでグリッドではなく空の状態（spec §4-2）と、
+    // その上のヘッダー
+    const center = page.locator('[data-region="center"]');
+    await expect(center.getByText("フォルダーを開いてください", { exact: true })).toBeVisible();
+    await expect(center.getByTestId("grid-header")).toBeVisible();
 
     // 握りつぶさずに知らせている（ドライブ一覧・お気に入り・プリセットの取得失敗）
     const alert = page.getByRole("region", { name: "通知" }).getByRole("alert").first();

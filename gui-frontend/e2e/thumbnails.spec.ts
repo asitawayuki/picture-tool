@@ -39,7 +39,10 @@ test.describe("サムネイル取得", () => {
     const maxBefore = Math.max(...sizesBefore);
 
     // タイルの目標幅を上げる＝1 枚あたりが広くなる（列は減る）。
-    // 低解像度を引き伸ばしたままにしない
+    // 低解像度を引き伸ばしたままにしない。
+    // **スライダーは情報モードで触る。** 1440 の変換では右寄せの枠が狭く、D-15 の 1 段目で
+    // サイズが畳まれる（計画の実施メモ Task 6）。目標幅は App が持ち、モードをまたいで同じ値
+    await page.getByRole("navigation", { name: "モード" }).getByRole("button", { name: "情報" }).click();
     await page.getByLabel("サイズ", { exact: true }).fill("512");
 
     await expect

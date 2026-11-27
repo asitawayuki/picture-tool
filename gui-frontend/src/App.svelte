@@ -7,6 +7,8 @@
   import type { AppMode } from "./lib/shell/modes";
   import FolderTree from "./lib/browser/FolderTree.svelte";
   import PhotoGrid from "./lib/browser/PhotoGrid.svelte";
+  import GridHeader from "./lib/browser/GridHeader.svelte";
+  import CenterEmpty from "./lib/browser/CenterEmpty.svelte";
   import {
     convertBlocker,
     metadataBlocker as metadataBlockerOf,
@@ -14,7 +16,6 @@
     type Blocker,
     type BlockerAction,
   } from "./lib/panels/blockers";
-  import BlockerLine from "./lib/panels/BlockerLine.svelte";
   import ConvertPanel from "./lib/panels/ConvertPanel.svelte";
   import MetadataPanel from "./lib/panels/MetadataPanel.svelte";
   import PresetList from "./lib/panels/PresetList.svelte";
@@ -61,6 +62,11 @@
   // 全モードで共有。モードの切替では破棄しない
   let currentFolder = $state("");
   let images = $state<ImageEntry[]>([]);
+  /**
+   * `loadFolder` の応答待ち。これが無いと、開いた直後の 0 枚（応答前）を
+   * 「このフォルダーには写真がありません」と誤って出す（spec §4-2）
+   */
+  let loadingFolder = $state(false);
 
   // 最後にクリックした 1 枚。フレームの見本写真の出所（spec §3-2）
   let focusedPath = $state<string | null>(null);
@@ -93,6 +99,10 @@
    * グリッド内部の state に置くと戻ったときに先頭へ飛ぶ。
    */
   let gridScrollTop = $state(0);
+  /** サムネイルの目標幅。スライダーはヘッダー、使うのは PhotoGrid（既定 200px。spec §7-2） */
+  let tileWidth = $state(200);
+  /** 一覧 ⇄ 1 枚（spec §2）。1 枚表示は Task 7 で入るまで常に一覧 */
+  let viewMode = $state<"grid" | "loupe">("grid");
   /** `revealPath` を呼ぶための PhotoGrid インスタンス（Step 6b） */
   let grid = $state<ReturnType<typeof PhotoGrid> | undefined>();
 
@@ -308,6 +318,7 @@
     // 前のフォルダーの一覧は応答を待たずに消す。残しておくと、待っている間に
     // 押した写真が新しいフォルダーの選択・編集対象として持ち越される
     images = [];
+    loadingFolder = true;
     // 初回 1 画面分の目安。正確な可視枚数は PhotoGrid が出すが、
     // ここでは「上から順に流す枚数」の見積もりで足りる
     thumbnails.resetForFolder(30);
@@ -316,9 +327,11 @@
       const result = await listImages(path);
       if (token !== listImagesToken) return;
       images = result;
+      loadingFolder = false;
     } catch (e) {
       if (token !== listImagesToken) return;
       images = [];
+      loadingFolder = false;
       toast.error(`フォルダーを開けませんでした: ${describeError(e)}`);
     }
   }
@@ -517,26 +530,57 @@
         onRefresh={() => void sort.refresh()}
       />
     {:else}
-      <PhotoGrid
-        bind:this={grid}
-        images={visibleImages}
-        unfilteredCount={images.length}
-        hiddenSelectedCount={hiddenSelected}
-        filters={gridFilters}
-        selectionMode={mode === "convert" ? "multi" : "single"}
-        {selectedPaths}
-        {focusedPath}
-        thumbnailFor={thumbnails.get}
-        onRequestThumbnail={thumbnails.request}
-        onVisibleRangeChange={handleVisibleRangeChange}
-        bind:scrollTop={gridScrollTop}
-        onToggleSelect={handleToggleSelect}
-        onFocus={handleFocus}
-        unsavedPath={metadata.isDirty ? editingPath : null}
-        selectedCount={selectedPaths.size}
-        onClearSelection={() => selectedPaths.clear()}
-        primaryAction={layout.rightPanelCollapsed ? collapsedPrimaryAction : undefined}
-      />
+      <!-- ヘッダーは一覧と 1 枚表示・空の状態で共通に、中央の列の上端に置く（spec §2-4） -->
+      <div class="browser">
+        <GridHeader
+          {viewMode}
+          onViewModeChange={(next) => (viewMode = next)}
+          loupeAvailable={false}
+          disabled={currentFolder === ""}
+          totalCount={visibleImages.length}
+          unfilteredCount={images.length}
+          selectedCount={selectedPaths.size}
+          hiddenSelectedCount={hiddenSelected}
+          selectionMode={mode === "convert" ? "multi" : "single"}
+          onClearSelection={() => selectedPaths.clear()}
+          filters={gridFilters}
+          bind:tileWidth
+          rightPanelCollapsed={layout.rightPanelCollapsed}
+          primaryAction={layout.rightPanelCollapsed ? collapsedPrimaryAction : undefined}
+          blocker={mode === "convert" ? convertBlock : metadataBlock}
+          onBlockerAction={mode === "convert"
+            ? handleConvertBlockerAction
+            : handleMetadataBlockerAction}
+        />
+        {#if currentFolder === ""}
+          <CenterEmpty
+            title="フォルダーを開いてください"
+            detail="左の一覧からフォルダーを選ぶと、写真がここに並びます"
+          />
+        {:else if loadingFolder}
+          <!-- 応答待ちの間は何も出さない（0 枚と言い切れない） -->
+        {:else if images.length === 0}
+          <CenterEmpty title="このフォルダーには写真がありません" />
+        {:else if visibleImages.length === 0}
+          <CenterEmpty title="条件に合う写真がありません" />
+        {:else}
+          <PhotoGrid
+            bind:this={grid}
+            images={visibleImages}
+            {tileWidth}
+            selectionMode={mode === "convert" ? "multi" : "single"}
+            {selectedPaths}
+            {focusedPath}
+            thumbnailFor={thumbnails.get}
+            onRequestThumbnail={thumbnails.request}
+            onVisibleRangeChange={handleVisibleRangeChange}
+            bind:scrollTop={gridScrollTop}
+            onToggleSelect={handleToggleSelect}
+            onFocus={handleFocus}
+            unsavedPath={metadata.isDirty ? editingPath : null}
+          />
+        {/if}
+      </div>
     {/if}
   {/snippet}
 
@@ -611,19 +655,23 @@
 <!-- 右パネルを畳んでいる間、主導線はグリッドヘッダーへ移る（spec §3-1）。
      畳むボタンがパネルの中にあると、畳んだ瞬間に開くボタンごと消える -->
 <!-- 絞り込みと並び順。状態は App が持ち（`visibleImages` の出所）、
-     見た目は PhotoGrid → GridHeader へ snippet で降ろす -->
+     見た目は GridHeader へ snippet で降ろす -->
 {#snippet gridFilters()}
-  <GridFilterBar bind:query={searchQuery} bind:sort={gridSort} bind:ratingPreset />
+  <GridFilterBar
+    bind:query={searchQuery}
+    bind:sort={gridSort}
+    bind:ratingPreset
+    disabled={currentFolder === ""}
+  />
 {/snippet}
 
+<!-- 理由の行は GridHeader が主ボタンの左に出す（`blocker` / `onBlockerAction`） -->
 {#snippet collapsedPrimaryAction()}
   {#if mode === "convert"}
-    <BlockerLine blocker={convertBlock} onAction={handleConvertBlockerAction} />
     <Button variant="filled" disabled={!canProcess} onclick={handleProcess}>
       {selectedPaths.size} 枚を変換
     </Button>
   {:else if mode === "metadata"}
-    <BlockerLine blocker={metadataBlock} onAction={handleMetadataBlockerAction} />
     <Button variant="filled" disabled={metadataBlock !== null} onclick={handleHeaderSave}
       >{metadata.saving && headerSavePressed ? "保存しています…" : "保存"}</Button>
   {/if}
@@ -673,3 +721,12 @@
 {/if}
 
 <Toast />
+
+<style>
+  /* 中央の列（変換・情報）。上にヘッダー、残りの高さに一覧か空の状態 */
+  .browser {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+</style>

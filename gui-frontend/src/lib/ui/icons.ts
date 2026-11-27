@@ -130,6 +130,11 @@ export const ICONS = {
     "M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0",
     "m21 21-4.3-4.3",
   ], // lucide: search
+  filter: [
+    "M3 6h18",
+    "M7 12h10",
+    "M10 18h4",
+  ], // lucide: list-filter
   grid: [
     "M4 3H9a1 1 0 0 1 1 1V9a1 1 0 0 1 -1 1H4a1 1 0 0 1 -1 -1V4a1 1 0 0 1 1 -1Z",
     "M15 3H20a1 1 0 0 1 1 1V9a1 1 0 0 1 -1 1H15a1 1 0 0 1 -1 -1V4a1 1 0 0 1 1 -1Z",

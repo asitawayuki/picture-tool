@@ -4,6 +4,8 @@
   interface Props {
     value: T;
     label: string;
+    /** ラベルを見た目だけ隠す。見出しを選択肢の文言に入れるとき（`並び順: 名前`）に使う */
+    labelHidden?: boolean;
     options: { value: T; label: string }[];
     disabled?: boolean;
     onchange?: () => void;
@@ -12,6 +14,7 @@
   let {
     value = $bindable(),
     label,
+    labelHidden = false,
     options,
     disabled = false,
     onchange,
@@ -21,7 +24,7 @@
 </script>
 
 <div class="select">
-  <label for={id}>{label}</label>
+  <label for={id} class:visually-hidden={labelHidden}>{label}</label>
   <div class="control">
     <select {id} {disabled} bind:value onchange={() => onchange?.()}>
       {#each options as option (option.value)}
@@ -42,6 +45,16 @@
   label {
     font: var(--md-sys-typescale-body-sm);
     color: var(--md-sys-color-on-surface-variant);
+  }
+
+  /* 見た目だけ隠す。`display: none` にするとアクセシブルな名前ごと消える */
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .control {

@@ -144,7 +144,9 @@ test.describe("スクロール性能（spec §7-2）", () => {
     expect(single.entries).toBeGreaterThan(0);
 
     // サイズを変えると要求解像度が変わる。キーは path:maxDimension なので
-    // 別エントリとして積み上がる（path だけをキーにすると増えない）
+    // 別エントリとして積み上がる（path だけをキーにすると増えない）。
+    // スライダーは情報モードで触る（1440 の変換では D-15 の 1 段目で畳まれる。thumbnails.spec と同じ）
+    await page.getByRole("navigation", { name: "モード" }).getByRole("button", { name: "情報" }).click();
     for (const size of ["512", "96"]) {
       await page.getByLabel("サイズ", { exact: true }).fill(size);
       await measureScroll(page, SCROLLER, 4000);

@@ -8,7 +8,8 @@
     value: T;
     /** グループのラベル。可視ラベルは親側が置く前提で aria-label に使う */
     label: string;
-    options: { value: T; label: string; icon?: IconName }[];
+    /** `disabled` は選択肢ごとの無効（`一覧 | 1 枚` の `1 枚` など）。グループ全体は下の `disabled` */
+    options: { value: T; label: string; icon?: IconName; disabled?: boolean }[];
     disabled?: boolean;
   }
 
@@ -30,7 +31,7 @@
         name={groupName}
         value={option.value}
         bind:group={value}
-        {disabled}
+        disabled={disabled || option.disabled === true}
       />
       {#if option.icon}<span class="icon"><Icon name={option.icon} size={16} /></span>{/if}
       <span class="text">{option.label}</span>
@@ -84,12 +85,14 @@
     outline-offset: var(--md-sys-state-focus-ring-offset);
   }
 
-  /* 無効は opacity ではなく on-surface の灰色（Button と同じ値）。選択面も灰色に落とす */
-  .segmented:has(input:disabled) {
+  /* 無効は opacity ではなく on-surface の灰色（Button と同じ値）。選択面も灰色に落とす。
+     外枠を灰色にするのは全部の選択肢が無効のときだけ（1 つだけ無効なら、その選択肢だけ灰色） */
+  .segmented:not(:has(input:enabled)) {
     border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   }
 
   .segment:has(input:disabled) {
+    cursor: default;
     color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
   }
 

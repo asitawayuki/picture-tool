@@ -42,6 +42,8 @@
   let quality = $state(90);
   let selected = $state("crop");
   let bg = $state("white");
+  let view = $state("grid");
+  let viewOff = $state("grid");
   let font = $state("");
   let rating = $state(3);
   const ICON_NAMES = Object.keys(ICONS) as IconName[];
@@ -204,6 +206,11 @@
         ]} />
       <SegmentedButton bind:value={bg} label="背景色"
         options={[{ value: "white", label: "白" }, { value: "black", label: "黒" }]} />
+      <!-- 選択肢ごとの無効（グリッドのヘッダーの `1 枚`）と、グループ全体の無効 -->
+      <SegmentedButton bind:value={view} label="表示（1 枚が無効）"
+        options={[{ value: "grid", label: "一覧" }, { value: "loupe", label: "1 枚", disabled: true }]} />
+      <SegmentedButton bind:value={viewOff} label="表示（全体が無効）" disabled
+        options={[{ value: "grid", label: "一覧" }, { value: "loupe", label: "1 枚" }]} />
     </div>
   </section>
 

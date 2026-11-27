@@ -1,9 +1,6 @@
 <script lang="ts">
   import Icon from "../ui/Icon.svelte";
-  import type { Snippet } from "svelte";
-  import GridHeader from "./GridHeader.svelte";
   import PhotoViewer from "./PhotoViewer.svelte";
-  import Slider from "../ui/Slider.svelte";
   import {
     GRID_PADDING,
     computeGridMetrics,
@@ -17,12 +14,11 @@
   interface Props {
     /** 絞り込み・並び替えの済んだ一覧。**順序を決めるのは App の `$derived` だけ** */
     images: ImageEntry[];
-    /** フォルダーにある枚数（絞り込み前）。ヘッダーの「N / M 枚」に使う */
-    unfilteredCount: number;
-    /** 選択済みだが絞り込みで隠れている枚数 */
-    hiddenSelectedCount: number;
-    /** 絞り込みと並び順の操作。状態は App が持つ */
-    filters?: Snippet;
+    /**
+     * タイルの目標幅。既定 200px は「サムネイルが小さい」への回答（spec §4-1）。
+     * 持ち主は App ── スライダーは `PhotoGrid` の外のヘッダー（`GridHeader`）にある
+     */
+    tileWidth: number;
     /** multi: 変換モード（複数チェック） / single: メタデータモード（単一フォーカス） */
     selectionMode: "multi" | "single";
     selectedPaths: Set<string>;
@@ -39,9 +35,6 @@
     onFocus: (image: ImageEntry) => void;
     /** 未保存の変更があるメタデータの編集対象 */
     unsavedPath: string | null;
-    selectedCount: number;
-    onClearSelection: () => void;
-    primaryAction?: Snippet;
     /**
      * スクロール位置。**親が持つ**（spec §3-2「モードの切替では破棄しない
      * ── スクロール位置も保つ」）。フレームモードでは PhotoGrid 自体が
@@ -52,9 +45,7 @@
 
   let {
     images,
-    unfilteredCount,
-    hiddenSelectedCount,
-    filters,
+    tileWidth,
     selectionMode,
     selectedPaths,
     focusedPath,
@@ -64,14 +55,8 @@
     onToggleSelect,
     onFocus,
     unsavedPath,
-    selectedCount,
-    onClearSelection,
-    primaryAction,
     scrollTop = $bindable(),
   }: Props = $props();
-
-  /** タイルの目標幅。既定 200px は「サムネイルが小さい」への回答（spec §4-1） */
-  let targetTileWidth = $state(200);
 
   /**
    * 全画面プレビューの対象。**グリッドが持つ**。
@@ -105,7 +90,7 @@
   });
 
   let metrics = $derived(
-    computeGridMetrics(containerWidth, targetTileWidth, images.length)
+    computeGridMetrics(containerWidth, tileWidth, images.length)
   );
   let range = $derived(
     computeVisibleRange(metrics, scrollTop, viewportHeight, images.length)
@@ -301,30 +286,6 @@
 </script>
 
 <div class="photo-grid">
-  <GridHeader
-    totalCount={images.length}
-    {unfilteredCount}
-    {selectedCount}
-    {hiddenSelectedCount}
-    {selectionMode}
-    {onClearSelection}
-    {filters}
-    {primaryAction}
-  >
-    {#snippet controls()}
-      <div class="size">
-        <Slider
-          bind:value={targetTileWidth}
-          label="サイズ"
-          min={96}
-          max={512}
-          step={8}
-          suffix="px"
-        />
-      </div>
-    {/snippet}
-  </GridHeader>
-
   <!-- 可視高はこの外枠（スクロールする箱）で測る。**仮想化の余白
        （padding-top / padding-bottom）が付く要素の clientHeight を bind しては
        ならない** ── 測る対象と変える対象が同じになり、
@@ -434,21 +395,14 @@
 {/if}
 
 <style>
+  /* 親（App の `.browser`）は縦の flex で、上にヘッダーが載る。残りの高さを取る */
   .photo-grid {
     display: flex;
     flex-direction: column;
-    height: 100%;
+    flex: 1;
+    min-height: 0;
     overflow: hidden;
     background: var(--md-sys-color-surface);
-    /* グリッドヘッダーの段組みが参照するコンテナ（GridHeader.svelte の @container）。
-       inline 方向だけを封じるので高さの計算には影響しない。PhotoViewer は
-       この div の外に描いているので、`contain: layout` が position: fixed の
-       包含ブロックになる問題も起きない */
-    container-type: inline-size;
-  }
-
-  .size {
-    width: 140px;
   }
 
   /* スクロールする箱。**ここに padding を付けないこと**（上のコメント） */

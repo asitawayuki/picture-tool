@@ -9,6 +9,11 @@
     value: T;
     /** 可視ラベル。id は $props.id() で自動生成して label と結ぶ */
     label: string;
+    /**
+     * ラベルを見た目だけ隠す（読み上げとアクセシブルな名前には残す）。
+     * 見出しを値の側に持たせる 1 段のヘッダー用（検索はプレースホルダーが見出しを兼ねる）
+     */
+    labelHidden?: boolean;
     type?: "text" | "number";
     multiline?: boolean;
     rows?: number;
@@ -40,6 +45,7 @@
   let {
     value = $bindable(),
     label,
+    labelHidden = false,
     type = "text",
     multiline = false,
     rows = 3,
@@ -83,7 +89,7 @@
 </script>
 
 <div class="field" class:has-error={error !== null}>
-  <label class="field-label" for={id}>{label}</label>
+  <label class="field-label" class:visually-hidden={labelHidden} for={id}>{label}</label>
   <div class="control" class:multiline>
     {#if multiline}
       <textarea
@@ -140,6 +146,16 @@
   .field-label {
     font: var(--md-sys-typescale-body-sm);
     color: var(--md-sys-color-on-surface-variant);
+  }
+
+  /* 見た目だけ隠す。`display: none` にするとアクセシブルな名前ごと消える */
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .control {

@@ -218,6 +218,45 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
+/**
+ * F4 の SegmentedButton 版。選択肢ごとの無効（グリッドのヘッダーの `1 枚`）は、その選択肢だけが
+ * 無彩色の灰色になる。グループ全体を無効にしたときは選択面も灰色に落ちる。
+ */
+for (const theme of ["dark", "light"] as const) {
+  test(`disabled segment has no hue (${theme})`, async ({ page }) => {
+    await page.goto("/gallery.html");
+    await page.evaluate((t) => {
+      document.documentElement.dataset.theme = t;
+    }, theme);
+    const specimen = page.locator('[data-specimen="SegmentedButton"]');
+    const style = (loc: Locator) =>
+      loc.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return { color: s.color, background: s.backgroundColor };
+      });
+    const segment = (group: string, text: string) =>
+      specimen.getByRole("radiogroup", { name: group }).locator("label", { hasText: text });
+
+    const partial = "表示（1 枚が無効）";
+    // 前提条件: 片方だけ無効で、有効な選択済みの面は色相を持つ（無彩色なら下の検査は何も言わない）
+    await expect(specimen.getByRole("radiogroup", { name: partial }).getByRole("radio", { name: "1 枚" })).toBeDisabled();
+    await expect(specimen.getByRole("radiogroup", { name: partial }).getByRole("radio", { name: "一覧" })).toBeEnabled();
+    expect(hasHue((await style(segment(partial, "一覧"))).background)).toBe(true);
+
+    const off = await style(segment(partial, "1 枚"));
+    for (const c of [off.color, off.background]) expect(hasHue(c), `1 枚: ${c}`).toBe(false);
+    // 有効な選択肢は灰色に巻き込まれない
+    expect(await style(segment(partial, "一覧"))).not.toEqual(off);
+
+    const whole = "表示（全体が無効）";
+    await expect(specimen.getByRole("radiogroup", { name: whole }).getByRole("radio", { name: "一覧" })).toBeDisabled();
+    for (const text of ["一覧", "1 枚"]) {
+      const v = await style(segment(whole, text));
+      for (const c of [v.color, v.background]) expect(hasHue(c), `${whole} ${text}: ${c}`).toBe(false);
+    }
+  });
+}
+
 const TOOLTIP = "[data-tooltip]";
 
 test("tooltip appears on hover and keyboard focus", async ({ page }) => {

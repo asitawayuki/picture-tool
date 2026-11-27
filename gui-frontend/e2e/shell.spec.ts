@@ -1,7 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { clearStorageOnce, installTauriStub } from "./stub";
 import { expectTopbarNotSquashed } from "./topbar";
-import { WIDTHS_STORAGE_KEY } from "../src/lib/shell/columns";
+import { COLUMN_SPECS, WIDTHS_STORAGE_KEY } from "../src/lib/shell/columns";
+
+/** 既定幅は `COLUMN_SPECS` から取る（数値を写すと、既定を決め直したときに検査だけ古くなる） */
+const FOLDER = COLUMN_SPECS.folder.default;
 
 test.describe("アプリシェル", () => {
   test.beforeEach(async ({ page }) => {
@@ -33,15 +36,15 @@ test.describe("アプリシェル", () => {
     await page.goto("/");
     const handle = page.getByRole("separator", { name: "左カラムの幅" });
 
-    // 前提条件: 既定幅は 240px（columns.ts の COLUMN_SPECS.folder.default）
-    await expect(handle).toHaveAttribute("aria-valuenow", "240");
+    // 前提条件: 既定幅で出ている（columns.ts の COLUMN_SPECS.folder.default）
+    await expect(handle).toHaveAttribute("aria-valuenow", String(FOLDER));
 
     const box = (await handle.boundingBox())!;
     const centerX = box.x + box.width / 2;
     const centerY = box.y + box.height / 2;
-    // 前提条件: ハンドルの中心が既定幅(240) の位置にあること（rail は無い）。
+    // 前提条件: ハンドルの中心が既定幅の位置にあること（rail は無い）。
     // ここがずれているならハンドルの配置か margin の相殺が間違っている
-    expect(Math.round(centerX)).toBe(240);
+    expect(Math.round(centerX)).toBe(FOLDER);
 
     const targetX = centerX + 60;
     await page.mouse.move(centerX, centerY);
@@ -66,8 +69,8 @@ test.describe("アプリシェル", () => {
   }) => {
     await page.goto("/");
     const handle = page.getByRole("separator", { name: "左カラムの幅" });
-    // 前提条件: 既定幅は 240px（columns.ts の COLUMN_SPECS.folder.default）
-    await expect(handle).toHaveAttribute("aria-valuenow", "240");
+    // 前提条件: 既定幅で出ている（columns.ts の COLUMN_SPECS.folder.default）
+    await expect(handle).toHaveAttribute("aria-valuenow", String(FOLDER));
 
     // Tab だけで到達できること。focus() で飛ばすと「タブ順に居る」を検査できない
     let reached = false;
@@ -81,10 +84,10 @@ test.describe("アプリシェル", () => {
 
     // 左右キーで 16px ずつ（AppShell の KEYBOARD_STEP）
     await page.keyboard.press("ArrowRight");
-    await expect(handle).toHaveAttribute("aria-valuenow", "256");
+    await expect(handle).toHaveAttribute("aria-valuenow", String(FOLDER + 16));
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("ArrowLeft");
-    await expect(handle).toHaveAttribute("aria-valuenow", "224");
+    await expect(handle).toHaveAttribute("aria-valuenow", String(FOLDER - 16));
   });
 
   test("localStorage に壊れた値が入っていても既定幅で起動する", async ({ page }) => {
@@ -94,17 +97,20 @@ test.describe("アプリシェル", () => {
     await page.goto("/");
     await expect(page.getByRole("separator", { name: "左カラムの幅" })).toHaveAttribute(
       "aria-valuenow",
-      "180" // COLUMN_SPECS.folder.min
+      String(COLUMN_SPECS.folder.min)
     );
     await expect(page.getByRole("separator", { name: "右パネルの幅" })).toHaveAttribute(
       "aria-valuenow",
-      "320" // COLUMN_SPECS.convert.default
+      String(COLUMN_SPECS.convert.default)
     );
   });
 
   test("v1 widths are ignored（既定幅を作り直したので旧キーは読まない）", async ({ page }) => {
     const left = () => page.getByRole("separator", { name: "左カラムの幅" });
-    const seed = JSON.stringify({ folder: 300 });
+    // 既定と違い、範囲に入る値（同じ値だと「読まなかった」と「読んだ」が区別できない）
+    const seeded = FOLDER + 40;
+    expect(seeded).toBeLessThanOrEqual(COLUMN_SPECS.folder.max);
+    const seed = JSON.stringify({ folder: seeded });
 
     // 前提条件: 同じ値を現行のキーに入れれば 300 で出る。これが無いと、
     // v1 を読まないのではなく folder:300 がそもそも反映されない場合も緑になる
@@ -113,9 +119,9 @@ test.describe("アプリシェル", () => {
       [WIDTHS_STORAGE_KEY, seed] as const
     );
     await page.goto("/");
-    await expect(left()).toHaveAttribute("aria-valuenow", "300");
+    await expect(left()).toHaveAttribute("aria-valuenow", String(seeded));
 
-    // 本体: v1 のキーにだけ入れると既定幅（240）で出る
+    // 本体: v1 のキーにだけ入れると既定幅で出る
     const fresh = await page.context().newPage();
     await installTauriStub(fresh);
     await fresh.addInitScript((value) => {
@@ -125,7 +131,7 @@ test.describe("アプリシェル", () => {
     await fresh.goto("/");
     await expect(fresh.getByRole("separator", { name: "左カラムの幅" })).toHaveAttribute(
       "aria-valuenow",
-      "240"
+      String(FOLDER)
     );
   });
 
@@ -134,9 +140,11 @@ test.describe("アプリシェル", () => {
     const modes = page.getByRole("navigation", { name: "モード" });
     const handle = () => page.getByRole("separator", { name: "左カラムの幅" });
 
-    await expect(handle()).toHaveAttribute("aria-valuenow", "240"); // folder
+    // 前提条件: 2 つの既定が違う（同じなら「別に持たれる」は何も言わない）
+    expect(COLUMN_SPECS.presets.default).not.toBe(FOLDER);
+    await expect(handle()).toHaveAttribute("aria-valuenow", String(FOLDER));
     await modes.getByRole("button", { name: "フレーム" }).click();
-    await expect(handle()).toHaveAttribute("aria-valuenow", "220"); // presets
+    await expect(handle()).toHaveAttribute("aria-valuenow", String(COLUMN_SPECS.presets.default));
   });
 
   /**
@@ -204,7 +212,7 @@ test.describe("アプリシェル", () => {
     await page.getByRole("button", { name: "右パネルを開く" }).click();
     await expect(page.getByRole("separator", { name: "右パネルの幅" })).toHaveAttribute(
       "aria-valuenow",
-      "320"
+      String(COLUMN_SPECS.convert.default)
     );
   });
 

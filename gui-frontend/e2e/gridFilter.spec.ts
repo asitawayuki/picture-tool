@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { clearStorageOnce, installTauriStub } from "./stub";
 import { RATING_PRESETS, type RatingPresetId } from "../src/lib/browser/gridFilter";
 
@@ -295,143 +295,244 @@ test.describe("グリッドの絞り込みと並び順", () => {
 });
 
 /**
- * グループの実幅・自然幅と、**折り返しの無い状態の高さ**を測る。
+ * グリッドのヘッダー（spec §2-4・§7-2・D-15）。
  *
- * クローンに `width: max-content` / `min-content` を当てて測るのは、
- * **中身が潰れていることは `scrollWidth` に現れない**ため
- * （`.selected` の縦書きは溢れではなく折り返しなので `scrollWidth === clientWidth`）。
- *
- * **高さは「そのグループ自身の 1 行分」と比べる。** `.grid-header` の line-height から
- * 出した固定値を全グループに当てると、ラベルが枠の上に乗る `TextField` / `Select` を含む
- * `.filters-area`（1 行でも 58px）が、折り返していないのに落ちる
+ * 部品は `data-part` で引く（クラス名はページ全体で他の部品と衝突しうる。容器は
+ * `data-testid="grid-header"`）。ヘッダーの部品は縮まない（`flex: none`）ので、
+ * 入りきらないと**潰れずに右へはみ出す**。実幅 ≥ 自然幅だけでは見逃すので、
+ * 部品がヘッダーの左右の端の内側にあることも見る（memory: overflow-tests-miss-flex-shrink）
  */
-const measureGroup = (page: import("@playwright/test").Page, selector: string, mode: string) =>
-  page.locator(selector).evaluate(
-    (el, sizing) => {
-      const clone = el.cloneNode(true) as HTMLElement;
-      clone.style.width = sizing;
-      clone.style.position = "absolute";
-      clone.style.left = "-99999px";
-      clone.style.top = "0";
-      el.parentElement!.appendChild(clone);
-      const natural = clone.getBoundingClientRect();
-      clone.remove();
-      const rect = el.getBoundingClientRect();
+const headerOf = (page: Page) => page.getByTestId("grid-header");
+
+/** ヘッダーに出しうる部品。畳まれたものは `display: none` になる */
+const HEADER_PARTS = [
+  "view",
+  "status",
+  "count",
+  "selected",
+  "clear",
+  "filters-toggle",
+  "search-toggle",
+  "search",
+  "sort",
+  "direction",
+  "rating",
+  "filters",
+  "size",
+  "primary",
+] as const;
+/**
+ * ヘッダーの 1 段に左から並ぶ箱。隣り合う箱は重ならない ── 右寄せの枠は
+ * `justify-content: flex-end` なので、入りきらない絞り込みは**左へ**はみ出して枚数群に重なり、
+ * ヘッダーの端の検査には現れない
+ */
+const ROW_ORDER = ["view", "status", "filters", "size", "primary"];
+/** 絞り込みの部品。どの段でも、このうち少なくとも 1 つは出ている */
+const FILTER_PARTS = ["filters-toggle", "search-toggle", "search", "sort", "direction", "rating"];
+
+type HeaderMode = "変換" | "情報";
+const LAYOUTS: { width: number; mode: HeaderMode }[] = [
+  { width: 1100, mode: "変換" },
+  { width: 1100, mode: "情報" },
+  { width: 1440, mode: "変換" },
+  { width: 1440, mode: "情報" },
+];
+
+/**
+ * 既定幅（保存値なし）・指定の窓幅で開き、1 枚選んでからモードへ入る。
+ * 変換は「N 枚選択中 / 全解除」を出すため、情報は編集対象を持たせるため
+ */
+async function openAt(page: Page, width: number, mode: HeaderMode) {
+  await installTauriStub(page, { imageCount: 20 });
+  await clearStorageOnce(page);
+  await page.setViewportSize({ width, height: 800 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "photos", exact: false }).first().click();
+  await gridOf(page).getByRole("option").first().click();
+  if (mode === "情報") {
+    await page.getByRole("navigation", { name: "モード" }).getByRole("button", { name: "情報" }).click();
+  }
+  await expect(headerOf(page)).toBeVisible();
+}
+
+/** 出ている部品の実幅・自然幅・左右の端と、文字の部品の行の高さ */
+const measureHeader = (page: Page) =>
+  headerOf(page).evaluate((header, names) => {
+    const h = header.getBoundingClientRect();
+    const parts = names.map((name) => {
+      const el = header.querySelector<HTMLElement>(`[data-part="${name}"]`);
+      if (el === null) return { name, shown: false as const };
+      const r = el.getBoundingClientRect();
+      if (getComputedStyle(el).display === "none" || r.width === 0) {
+        return { name, shown: false as const };
+      }
       return {
-        actual: rect.width,
-        natural: natural.width,
-        height: rect.height,
-        naturalHeight: natural.height,
+        name,
+        shown: true as const,
+        width: r.width,
+        natural: el.scrollWidth,
+        height: r.height,
+        lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+        left: r.left,
+        right: r.right,
       };
-    },
-    mode
-  );
+    });
+    return { left: h.left, right: h.right, height: h.height, parts };
+  }, HEADER_PARTS as unknown as string[]);
 
-test.describe("グリッドヘッダーの段組み", () => {
-  test.beforeEach(async ({ page }) => {
-    await installTauriStub(page, { imageCount: 20 });
-    await clearStorageOnce(page);
-    await page.goto("/");
-    await page.getByRole("button", { name: "photos", exact: false }).first().click();
-    await expect(gridOf(page).getByRole("option").first()).toBeVisible();
-    // 「N 枚選択中 / 全解除」も出す ── `.selected` の縦書きはここでしか出ない
-    await gridOf(page).getByRole("option").first().click();
-  });
+test.describe("グリッドのヘッダー（1 段・既定幅）", () => {
+  for (const { width, mode } of LAYOUTS) {
+    test(`header parts keep their natural width（${width}・${mode}）`, async ({ page }) => {
+      await openAt(page, width, mode);
+      const m = await measureHeader(page);
+      const shown = m.parts.filter((p) => p.shown);
+      const shownNames = shown.map((p) => p.name);
 
-  /**
-   * `.status` と `.tools` は縮んではいけない（中に伸縮する部品が無い）。
-   * `.filters-area` は検索欄が `min-width: 72px` まで縮むことを設計が許しているので、
-   * **幅は「溢れていないか」で見る** ── 縮み切った先は `.sort` / `.rating` が
-   * `flex: 0 0 auto` の固定幅で逃げ場が無く、足りなくなれば必ず溢れる。
-   * クローンに `width: min-content` を当てる測り方はここでは使えない。
-   * `<input>` の min-content は自身の内在サイズ（約 200px）を返し、
-   * `.search` の `min-width` を反映しないので、設計どおり縮んだ状態を「潰れた」と誤判定する
-   */
-  for (const width of [1100, 1600]) {
-    test(`ヘッダー幅 ${width}px で各グループが潰れない`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 800 });
-
-      for (const selector of [".status", ".tools", ".filters-area"] as const) {
-        const m = await measureGroup(page, selector, "max-content");
-        // 前提条件: 実際に測れる幅と高さがある（0 同士の比較で通らないように）
-        expect(m.natural, `${selector} の自然幅`).toBeGreaterThan(0);
-        expect(m.naturalHeight, `${selector} の自然高さ`).toBeGreaterThan(0);
-        // 各グループは折り返さない。`.selected` の縦書きはここで落ちる
-        expect(m.height, `${selector} が 1 行に収まっていない`).toBeLessThanOrEqual(
-          m.naturalHeight + 1
-        );
+      // 前提条件: 切り替えと枚数はいつも出ていて、絞り込みは少なくとも 1 部品出ている
+      // （全部畳まれて 0 件だと、下の検査は何も見ずに通る）
+      expect(shownNames).toContain("view");
+      expect(shownNames).toContain("count");
+      expect(FILTER_PARTS.some((name) => shownNames.includes(name)), "絞り込みの部品が 1 つも出ていない").toBe(true);
+      if (mode === "変換") {
+        // 前提条件: 選択の文と全解除が出ている（ここが一番長く、縮みやすい）
+        expect(shownNames).toContain("selected");
+        expect(shownNames).toContain("clear");
       }
 
-      // 縮まない 2 つは max-content のまま出ていること
-      for (const selector of [".status", ".tools"] as const) {
-        const m = await measureGroup(page, selector, "max-content");
-        expect(m.actual, `${selector} が max-content を下回った`).toBeGreaterThanOrEqual(
-          m.natural - 1
-        );
+      for (const p of shown) {
+        if (!p.shown) continue;
+        expect(p.natural, `${p.name} の自然幅`).toBeGreaterThan(0);
+        expect(p.width, `${p.name} が自然幅より潰れている`).toBeGreaterThanOrEqual(p.natural - 1);
+        expect(p.left, `${p.name} がヘッダーの左へはみ出した`).toBeGreaterThanOrEqual(m.left - 0.5);
+        expect(p.right, `${p.name} がヘッダーの右へはみ出した`).toBeLessThanOrEqual(m.right + 0.5);
       }
-
-      // 絞り込み群は溢れていないこと
-      const filters = await page.locator(".filters-area .filters").evaluate((el) => ({
-        scrollWidth: el.scrollWidth,
-        clientWidth: el.clientWidth,
-        search: el.querySelector(".search")!.getBoundingClientRect().width,
-        sort: el.querySelector(".sort")!.getBoundingClientRect().width,
-        rating: el.querySelector(".rating")!.getBoundingClientRect().width,
-      }));
-      // 前提条件: 検索欄が設計の下限（72px）以上で、固定幅の 2 つが縮んでいない
-      // （0 幅同士の比較や、全部潰れた状態で「溢れていない」が成立するのを防ぐ）
-      expect(filters.search, "検索欄が設計の下限を下回った").toBeGreaterThanOrEqual(72);
-      expect(filters.sort, "並び順が固定幅を下回った").toBeGreaterThanOrEqual(104);
-      expect(filters.rating, "★が固定幅を下回った").toBeGreaterThanOrEqual(166);
-      expect(filters.clientWidth, ".filters の実幅").toBeGreaterThan(0);
-      expect(filters.scrollWidth, ".filters-area が溢れた").toBeLessThanOrEqual(
-        filters.clientWidth
+      // 1 段に並ぶ箱どうしが重ならない（出ているものだけを左から順に）
+      const row = ROW_ORDER.map((name) => shown.find((p) => p.name === name)).filter(
+        (p) => p !== undefined && p.shown
       );
-
-      // グループの内側だけでなく、**ヘッダー自身**が溢れていないこと。
-      // `.status` と `.tools` は nowrap で逃げ場が無いので、ここは溢れとして現れる
-      // （Task 7 で置き換えた旧検査が見ていたのはこの層。内側の検査と両方要る）
-      const header = await page
-        .locator(".grid-header")
-        .evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
-      // 前提条件: 実際に測れる幅がある（0 同士の比較で通らないように）
-      expect(header.clientWidth, ".grid-header の実幅").toBeGreaterThan(0);
-      expect(header.scrollWidth, ".grid-header が溢れた").toBeLessThanOrEqual(header.clientWidth);
+      // 前提条件: 切り替え・枚数群・絞り込みの 3 つは並んでいる
+      expect(row.length).toBeGreaterThanOrEqual(3);
+      for (let at = 1; at < row.length; at += 1) {
+        const [prev, next] = [row[at - 1], row[at]];
+        if (!prev?.shown || !next?.shown) continue;
+        expect(prev.right, `${prev.name} と ${next.name} が重なった`).toBeLessThanOrEqual(next.left + 0.5);
+      }
+      // 文字の部品は 1 行（折り返すと高さが増えるだけで scrollWidth には出ない）
+      for (const p of shown) {
+        if (!p.shown || !["count", "selected"].includes(p.name)) continue;
+        expect(Number.isFinite(p.lineHeight), `${p.name} の line-height`).toBe(true);
+        expect(p.height, `${p.name} が 2 行に折れている`).toBeLessThan(p.lineHeight * 1.5);
+      }
+      // 畳んだ部品は「出ていない」ことを Playwright 側でも確かめてから検査から外している
+      for (const p of m.parts) {
+        if (p.shown) continue;
+        await expect(headerOf(page).locator(`[data-part="${p.name}"]`)).toBeHidden();
+      }
     });
   }
 
+  for (const { width, mode } of LAYOUTS) {
+    test(`header is a single row（${width}・${mode}）`, async ({ page }) => {
+      await openAt(page, width, mode);
+      const { height } = await measureHeader(page);
+      // 前提条件: 測れている
+      expect(height).toBeGreaterThan(0);
+      // 1 段の実測は 59px（部品 42 ＋ 余白 16 ＋ 境界線 1。計画の実施メモ Task 6）。
+      // 旧ヘッダーは 2 段で約 127px（spec §9）。部品が 2 行に折れれば 42 × 2 を超える
+      expect(height, "ヘッダーが 1 段に収まっていない").toBeLessThanOrEqual(64);
+    });
+  }
+
+  for (const { width, mode } of LAYOUTS) {
+    test(`grid has at least two columns at default widths（${width}・${mode}）`, async ({ page }) => {
+      await openAt(page, width, mode);
+      const tops = await gridOf(page)
+        .getByRole("option")
+        .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+      // 前提条件: タイルが描かれている
+      expect(tops.length).toBeGreaterThan(0);
+      const firstRow = tops.filter((top) => top === tops[0]).length;
+      expect(firstRow, "1 行目のタイルが 2 枚未満").toBeGreaterThanOrEqual(2);
+    });
+  }
+
+  for (const width of [1100, 1440]) {
+    test(`inspector footer is visible without scrolling（${width}）`, async ({ page }) => {
+      await openAt(page, width, "変換");
+      const right = page.locator('[data-region="right"]');
+      const modes = page.getByRole("navigation", { name: "モード" });
+
+      // 変換: 理由の行（出力先が未選択）と主ボタン
+      await expect(right.getByTestId("blocker-line")).toBeInViewport();
+      await expect(right.getByRole("button", { name: "1 枚を変換" })).toBeInViewport();
+
+      await modes.getByRole("button", { name: "情報" }).click();
+      // 情報: 理由の行（書き込みが未許可）と、縦に積んだ 2 つのボタンの下の方
+      await expect(right.getByText("このフォルダーへの書き込みが未許可です")).toBeInViewport();
+      await expect(right.getByRole("button", { name: "保存", exact: true })).toBeInViewport();
+
+      await modes.getByRole("button", { name: "フレーム" }).click();
+      await expect(right.getByRole("button", { name: /保存$/ })).toBeInViewport();
+
+      await modes.getByRole("button", { name: "振り分け" }).click();
+      await expect(right.getByRole("button", { name: "振り分けを実行" })).toBeInViewport();
+    });
+  }
+
+  test("folded filters open in a popover and still filter the grid", async ({ page }) => {
+    await openAt(page, 1100, "情報");
+    const header = headerOf(page);
+    const toggle = header.getByRole("button", { name: "絞り込みと並べ替え" });
+    const search = header.getByLabel("検索", { exact: true });
+    // 前提条件: 1100 では絞り込みが 1 つのアイコンに畳まれ、検索欄は出ていない
+    await expect(toggle).toBeVisible();
+    await expect(search).toBeHidden();
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+
+    await toggle.click();
+    await expect(search).toBeFocused();
+    await search.fill("photo-001");
+    await expect(page.getByText("10 / 20 枚")).toBeVisible();
+    await expect(header.getByLabel("並び順", { exact: true })).toBeVisible();
+    await expect(header.getByLabel("評価", { exact: true })).toBeVisible();
+
+    // Esc で閉じ、開いたボタンへ戻る。絞り込みが掛かっていることはアイコンの押下で見える
+    await page.keyboard.press("Escape");
+    await expect(search).toBeHidden();
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByText("10 / 20 枚")).toBeVisible();
+  });
+
   /**
-   * **変換モードでの検査である。** 実効幅は「窓幅 −（左カラム ＋ 右カラム）」で、
-   * 右カラムの既定は変換 320px / 情報 360px。情報モードは 1600px の窓でも 920px にしかならず、
-   * 1 段に要る幅を下回るので**常に 2 段**になる（許容。設計 §6 の 960px は変換モードの数字）
+   * 変換モードの枚数群は幅を予約している。予約しないと、検索で選択が隠れて注記が出た瞬間に
+   * 枚数群が伸びて検索欄が畳まれ、打っている途中の入力欄が消える
    */
-  test("狭いと 2 段・広いと 1 段に切り替わる（変換モード）", async ({ page }) => {
-    /**
-     * **`top` ではなく垂直方向の中心で比べる。** `.grid-header` は `align-items: center` なので、
-     * ラベルの分だけ 18px 高い `.filters-area` は、同じ行にあっても `top` が `.status` と一致しない
-     */
-    const rowOf = (selector: string) =>
-      page.locator(selector).evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        return Math.round(r.top + r.height / 2);
-      });
+  test("search stays inline while the hidden-selection note appears", async ({ page }) => {
+    await openAt(page, 1440, "変換");
+    await gridOf(page).getByRole("option").nth(1).click();
+    await expect(page.getByText("2 枚選択中")).toBeVisible();
+    const search = headerOf(page).getByLabel("検索", { exact: true });
+    // 前提条件: 1440 の変換では検索欄が出ている
+    await expect(search).toBeVisible();
 
-    await page.setViewportSize({ width: 1100, height: 800 });
-    // 前提条件: 2 段になっている（`.filters-area` が `.status` より下の行にある）
-    expect(await rowOf(".filters-area")).toBeGreaterThan(await rowOf(".status"));
-
-    await page.setViewportSize({ width: 1600, height: 800 });
-    await expect
-      .poll(async () => (await rowOf(".filters-area")) - (await rowOf(".status")))
-      .toBe(0);
+    await search.focus();
+    await page.keyboard.type("photo-0019");
+    // 前提条件: 注記が実際に出ている（出なければ枚数群は伸びず、何も検査していない）
+    await expect(page.getByText("（2 枚は非表示）")).toBeVisible();
+    await expect(search).toBeVisible();
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue("photo-0019");
   });
 
   test("スクリーンショットを残す（px を並べただけでは破綻が見えない）", async ({ page }) => {
-    for (const width of [1100, 1600]) {
+    await openAt(page, 1100, "変換");
+    for (const width of [1100, 1440]) {
       await page.setViewportSize({ width, height: 800 });
-      await page
-        .locator(".grid-header")
-        .screenshot({ path: `e2e/__screenshots__/grid-header-${width}.png` });
+      await headerOf(page).screenshot({
+        path: `e2e/__screenshots__/grid-header-${width}.png`,
+        animations: "disabled",
+      });
     }
   });
 });
