@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { clearStorageOnce, installTauriStub } from "./stub";
+import { expectTopbarNotSquashed } from "./topbar";
+import { WIDTHS_STORAGE_KEY } from "../src/lib/shell/columns";
 
 test.describe("アプリシェル", () => {
   test.beforeEach(async ({ page }) => {
@@ -7,26 +9,23 @@ test.describe("アプリシェル", () => {
     await clearStorageOnce(page);
   });
 
-  test("rail の 4 destination が切り替わる", async ({ page }) => {
+  test("トップバーのタブでモードが切り替わる", async ({ page }) => {
     await page.goto("/");
-    const rail = page.getByRole("navigation", { name: "モード" });
+    const modes = page.getByRole("navigation", { name: "モード" });
     for (const label of ["変換", "情報", "フレーム", "振り分け"]) {
-      await rail.getByRole("button", { name: label }).click();
-      await expect(rail.getByRole("button", { name: label })).toHaveAttribute(
+      await modes.getByRole("button", { name: label }).click();
+      await expect(modes.getByRole("button", { name: label })).toHaveAttribute(
         "aria-current",
         "page"
       );
     }
   });
 
-  test("rail のラベルが 80px に収まる（spec §8）", async ({ page }) => {
+  test("topbar labels are not squashed（1100 と 1440）", async ({ page }) => {
     await page.goto("/");
-    const rail = page.getByRole("navigation", { name: "モード" });
-    // 前提条件: rail の幅が仕様どおり 80px であること
-    expect((await rail.boundingBox())!.width).toBe(80);
-    for (const label of ["変換", "情報", "フレーム", "振り分け"]) {
-      const box = await rail.getByText(label, { exact: true }).boundingBox();
-      expect(box!.width, `${label} が rail からはみ出す`).toBeLessThanOrEqual(80);
+    for (const width of [1100, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expectTopbarNotSquashed(page, `${width}px`);
     }
   });
 
@@ -40,9 +39,9 @@ test.describe("アプリシェル", () => {
     const box = (await handle.boundingBox())!;
     const centerX = box.x + box.width / 2;
     const centerY = box.y + box.height / 2;
-    // 前提条件: ハンドルの中心が rail(80) + 既定幅(240) の位置にあること。
+    // 前提条件: ハンドルの中心が既定幅(240) の位置にあること（rail は無い）。
     // ここがずれているならハンドルの配置か margin の相殺が間違っている
-    expect(Math.round(centerX)).toBe(80 + 240);
+    expect(Math.round(centerX)).toBe(240);
 
     const targetX = centerX + 60;
     await page.mouse.move(centerX, centerY);
@@ -50,9 +49,9 @@ test.describe("アプリシェル", () => {
     await page.mouse.move(targetX, centerY, { steps: 5 });
     await page.mouse.up();
 
-    // 幅は AppShell の drag() が `clientX - rect.left - RAIL_WIDTH` で出す。
-    // シェルは左端から始まるので rect.left は 0
-    const expected = String(Math.round(targetX - 80));
+    // 幅は AppShell の drag() が `clientX - rect.left` で出す。
+    // カラムの行は左端から始まるので rect.left は 0
+    const expected = String(Math.round(targetX));
     await expect(handle).toHaveAttribute("aria-valuenow", expected);
 
     await page.reload();
@@ -89,12 +88,9 @@ test.describe("アプリシェル", () => {
   });
 
   test("localStorage に壊れた値が入っていても既定幅で起動する", async ({ page }) => {
-    await page.addInitScript(() => {
-      localStorage.setItem(
-        "picture-tool.layout.widths.v1",
-        JSON.stringify({ folder: -99999, convert: "wide" })
-      );
-    });
+    await page.addInitScript((key) => {
+      localStorage.setItem(key, JSON.stringify({ folder: -99999, convert: "wide" }));
+    }, WIDTHS_STORAGE_KEY);
     await page.goto("/");
     await expect(page.getByRole("separator", { name: "左カラムの幅" })).toHaveAttribute(
       "aria-valuenow",
@@ -106,20 +102,47 @@ test.describe("アプリシェル", () => {
     );
   });
 
+  test("v1 widths are ignored（既定幅を作り直したので旧キーは読まない）", async ({ page }) => {
+    const left = () => page.getByRole("separator", { name: "左カラムの幅" });
+    const seed = JSON.stringify({ folder: 300 });
+
+    // 前提条件: 同じ値を現行のキーに入れれば 300 で出る。これが無いと、
+    // v1 を読まないのではなく folder:300 がそもそも反映されない場合も緑になる
+    await page.addInitScript(
+      ([key, value]) => localStorage.setItem(key, value),
+      [WIDTHS_STORAGE_KEY, seed] as const
+    );
+    await page.goto("/");
+    await expect(left()).toHaveAttribute("aria-valuenow", "300");
+
+    // 本体: v1 のキーにだけ入れると既定幅（240）で出る
+    const fresh = await page.context().newPage();
+    await installTauriStub(fresh);
+    await fresh.addInitScript((value) => {
+      localStorage.clear();
+      localStorage.setItem("picture-tool.layout.widths.v1", value);
+    }, seed);
+    await fresh.goto("/");
+    await expect(fresh.getByRole("separator", { name: "左カラムの幅" })).toHaveAttribute(
+      "aria-valuenow",
+      "240"
+    );
+  });
+
   test("フレームモードだけ左カラムの幅が別に持たれる（spec §3-1）", async ({ page }) => {
     await page.goto("/");
-    const rail = page.getByRole("navigation", { name: "モード" });
+    const modes = page.getByRole("navigation", { name: "モード" });
     const handle = () => page.getByRole("separator", { name: "左カラムの幅" });
 
     await expect(handle()).toHaveAttribute("aria-valuenow", "240"); // folder
-    await rail.getByRole("button", { name: "フレーム" }).click();
+    await modes.getByRole("button", { name: "フレーム" }).click();
     await expect(handle()).toHaveAttribute("aria-valuenow", "220"); // presets
   });
 
   /**
    * spec §3-1「右パネルの折りたたみ」。幅 0 で畳む実装ではないので、
-   * 畳んだときにリサイザーごと消え、開くボタンと主導線はパネルの外（グリッド
-   * ヘッダー）に残る ── この 3 点が同時に成り立つことが折りたたみの要件。
+   * 畳んだときにリサイザーごと消え、開くボタンはパネルの外（トップバー）に、主導線は
+   * グリッドヘッダーに残る ── この 3 点が同時に成り立つことが折りたたみの要件。
    */
   test("右パネルを畳んでも開くボタンと主アクションが残る（spec §3-1）", async ({ page }) => {
     await page.goto("/");
@@ -133,13 +156,36 @@ test.describe("アプリシェル", () => {
 
     // 幅 0 で畳む実装ではないので、リサイザーごと消える
     await expect(page.getByRole("separator", { name: "右パネルの幅" })).toHaveCount(0);
-    // 開くボタンはグリッドヘッダー（パネルの外）にあるので残る
-    await expect(page.getByRole("button", { name: "右パネルを開く" })).toBeVisible();
+    // 開くボタンはトップバー（パネルの外）にあるので残る
+    await expect(
+      page.locator('[data-region="topbar"]').getByRole("button", { name: "右パネルを開く" })
+    ).toBeVisible();
     // 主導線もヘッダーへ移る
     await expect(page.getByRole("button", { name: "0 枚を変換" })).toHaveCount(1);
 
     await page.getByRole("button", { name: "右パネルを開く" }).click();
     await expect(page.getByRole("separator", { name: "右パネルの幅" })).toBeVisible();
+  });
+
+  test("frame and sort ignore a saved collapsed state", async ({ page }) => {
+    await page.goto("/");
+    const topbar = page.locator('[data-region="topbar"]');
+    const right = page.locator('[data-region="right"]');
+
+    // 前提条件: 変換では畳んだ結果、右パネルが 0 件になる（畳みが効いている）
+    await topbar.getByRole("button", { name: "右パネルを畳む" }).click();
+    await expect(right).toHaveCount(0);
+
+    const modes = page.getByRole("navigation", { name: "モード" });
+    for (const label of ["フレーム", "振り分け"]) {
+      await modes.getByRole("button", { name: label }).click();
+      await expect(modes.getByRole("button", { name: label })).toHaveAttribute(
+        "aria-current",
+        "page"
+      );
+      await expect(right, `${label}: 右パネルが出る`).toHaveCount(1);
+      await expect(topbar.getByRole("button", { name: /^右パネルを(畳む|開く)$/ })).toHaveCount(0);
+    }
   });
 
   test("折りたたみ状態はリロード後も保たれ、幅とは別キーである", async ({ page }) => {

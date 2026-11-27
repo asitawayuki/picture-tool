@@ -87,7 +87,7 @@
 
 <div class="panel">
   <div class="scroll">
-    <!-- rail の destination として常時見えるようになるため、
+    <!-- トップバーのタブとして常時見えるようになるため、
          crop / quality しか使わない利用者への注記を出す（spec §5-3） -->
     <p class="note">Exif フレームは pad モードでのみ出力されます。</p>
 
@@ -193,7 +193,7 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    /* rail の切替は 150ms のフェードのみ（spec §3-3） */
+    /* モードの切替は 150ms のフェードのみ（spec §3-3） */
     animation: fade-in var(--md-sys-motion-duration-short)
       var(--md-sys-motion-easing-standard);
   }

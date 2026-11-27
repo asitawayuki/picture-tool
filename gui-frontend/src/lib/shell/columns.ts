@@ -27,7 +27,7 @@ export interface ColumnSpec {
 /**
  * 既定値は spec §3-1 のレイアウト表から。
  * min は「そのカラムが役目を果たせる最小」、max は「グリッドを潰さない最大」。
- * minWidth 1100 のウィンドウで rail 80 + 左 max + 右 max を引いても
+ * minWidth 1100 のウィンドウで 左 max + 右 max を引いても
  * グリッドに 1 列分（内側 200px 弱）が残るように取ってある。
  */
 export const COLUMN_SPECS: Record<ColumnKey, ColumnSpec> = {
@@ -41,7 +41,8 @@ export const COLUMN_SPECS: Record<ColumnKey, ColumnSpec> = {
 
 export type ColumnWidths = Record<ColumnKey, number>;
 
-export const WIDTHS_STORAGE_KEY = "picture-tool.layout.widths.v1";
+/** v2: 暗室リデザインで既定幅を作り直す（D-14）。v1 の保存値は読まず、全員が一度だけ既定幅に戻る */
+export const WIDTHS_STORAGE_KEY = "picture-tool.layout.widths.v2";
 export const RIGHT_COLLAPSED_STORAGE_KEY = "picture-tool.layout.right-collapsed.v1";
 
 export function defaultWidths(): ColumnWidths {

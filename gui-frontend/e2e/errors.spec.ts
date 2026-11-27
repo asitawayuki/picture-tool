@@ -36,10 +36,10 @@ test.describe("エラー経路（スタブ無し）", () => {
     page.on("pageerror", (e) => pageErrors.push(String(e)));
 
     await page.goto("/");
-    const rail = page.getByRole("navigation", { name: "モード" });
+    const modes = page.getByRole("navigation", { name: "モード" });
     for (const label of ["情報", "フレーム", "変換"]) {
-      await rail.getByRole("button", { name: label }).click();
-      await expect(rail.getByRole("button", { name: label })).toHaveAttribute(
+      await modes.getByRole("button", { name: label }).click();
+      await expect(modes.getByRole("button", { name: label })).toHaveAttribute(
         "aria-current",
         "page"
       );

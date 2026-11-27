@@ -13,12 +13,12 @@ async function open(page: Page, options: StubOptions = {}) {
   await page.goto("/");
 }
 
-function rail(page: Page) {
+function modes(page: Page) {
   return page.getByRole("navigation", { name: "モード" });
 }
 
 async function openSort(page: Page) {
-  await rail(page).getByRole("button", { name: "振り分け" }).click();
+  await modes(page).getByRole("button", { name: "振り分け" }).click();
 }
 
 const list = (page: Page) => page.getByRole("table", { name: "振り分けの一覧" });
@@ -154,8 +154,8 @@ test.describe("振り分けモード", () => {
     await runButton(page).click();
     await expect(page.getByRole("dialog", { name: "振り分け中..." })).toBeVisible();
 
-    await rail(page).getByRole("button", { name: "変換" }).dispatchEvent("click");
-    await expect(rail(page).getByRole("button", { name: "変換" })).toHaveAttribute(
+    await modes(page).getByRole("button", { name: "変換" }).dispatchEvent("click");
+    await expect(modes(page).getByRole("button", { name: "変換" })).toHaveAttribute(
       "aria-current",
       "page"
     );
@@ -167,13 +167,13 @@ test.describe("振り分けモード", () => {
     await readyConvert(page);
     await openSort(page);
     await expect(runButton(page)).toBeEnabled();
-    await rail(page).getByRole("button", { name: "変換" }).click();
+    await modes(page).getByRole("button", { name: "変換" }).click();
 
     await page.getByRole("button", { name: "1 枚を変換" }).click();
     await expect(page.getByRole("dialog", { name: "変換中..." })).toBeVisible();
 
-    await rail(page).getByRole("button", { name: "振り分け" }).dispatchEvent("click");
-    await expect(rail(page).getByRole("button", { name: "振り分け" })).toHaveAttribute(
+    await modes(page).getByRole("button", { name: "振り分け" }).dispatchEvent("click");
+    await expect(modes(page).getByRole("button", { name: "振り分け" })).toHaveAttribute(
       "aria-current",
       "page"
     );

@@ -201,7 +201,7 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    /* rail の切替は 150ms のフェードのみ（spec §3-3） */
+    /* モードの切替は 150ms のフェードのみ（spec §3-3） */
     animation: fade-in var(--md-sys-motion-duration-short)
       var(--md-sys-motion-easing-standard);
   }

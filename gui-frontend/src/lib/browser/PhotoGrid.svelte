@@ -40,12 +40,10 @@
     /** 未保存の変更があるメタデータの編集対象 */
     unsavedPath: string | null;
     selectedCount: number;
-    rightPanelCollapsed: boolean;
-    onToggleRightPanel: () => void;
     onClearSelection: () => void;
     primaryAction?: Snippet;
     /**
-     * スクロール位置。**親が持つ**（spec §3-2「rail の切替では破棄しない
+     * スクロール位置。**親が持つ**（spec §3-2「モードの切替では破棄しない
      * ── スクロール位置も保つ」）。フレームモードでは PhotoGrid 自体が
      * unmount されるので、内部 state のままだと戻ったときに先頭へ飛ぶ。
      */
@@ -67,8 +65,6 @@
     onFocus,
     unsavedPath,
     selectedCount,
-    rightPanelCollapsed,
-    onToggleRightPanel,
     onClearSelection,
     primaryAction,
     scrollTop = $bindable(),
@@ -311,8 +307,6 @@
     {selectedCount}
     {hiddenSelectedCount}
     {selectionMode}
-    {rightPanelCollapsed}
-    {onToggleRightPanel}
     {onClearSelection}
     {filters}
     {primaryAction}

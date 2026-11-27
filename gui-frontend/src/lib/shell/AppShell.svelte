@@ -1,22 +1,24 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import NavigationRail from "./NavigationRail.svelte";
+  import TopBar from "./TopBar.svelte";
   import { COLUMN_SPECS, type ColumnKey } from "./columns";
   import type { createLayout } from "./layout.svelte";
   import type { createTheme } from "./theme.svelte";
-  import type { AppMode } from "./modes";
+  import { canCollapseRight, type AppMode } from "./modes";
 
   interface Props {
     mode: AppMode;
     onModeChange: (mode: AppMode) => void;
     layout: ReturnType<typeof createLayout>;
     theme: ReturnType<typeof createTheme>;
+    rightCollapsed: boolean;
+    onToggleRight: () => void;
     left: Snippet;
     center: Snippet;
     right: Snippet;
   }
 
-  let { mode, onModeChange, layout, theme, left, center, right }: Props = $props();
+  let { mode, onModeChange, layout, theme, rightCollapsed, onToggleRight, left, center, right }: Props = $props();
 
   /**
    * フレームモードだけ左 2 カラムが変わる（spec §3-1）。
@@ -36,17 +38,16 @@
   /**
    * 振り分けモードは左カラム（フォルダーツリー）もそのハンドルも出さない。
    * 受け箱はツリーで選ぶものではなく、登録したフォルダー 1 つだけを見る（spec §8）。
-   * 右パネルを畳む操作はグリッドヘッダーにあり、このモードには無い。
+   * 右パネルを畳めるのは変換と情報だけ（`canCollapseRight`）。他のモードは
    * 畳んだ状態を持ち越すと、登録を変えるボタンごと消えて戻せなくなるので、常に出す
    */
   let showLeft = $derived(mode !== "sort");
-  let showRight = $derived(mode === "sort" || !layout.rightPanelCollapsed);
+  let showRight = $derived(!canCollapseRight(mode) || !rightCollapsed);
 
+  /** カラムの行。ドラッグの座標はこの左端から測る */
   let shell: HTMLDivElement | undefined = $state();
   let dragging = $state<"left" | "right" | null>(null);
 
-  /** ドラッグの座標計算に使う。CSS 側は tokens.css の --rail-width。動かすなら両方 */
-  const RAIL_WIDTH = 80;
   const KEYBOARD_STEP = 16;
 
   function startDrag(event: PointerEvent, side: "left" | "right") {
@@ -67,7 +68,7 @@
     if (dragging === null || !shell) return;
     const rect = shell.getBoundingClientRect();
     if (dragging === "left") {
-      layout.setWidth(leftKey, event.clientX - rect.left - RAIL_WIDTH);
+      layout.setWidth(leftKey, event.clientX - rect.left);
     } else {
       layout.setWidth(rightKey, rect.right - event.clientX);
     }
@@ -86,13 +87,17 @@
   }
 </script>
 
+<div class="app">
+<TopBar
+  {mode}
+  {onModeChange}
+  theme={theme.preference}
+  onThemeCycle={() => theme.cycle()}
+  {rightCollapsed}
+  {onToggleRight}
+/>
+
 <div class="shell" bind:this={shell} class:dragging={dragging !== null}>
-  <NavigationRail
-    {mode}
-    {onModeChange}
-    theme={theme.preference}
-    onThemeCycle={() => theme.cycle()}
-  />
 
   <!-- data-region は Tab 順の検査（spec §7-3）が「いまどの領域にフォーカスが
        あるか」を読むための目印。見た目には影響しない -->
@@ -151,11 +156,21 @@
     </div>
   {/if}
 </div>
+</div>
 
 <style>
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+    background: var(--md-sys-color-surface);
+  }
+
   .shell {
     display: flex;
-    height: 100vh;
+    flex: 1;
+    min-height: 0;
     overflow: hidden;
     background: var(--md-sys-color-surface);
     color: var(--md-sys-color-on-surface);

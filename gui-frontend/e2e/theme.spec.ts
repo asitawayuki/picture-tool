@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { clearStorageOnce, installTauriStub } from "./stub";
+import { expectTopbarNotSquashed } from "./topbar";
+import { THEME_STORAGE_KEY } from "../src/lib/shell/theme";
 // イベント名は契約から取る。ここに書き写すと、Rust 側の改名でテストだけが
 // 古い名前のまま緑を出し続ける（stub.ts が形を契約から取るのと同じ理由）
 import { osColorSchemeChangedEvent } from "../src/lib/dto.contract";
@@ -14,12 +16,24 @@ import { osColorSchemeChangedEvent } from "../src/lib/dto.contract";
  * 面色まで見るのは、`data-theme` を書いただけで色が変わらない状態
  * （トークンの割り当て漏れ）を素通りさせないため。
  */
-const rail = (page: Page) => page.getByRole("navigation", { name: "モード" });
-const themeButton = (page: Page) => rail(page).getByRole("button", { name: /^テーマ:/ });
+const topbar = (page: Page) => page.locator('[data-region="topbar"]');
+// テーマのボタンはモードではないので <nav> の外（トップバーの右端）にある
+const themeButton = (page: Page) => topbar(page).getByRole("button", { name: /^テーマ:/ });
 
-/** rail の面色。トークンが解決できていれば透明にはならない */
-async function railColor(page: Page): Promise<string> {
-  return rail(page).evaluate((el) => getComputedStyle(el).backgroundColor);
+/** トップバーの面色。トークンが解決できていれば透明にはならない */
+async function topbarColor(page: Page): Promise<string> {
+  return topbar(page).evaluate((el) => getComputedStyle(el).backgroundColor);
+}
+
+/**
+ * 保存値を入れて起動する。`clearStorageOnce` の後に登録するので、その後に走る。
+ * リロードを跨ぐ検査では使わない（毎回この値で上書きされる）
+ */
+async function seedTheme(page: Page, value: "system" | "light" | "dark"): Promise<void> {
+  await page.addInitScript(
+    ([key, v]) => localStorage.setItem(key, v),
+    [THEME_STORAGE_KEY, value] as const
+  );
 }
 
 /** Rust が流す OS のテーマ変更を再現する */
@@ -40,37 +54,53 @@ test.describe("テーマ", () => {
     await clearStorageOnce(page);
   });
 
-  test("rail のボタンで システム → ライト → ダーク と巡り、3 回で元に戻る", async ({ page }) => {
+  test("既定はダークで、ボタンで ライト → システム → ダーク と巡る", async ({ page }) => {
     await installTauriStub(page);
     await page.goto("/");
 
-    // 前提条件: 初期状態はシステム追従
-    await expect(themeButton(page)).toHaveAttribute("aria-label", /^テーマ: システム/);
+    // 既定（保存値なし）。OS はライト（stub の既定）なので、システム追従なら light になる。
+    // dark ならそれは既定が dark だから
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(themeButton(page)).toHaveAttribute("aria-label", /^テーマ: ダーク/);
 
     await themeButton(page).click();
     await expect(themeButton(page)).toHaveAttribute("aria-label", /^テーマ: ライト/);
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
     await themeButton(page).click();
-    await expect(themeButton(page)).toHaveAttribute("aria-label", /^テーマ: ダーク/);
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(themeButton(page)).toHaveAttribute("aria-label", /^テーマ: システム/);
 
     await themeButton(page).click();
-    await expect(themeButton(page)).toHaveAttribute("aria-label", /^テーマ: システム/);
+    await expect(themeButton(page)).toHaveAttribute("aria-label", /^テーマ: ダーク/);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   });
 
-  test("どの状態でもラベルが rail の 80px に収まる（spec §8）", async ({ page }) => {
+  test("§3-1: 保存値があればそれが勝つ", async ({ page }) => {
+    await installTauriStub(page);
+    // 前提条件: 保存値なしの起動では dark（これが light なら下の主張は既定の変更と無関係になる）
+    await page.goto("/");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    await seedTheme(page, "light");
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await expect(themeButton(page)).toHaveAttribute("aria-label", /^テーマ: ライト/);
+  });
+
+  test("topbar labels are not squashed（テーマの 3 状態それぞれ）", async ({ page }) => {
     await installTauriStub(page);
     await page.goto("/");
 
-    // 前提条件: rail の幅が仕様どおり 80px であること
-    expect((await rail(page).boundingBox())!.width).toBe(80);
-
-    for (const label of ["システム", "ライト", "ダーク"]) {
-      await expect(themeButton(page)).toHaveAttribute("aria-label", new RegExp(`^テーマ: ${label}`));
-      const box = await rail(page).getByText(label, { exact: true }).boundingBox();
-      expect(box!.width, `${label} が rail からはみ出す`).toBeLessThanOrEqual(80);
-      await themeButton(page).click();
+    for (const width of [1100, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const label of ["ダーク", "ライト", "システム"]) {
+        await expect(themeButton(page)).toHaveAttribute(
+          "aria-label",
+          new RegExp(`^テーマ: ${label}`)
+        );
+        await expectTopbarNotSquashed(page, `${width}px / ${label}`);
+        await themeButton(page).click();
+      }
     }
   });
 
@@ -78,13 +108,13 @@ test.describe("テーマ", () => {
     await installTauriStub(page);
     await page.goto("/");
 
+    // 既定はダーク
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    const dark = await topbarColor(page);
+
     await themeButton(page).click(); // ライト
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    const light = await railColor(page);
-
-    await themeButton(page).click(); // ダーク
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    const dark = await railColor(page);
+    const light = await topbarColor(page);
 
     // 前提条件: 色が解決できていないと両方 "rgba(0, 0, 0, 0)" になり、
     // 「違う」という主張自体が成り立たなくなる
@@ -97,17 +127,18 @@ test.describe("テーマ", () => {
     await installTauriStub(page);
     await page.goto("/");
 
-    await themeButton(page).click();
-    await themeButton(page).click(); // ダーク
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    // 既定のダークと区別がつくよう、ライトを選んでリロードする
+    await themeButton(page).click(); // ライト
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
     await page.reload();
-    await expect(themeButton(page)).toHaveAttribute("aria-label", /^テーマ: ダーク/);
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(themeButton(page)).toHaveAttribute("aria-label", /^テーマ: ライト/);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   });
 
   test("システム追従は起動中の OS の切り替えに追従する", async ({ page }) => {
     await installTauriStub(page);
+    await seedTheme(page, "system");
     await page.goto("/");
 
     // 前提条件: 起動時の OS はライトで、追従状態にある
@@ -125,7 +156,7 @@ test.describe("テーマ", () => {
     await installTauriStub(page);
     await page.goto("/");
 
-    await themeButton(page).click(); // 明示的にライト
+    await themeButton(page).click(); // 既定のダークから 1 回で明示的にライト
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
     await emitOsScheme(page, "dark");
@@ -138,6 +169,7 @@ test.describe("テーマ", () => {
 
   test("起動時に OS がダークならシステム追従で暗く始まる", async ({ page }) => {
     await installTauriStub(page, { osColorScheme: "dark" });
+    await seedTheme(page, "system");
     await page.goto("/");
 
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
@@ -150,8 +182,7 @@ test.describe("テーマ", () => {
     await installTauriStub(page);
     await page.goto("/");
 
-    await themeButton(page).click();
-    await themeButton(page).click(); // ダーク
+    await themeButton(page).click(); // ライト（既定のダークから 1 回）
 
     await expect
       .poll(async () =>
@@ -161,6 +192,6 @@ test.describe("テーマ", () => {
           return hits.length === 0 ? null : hits[hits.length - 1].args.theme;
         })
       )
-      .toBe("dark");
+      .toBe("light");
   });
 });

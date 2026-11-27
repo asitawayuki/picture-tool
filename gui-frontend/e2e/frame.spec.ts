@@ -72,9 +72,9 @@ test.describe("フレームモード", () => {
       );
     });
 
-    const rail = page.getByRole("navigation", { name: "モード" });
-    await rail.getByRole("button", { name: "変換" }).click();
-    await rail.getByRole("button", { name: "フレーム" }).click();
+    const modes = page.getByRole("navigation", { name: "モード" });
+    await modes.getByRole("button", { name: "変換" }).click();
+    await modes.getByRole("button", { name: "フレーム" }).click();
 
     // 前提条件: この後ちゃんと絵が出ること。ずっと出ないなら
     // 「失敗と出ない」は失敗を握りつぶしただけになる

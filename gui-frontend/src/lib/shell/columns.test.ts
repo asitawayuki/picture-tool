@@ -14,6 +14,7 @@ import {
   parseCollapsed,
   parseWidths,
   serializeWidths,
+  WIDTHS_STORAGE_KEY,
 } from "./columns";
 
 describe("clampWidth", () => {
@@ -95,5 +96,12 @@ describe("COLUMN_SPECS", () => {
       expect(spec.default).toBeLessThanOrEqual(spec.max);
       expect(spec.min).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("WIDTHS_STORAGE_KEY", () => {
+  test("既定幅を作り直すので v1 の保存値は読まない（キーが v1 と違う）", () => {
+    expect(WIDTHS_STORAGE_KEY).not.toBe("picture-tool.layout.widths.v1");
+    expect(WIDTHS_STORAGE_KEY).toBe("picture-tool.layout.widths.v2");
   });
 });

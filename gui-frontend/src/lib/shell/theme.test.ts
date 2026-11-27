@@ -9,6 +9,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   THEME_PREFERENCES,
+  themeHint,
   nextTheme,
   parseOsScheme,
   parseTheme,
@@ -17,8 +18,8 @@ import {
 } from "./theme";
 
 describe("parseTheme", () => {
-  test("未保存（null）はシステム追従", () => {
-    expect(parseTheme(null)).toBe("system");
+  test("未保存（null）はダーク（spec §3-1）", () => {
+    expect(parseTheme(null)).toBe("dark");
   });
 
   test("有効な 3 値はそのまま復元する", () => {
@@ -27,20 +28,26 @@ describe("parseTheme", () => {
     expect(parseTheme("dark")).toBe("dark");
   });
 
-  test("未知の値はシステム追従へ落とす", () => {
+  test("未知の値はダークへ落とす", () => {
     // localStorage は信頼できない入力。別バージョンのアプリが書いた値、
     // devtools で書かれた値、壊れた値のいずれもありうる
-    expect(parseTheme("")).toBe("system");
-    expect(parseTheme("auto")).toBe("system");
-    expect(parseTheme("Dark")).toBe("system");
-    expect(parseTheme('{"theme":"dark"}')).toBe("system");
+    expect(parseTheme("")).toBe("dark");
+    expect(parseTheme("auto")).toBe("dark");
+    expect(parseTheme("Dark")).toBe("dark");
+    expect(parseTheme('{"theme":"dark"}')).toBe("dark");
+    expect(parseTheme("DARK")).toBe("dark");
   });
 });
 
 describe("nextTheme", () => {
-  test("システム → ライト → ダーク の順に進む", () => {
-    expect(nextTheme("system")).toBe("light");
-    expect(nextTheme("light")).toBe("dark");
+  test("ダーク → ライト → システム → ダーク の順に進む", () => {
+    expect(nextTheme("dark")).toBe("light");
+    expect(nextTheme("light")).toBe("system");
+    expect(nextTheme("system")).toBe("dark");
+  });
+
+  test("既定から 1 回押した先はライト（見た目が変わる）", () => {
+    expect(nextTheme(parseTheme(null))).toBe("light");
   });
 
   test("3 回押すと元に戻る（どの状態からも全状態へ到達できる）", () => {
@@ -49,6 +56,13 @@ describe("nextTheme", () => {
       expect(seen[2]).toBe(start);
       expect(new Set(seen).size).toBe(3);
     }
+  });
+});
+
+describe("themeHint", () => {
+  test("現在値と、押した先をツールチップ用の 1 文字列にする", () => {
+    expect(themeHint("dark")).toBe("テーマ: ダーク（押すとライト）");
+    expect(themeHint("system")).toBe("テーマ: システム（押すとダーク）");
   });
 });
 

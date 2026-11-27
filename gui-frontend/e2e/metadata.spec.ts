@@ -197,15 +197,15 @@ test.describe("メタデータモード", () => {
   test("変換モードのクリックは editingPath を動かさない（spec §3-2）", async ({
     page,
   }) => {
-    const rail = page.getByRole("navigation", { name: "モード" });
+    const modes = page.getByRole("navigation", { name: "モード" });
     const panel = page.locator('[data-region="right"]');
 
     // 前提条件: いまメタデータの対象は 1 枚目
     await expect(panel.getByText("photo-0000.jpg")).toBeVisible();
 
-    await rail.getByRole("button", { name: "変換" }).click();
+    await modes.getByRole("button", { name: "変換" }).click();
     await page.getByRole("listbox", { name: "写真" }).getByRole("option").nth(5).click();
-    await rail.getByRole("button", { name: "情報" }).click();
+    await modes.getByRole("button", { name: "情報" }).click();
 
     // 変換モードでの選択は focusedPath しか動かさないので、編集対象は 1 枚目のまま
     await expect(panel.getByText("photo-0000.jpg")).toBeVisible();
@@ -260,7 +260,7 @@ test.describe("メタデータモード", () => {
     await expect(page.locator('[data-region="right"]').getByText("photo-0000.jpg")).toBeVisible();
   });
 
-  test("rail で別モードへ移るときもガードが出る", async ({ page }) => {
+  test("トップバーのタブで別モードへ移るときもガードが出る", async ({ page }) => {
     await page.getByLabel("タイトル").fill("書きかけ");
     await page
       .getByRole("navigation", { name: "モード" })
@@ -319,8 +319,8 @@ test.describe("メタデータモード", () => {
    */
   test("破棄して移動すると変換モードへ入り、ダイアログは閉じたまま", async ({ page }) => {
     await page.getByLabel("タイトル").fill("書きかけ");
-    const rail = page.getByRole("navigation", { name: "モード" });
-    await rail.getByRole("button", { name: "変換" }).click();
+    const modes = page.getByRole("navigation", { name: "モード" });
+    await modes.getByRole("button", { name: "変換" }).click();
     await page.getByRole("button", { name: "破棄して移動" }).click(); // ここは出てよい
 
     // 変換モードに入った（タイトル欄はもう無い）。discard で isDirty が偽になった直後なので、

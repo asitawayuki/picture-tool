@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import Button from "../ui/Button.svelte";
-  import IconButton from "../ui/IconButton.svelte";
 
   interface Props {
     /** いま画面に出ている枚数（絞り込み後） */
@@ -17,14 +16,12 @@
      */
     hiddenSelectedCount: number;
     selectionMode: "multi" | "single";
-    rightPanelCollapsed: boolean;
-    onToggleRightPanel: () => void;
     onClearSelection: () => void;
     /** グリッド固有の操作（サイズスライダーなど） */
     controls?: Snippet;
     /** 絞り込みと並び順。状態は App が持つのでここへは snippet で届く */
     filters?: Snippet;
-    /** 右パネルを畳んでいる間だけ出す主アクション（spec §3-1） */
+    /** 右パネルを畳んでいる間だけ App が渡す主アクション（spec §3-1） */
     primaryAction?: Snippet;
   }
 
@@ -34,8 +31,6 @@
     selectedCount,
     hiddenSelectedCount,
     selectionMode,
-    rightPanelCollapsed,
-    onToggleRightPanel,
     onClearSelection,
     controls,
     filters,
@@ -75,18 +70,9 @@
       <div class="controls">{@render controls()}</div>
     {/if}
 
-    {#if rightPanelCollapsed && primaryAction}
+    {#if primaryAction}
       <div class="primary">{@render primaryAction()}</div>
     {/if}
-
-    <!-- 開閉ハンドルはパネルの外に置く。中にあると畳んだ瞬間に消える（spec §3-1） -->
-    <IconButton
-      label={rightPanelCollapsed ? "右パネルを開く" : "右パネルを畳む"}
-      icon={rightPanelCollapsed ? "panel-open" : "panel-close"}
-      toggle
-      pressed={rightPanelCollapsed}
-      onclick={onToggleRightPanel}
-    />
   </div>
 </div>
 

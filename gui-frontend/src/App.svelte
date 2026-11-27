@@ -50,7 +50,7 @@
   // パネルの差し替えだけ（spec §3-5）。それ以外は下のストアとパネルが持つ。
   let mode = $state<AppMode>("convert");
 
-  // 全モードで共有。rail の切替では破棄しない
+  // 全モードで共有。モードの切替では破棄しない
   let currentFolder = $state("");
   let images = $state<ImageEntry[]>([]);
 
@@ -424,7 +424,14 @@
   }
 </script>
 
-<AppShell {mode} onModeChange={handleModeChange} {layout} {theme}>
+<AppShell
+  {mode}
+  onModeChange={handleModeChange}
+  {layout}
+  {theme}
+  rightCollapsed={layout.rightPanelCollapsed}
+  onToggleRight={() => (layout.rightPanelCollapsed = !layout.rightPanelCollapsed)}
+>
   {#snippet left()}
     {#if mode === "frame"}
       <PresetList
@@ -476,11 +483,8 @@
         onFocus={handleFocus}
         unsavedPath={metadata.isDirty ? editingPath : null}
         selectedCount={selectedPaths.size}
-        rightPanelCollapsed={layout.rightPanelCollapsed}
-        onToggleRightPanel={() =>
-          (layout.rightPanelCollapsed = !layout.rightPanelCollapsed)}
         onClearSelection={() => selectedPaths.clear()}
-        primaryAction={collapsedPrimaryAction}
+        primaryAction={layout.rightPanelCollapsed ? collapsedPrimaryAction : undefined}
       />
     {/if}
   {/snippet}

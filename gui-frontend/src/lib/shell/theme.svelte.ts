@@ -69,7 +69,7 @@ export function createTheme() {
       return preference;
     },
 
-    /** rail のボタン。押すたび システム → ライト → ダーク と巡る */
+    /** トップバーのボタン。押すたび ダーク → ライト → システム と巡る */
     cycle(): void {
       preference = nextTheme(preference);
       writeStorage(THEME_STORAGE_KEY, preference);

@@ -7,6 +7,7 @@
  * 色の割り当てそのものは `styles/tokens.css` の 4 ブロックが持つ。ここが決めるのは
  * `documentElement` の `data-theme` に何を書くか、それだけである。
  */
+import type { IconName } from "../ui/icons";
 import type { ColorSchemePayload, OsColorSchemeChangedEvent } from "../types";
 
 export type ThemePreference = "system" | "light" | "dark";
@@ -15,12 +16,12 @@ export type ThemePreference = "system" | "light" | "dark";
 export type ColorScheme = ColorSchemePayload;
 
 /**
- * 循環の順序。rail のボタンはこの順に進む。
+ * 循環の順序。トップバーのボタンはこの順に進む。
  *
- * `system` を先頭に置くのは、既定がシステム追従で、そこから 1 回押した先が
- * 「明示的にライト」になるのが素直なため。
+ * 既定がダークなので、そこから 1 回押した先が「ライト」になる順にしてある。
+ * `system` を先頭に置くと、OS がダークの利用者には押しても見た目が変わらない。
  */
-export const THEME_PREFERENCES = ["system", "light", "dark"] as const satisfies readonly ThemePreference[];
+export const THEME_PREFERENCES = ["dark", "light", "system"] as const satisfies readonly ThemePreference[];
 
 export const THEME_LABELS: Record<ThemePreference, string> = {
   system: "システム",
@@ -28,11 +29,11 @@ export const THEME_LABELS: Record<ThemePreference, string> = {
   dark: "ダーク",
 };
 
-/** rail のアイコン。`modes.ts` と同じく絵文字を直に持つ */
-export const THEME_ICONS: Record<ThemePreference, string> = {
-  system: "🖥",
-  light: "☀",
-  dark: "🌙",
+/** トップバーのアイコン（`lib/ui/icons.ts` の名前） */
+export const THEME_ICONS: Record<ThemePreference, IconName> = {
+  system: "theme-system",
+  light: "theme-light",
+  dark: "theme-dark",
 };
 
 export const THEME_STORAGE_KEY = "picture-tool.theme.v1";
@@ -55,9 +56,9 @@ export const OS_SCHEME_STORAGE_KEY = "picture-tool.theme.os-scheme.v1";
 
 const THEME_SET: ReadonlySet<string> = new Set<string>(THEME_PREFERENCES);
 
-/** 未保存・未知の値はすべてシステム追従へ。既定に落とすので操作不能にはならない */
+/** 未保存・未知の値はすべてダークへ（spec §3-1）。既定に落とすので操作不能にはならない */
 export function parseTheme(raw: string | null): ThemePreference {
-  return raw !== null && THEME_SET.has(raw) ? (raw as ThemePreference) : "system";
+  return raw !== null && THEME_SET.has(raw) ? (raw as ThemePreference) : "dark";
 }
 
 /**
@@ -78,4 +79,9 @@ export function nextTheme(current: ThemePreference): ThemePreference {
 /** 明示指定は OS の状態を見ない。`system` のときだけ OS に従う */
 export function resolveTheme(preference: ThemePreference, osScheme: ColorScheme): ColorScheme {
   return preference === "system" ? osScheme : preference;
+}
+
+/** ツールチップと `aria-label` に使う。現在値と、押した先を 1 つの文字列にする */
+export function themeHint(current: ThemePreference): string {
+  return `テーマ: ${THEME_LABELS[current]}（押すと${THEME_LABELS[nextTheme(current)]}）`;
 }
