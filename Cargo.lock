@@ -3530,7 +3530,7 @@ dependencies = [
  "little_exif",
  "moxcms",
  "picture-tool-jpeg",
- "quick-xml 0.37.5",
+ "quick-xml 0.42.0",
  "rayon",
  "resvg",
  "rust-embed",
