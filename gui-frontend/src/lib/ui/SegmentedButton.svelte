@@ -38,9 +38,10 @@
 <style>
   .segmented {
     display: flex;
+    gap: 2px;
+    padding: 2px;
     border: 1px solid var(--md-sys-color-outline);
-    border-radius: var(--md-sys-shape-corner-full);
-    overflow: hidden;
+    border-radius: var(--shape-control);
   }
 
   .segment {
@@ -51,6 +52,7 @@
     gap: var(--space-1);
     min-height: 36px;
     padding: 0 var(--space-3);
+    border-radius: var(--shape-segment-inner);
     cursor: pointer;
     font: var(--md-sys-typescale-label-lg);
     letter-spacing: var(--md-sys-typescale-label-lg-tracking);
@@ -58,13 +60,9 @@
     white-space: nowrap;
   }
 
-  .segment + .segment {
-    border-left: 1px solid var(--md-sys-color-outline);
-  }
-
   .segment.selected {
-    background: var(--md-sys-color-primary-container);
-    color: var(--md-sys-color-on-primary-container);
+    background: var(--md-sys-color-selection);
+    color: var(--md-sys-color-on-selection);
   }
 
   input {
@@ -79,7 +77,16 @@
     outline-offset: var(--md-sys-state-focus-ring-offset);
   }
 
-  input:disabled ~ .text {
-    opacity: 0.38;
+  /* 無効は opacity ではなく on-surface の灰色（Button と同じ値）。選択面も灰色に落とす */
+  .segmented:has(input:disabled) {
+    border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
+  }
+
+  .segment:has(input:disabled) {
+    color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
+  }
+
+  .segment.selected:has(input:disabled) {
+    background: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   }
 </style>

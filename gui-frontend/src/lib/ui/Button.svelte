@@ -50,7 +50,7 @@
     min-height: 40px;
     padding: 0 var(--space-5);
     border: none;
-    border-radius: var(--md-sys-shape-corner-full);
+    border-radius: var(--shape-control);
     font: var(--md-sys-typescale-label-lg);
     letter-spacing: var(--md-sys-typescale-label-lg-tracking);
     cursor: pointer;
@@ -61,9 +61,21 @@
     width: 100%;
   }
 
+  /* 無効は要素全体の opacity ではなく、on-surface の灰色で塗り直す。
+     opacity だと primary の色相が残り「薄い有効ボタン」に見える（F4）。
+     text / outlined は塗りを持たないので、文字と枠だけが灰色になる。 */
   .btn:disabled {
     cursor: default;
-    opacity: 0.38;
+    color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
+  }
+
+  .filled:disabled,
+  .tonal:disabled {
+    background: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
+  }
+
+  .outlined:disabled {
+    border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   }
 
   .filled {

@@ -9,6 +9,7 @@
  * ファイルを見ることで、手で編集された場合もここで落ちる。
  */
 import { describe, expect, test } from "bun:test";
+import { Hct, argbFromHex } from "@material/material-color-utilities";
 
 const SURFACES = [
   "surface",
@@ -38,6 +39,11 @@ function pairsUnderTest(): Pair[] {
   pairs.push({ fg: "on-error-container", bg: "error-container", min: 4.5 });
   pairs.push({ fg: "inverse-on-surface", bg: "inverse-surface", min: 4.5 });
   pairs.push({ fg: "outline", bg: "surface", min: 3 });
+  pairs.push({ fg: "on-selection", bg: "selection", min: 4.5 });
+  for (const bg of SURFACES) {
+    pairs.push({ fg: "caution", bg, min: 4.5 }); // 「未選択」「上書き」は文字
+    pairs.push({ fg: "rating", bg, min: 3 }); // ★は記号だけ
+  }
   return pairs;
 }
 
@@ -71,7 +77,7 @@ for (const m of source.matchAll(/--_(light|dark)-([a-z-]+):\s*(#[0-9a-f]{6});/g)
 for (const scheme of ["light", "dark"] as const) describe(`${scheme} スキーム`, () => {
   // 前提条件: そもそも値が読めていないと、以下の検査は「対象が無い」だけで
   // 素通りしうる。21 ロールが揃っていることを先に確かめる。
-  test("spec §1-1 の 21 ロールがすべて定義されている", () => {
+  test("spec §1-1 の 21 ロールと §3-1 の 4 ロール（計 25）がすべて定義されている", () => {
     expect(Object.keys(values[scheme]).sort()).toEqual(
       [
         "error", "error-container", "inverse-on-surface", "inverse-surface",
@@ -80,6 +86,7 @@ for (const scheme of ["light", "dark"] as const) describe(`${scheme} スキー�
         "primary", "primary-container", "scrim", "surface",
         "surface-container", "surface-container-high", "surface-container-highest",
         "surface-container-low", "surface-container-lowest",
+        "selection", "on-selection", "rating", "caution",
       ].sort()
     );
   });
@@ -102,6 +109,18 @@ describe("面は無彩色である（spec §1-2）", () => {
         expect(hex.slice(1, 3)).toBe(hex.slice(3, 5));
         expect(hex.slice(3, 5)).toBe(hex.slice(5, 7));
       }
+    });
+  }
+});
+
+describe("広い選択面は彩度を落とす（spec §3-1 / F10）", () => {
+  const chromaOf = (hex: string) => Hct.fromInt(argbFromHex(hex)).chroma;
+  for (const scheme of ["light", "dark"] as const) {
+    test(`${scheme}: selection の chroma は primary-container の半分以下`, () => {
+      const container = chromaOf(values[scheme]["primary-container"]);
+      // 前提条件: primary-container が無彩色だと 0 <= 0 で常に成立する
+      expect(container).toBeGreaterThan(0);
+      expect(chromaOf(values[scheme].selection)).toBeLessThanOrEqual(container / 2);
     });
   }
 });

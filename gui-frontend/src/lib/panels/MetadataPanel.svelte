@@ -268,7 +268,7 @@
   .unsaved {
     margin: var(--space-1) 0 0;
     font: var(--md-sys-typescale-body-sm);
-    color: var(--md-sys-color-error);
+    color: var(--md-sys-color-caution);
   }
 
   .mismatch:empty {

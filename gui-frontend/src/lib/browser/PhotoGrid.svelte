@@ -501,7 +501,7 @@
     width: 100%;
     aspect-ratio: 4 / 5;
     overflow: hidden;
-    border-radius: var(--md-sys-shape-corner-sm);
+    border-radius: var(--shape-thumb);
     background: var(--md-sys-color-surface-container-high);
   }
 
@@ -549,11 +549,11 @@
   }
 
   .stars {
-    color: var(--md-sys-color-primary);
+    color: var(--md-sys-color-rating);
     font: var(--md-sys-typescale-body-sm);
   }
 
   .unsaved-mark {
-    color: var(--md-sys-color-error);
+    color: var(--md-sys-color-caution);
   }
 </style>

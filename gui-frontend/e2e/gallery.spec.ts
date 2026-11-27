@@ -145,3 +145,53 @@ test("Rating は矢印キーで増減し 0〜5 で止まる", async ({ page }) =
   await page.keyboard.press("ArrowLeft");
   await expect(rating).toHaveAttribute("aria-valuenow", "0");
 });
+
+/**
+ * F4: 無効のボタンは「薄い有効ボタン」ではなく無彩色の灰色になる。
+ * computed な色は "rgb()" / "rgba()" / "color(srgb …)" のどれでも返りうるので、
+ * 数値を取り出して R=G=B かを見る。完全な透明は色を持たないので無彩色とみなす。
+ */
+function hasHue(css: string): boolean {
+  const body = css.slice(css.indexOf("(") + 1, css.lastIndexOf(")"));
+  const [colorPart, alphaPart] = body.split("/");
+  const nums = colorPart.match(/-?\d*\.?\d+/g)?.map(Number) ?? [];
+  if (nums.length < 3) throw new Error(`色を読めない: ${css}`);
+  const alpha = alphaPart !== undefined ? Number(alphaPart.trim()) : (nums[3] ?? 1);
+  if (alpha === 0) return false;
+  const [r, g, b] = nums;
+  const eps = 1e-3 * (css.startsWith("color(") ? 1 : 255);
+  return Math.abs(r - g) > eps || Math.abs(g - b) > eps;
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`disabled Button has no hue (${theme})`, async ({ page }) => {
+    await page.goto("/gallery.html");
+    await page.evaluate((t) => {
+      document.documentElement.dataset.theme = t;
+    }, theme);
+    const section = page.locator('[data-specimen="Button"]');
+    const style = (loc: ReturnType<typeof section.locator>) =>
+      loc.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return { color: s.color, background: s.backgroundColor, border: s.borderTopColor };
+      });
+
+    // 前提条件: 有効な filled ボタンは primary の色相を持つ。ここが無彩色だと
+    // 「無効が無彩色」は何も言っていない
+    const enabled = await style(section.getByRole("button", { name: "filled", exact: true }));
+    expect(hasHue(enabled.background)).toBe(true);
+
+    const filled = await style(section.getByRole("button", { name: "filled disabled" }));
+    const outlined = await style(section.getByRole("button", { name: "outlined disabled" }));
+    // 前提条件: 無効の filled は塗りを持つ（透明で無彩色と判定される抜け道を塞ぐ）
+    expect(filled.background).not.toMatch(/, 0\)$|\/ 0\)$/);
+    for (const v of [filled.color, filled.background, outlined.color, outlined.border]) {
+      expect(hasHue(v), v).toBe(false);
+    }
+
+    await page.screenshot({
+      path: `e2e/__screenshots__/gallery-disabled-${theme}.png`,
+      animations: "disabled",
+    });
+  });
+}

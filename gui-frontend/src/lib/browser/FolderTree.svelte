@@ -220,16 +220,16 @@
   .tree-row {
     display: flex;
     align-items: center;
-    border-radius: var(--md-sys-shape-corner-full);
+    border-radius: var(--shape-control);
   }
 
   .tree-row.selected {
-    background: var(--md-sys-color-primary-container);
-    color: var(--md-sys-color-on-primary-container);
+    background: var(--md-sys-color-selection);
+    color: var(--md-sys-color-on-selection);
   }
 
   .tree-row.selected .tree-item {
-    color: var(--md-sys-color-on-primary-container);
+    color: var(--md-sys-color-on-selection);
   }
 
   .tree-item {

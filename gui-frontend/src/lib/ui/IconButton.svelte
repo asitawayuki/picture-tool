@@ -43,15 +43,20 @@
     height: 40px;
     flex-shrink: 0;
     border: none;
-    border-radius: var(--md-sys-shape-corner-full);
+    border-radius: var(--shape-control);
     font-size: 18px;
     line-height: 1;
     cursor: pointer;
   }
 
+  /* 無効は opacity ではなく on-surface の灰色（Button と同じ値）。 */
   .icon-btn:disabled {
     cursor: default;
-    opacity: 0.38;
+    color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
+  }
+
+  .filled:disabled {
+    background: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   }
 
   .standard {

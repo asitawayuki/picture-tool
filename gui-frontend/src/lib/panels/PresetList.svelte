@@ -123,7 +123,7 @@
     text-align: left;
     padding: var(--space-2) var(--space-3);
     border: none;
-    border-radius: var(--md-sys-shape-corner-full);
+    border-radius: var(--shape-control);
     background: none;
     color: var(--md-sys-color-on-surface);
     font: var(--md-sys-typescale-body-md);
@@ -134,8 +134,8 @@
   }
 
   .item.active {
-    background: var(--md-sys-color-primary-container);
-    color: var(--md-sys-color-on-primary-container);
+    background: var(--md-sys-color-selection);
+    color: var(--md-sys-color-on-selection);
   }
 
   .rename {

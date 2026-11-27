@@ -256,9 +256,9 @@
   }
 
   .chip.on {
-    background: var(--md-sys-color-primary-container);
+    background: var(--md-sys-color-selection);
     border-color: transparent;
-    color: var(--md-sys-color-on-primary-container);
+    color: var(--md-sys-color-on-selection);
   }
 
   .conflict {
