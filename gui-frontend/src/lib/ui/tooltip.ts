@@ -48,7 +48,8 @@ export function tooltip(
       "background: var(--md-sys-color-inverse-surface)",
       "color: var(--md-sys-color-inverse-on-surface)",
       "font: var(--md-sys-typescale-body-sm)",
-      "white-space: nowrap",
+      "white-space: normal",
+      "overflow-wrap: anywhere",
     ].join(";");
     document.body.appendChild(tip);
     el = tip;

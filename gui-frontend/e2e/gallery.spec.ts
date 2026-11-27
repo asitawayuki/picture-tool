@@ -295,3 +295,24 @@ test("section toggles and remembers its state", async ({ page }) => {
   await expect(open).toHaveAttribute("aria-expanded", "false");
   await expect(scope().getByText("中身", { exact: true })).toHaveCount(0);
 });
+
+test("tooltip wraps a long label inside its box", async ({ page }) => {
+  await page.goto("/gallery.html");
+  const btn = page.locator('[data-specimen="IconButton"]').getByRole("button", { name: /^とても長い/ });
+  await expect(page.locator(TOOLTIP)).toHaveCount(0); // 前提条件
+  await btn.hover();
+  const tip = page.locator(TOOLTIP);
+  await expect(tip).toHaveCount(1);
+  const m = await tip.evaluate((el) => ({
+    width: el.getBoundingClientRect().width,
+    scrollWidth: el.scrollWidth,
+    height: el.getBoundingClientRect().height,
+    lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+    text: el.textContent!.length,
+  }));
+  // 前提条件: 文字列は 280px に収まらない長さ（折り返しが起きる）。1 行分より高ければ折り返している
+  expect(m.height).toBeGreaterThan(m.lineHeight * 1.5);
+  // 実幅が自然幅（中身の幅）を下回らない = 中身が箱の外へはみ出していない
+  expect(m.width).toBeGreaterThanOrEqual(m.scrollWidth);
+  await page.screenshot({ path: "e2e/__screenshots__/gallery-tooltip-long.png", animations: "disabled" });
+});

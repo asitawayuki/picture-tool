@@ -110,6 +110,7 @@
       {#if removableShown}
         <IconButton label="消せるボタン" icon="edit" />
       {/if}
+      <IconButton label="とても長いユーザー定義のプリセット名_とても長いユーザー定義のプリセット名_とても長いユーザー定義のプリセット名 を削除" icon="delete" />
       <button type="button" data-testid="remove-anchor" onclick={() => (removableShown = false)}>
         上のボタンを消す
       </button>
