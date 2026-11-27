@@ -10,6 +10,7 @@
 
 | ドキュメント | 内容 |
 |---|---|
+| [specs/2026-11-27-gui-darkroom-redesign-design.md](superpowers/specs/2026-11-27-gui-darkroom-redesign-design.md) | **GUI 暗室リデザイン**（設計。実装前）。GUI 点検の指摘 F1〜F17 の解消と、上部タブ・無彩色の暗い面・開閉できる見出しのインスペクターへの作り直し。一覧 ⇄ 1 枚の切り替え（全画面モーダルの廃止）、押せない理由の表示、フレームの未保存ガード、プレビュー拡大（Rust の定数 1 つ）。**GUI デザイン刷新 spec の一部の決定を置き換える**（本 spec §0 の表）。モックは同名の `-mockup.html` |
 | [specs/2026-11-25-sort-by-date-design.md](superpowers/specs/2026-11-25-sort-by-date-design.md) | **撮影日での振り分け**（設計。実装済み。Windows 実機での確認は依頼中）。受け箱の JPEG XL を撮影日（区切り時刻つき）の `yymmdd` フォルダーへ移し、配布用の JPEG を `jpeg/` に置く（LrC が書き出した同名の JPEG があれば移すだけ、無ければフル解像度・SDR で作る）。上書きした古い版はゴミ箱へ。GUI の振り分けモードと CLI。対の JPEG が無い HDR の JXL を受け箱に残すこと（実物は HDR でなく、変換は作らない）、上書きの確認、移動の順序、起動をまたぐ登録の信頼境界を持つ |
 | [specs/2026-10-28-jpeg-encode-memory-design.md](superpowers/specs/2026-10-28-jpeg-encode-memory-design.md) | **JPEG 書き出しのメモリ削減**。`jpeg-encoder` 0.7.1 を `jpeg/` に取り込み、帯ごとにシンボル列を作って全画像の行バッファと係数ブロックを持たない形に改造（出力は上流とバイト単位で同じ）。シンボル列の上限と 2 パス・出力を塊で持つこと・pad でキャンバスを作らないこと・見積もりの式の置き換えを持つ |
 | [specs/2026-10-28-memory-budget-design.md](superpowers/specs/2026-10-28-memory-budget-design.md) | **メモリ予算**。画像を開く処理はすべて、開く前に 1 枚のピーク見積もりをプロセス共通の予算（物理メモリの 1/2）から借りる。予算を超える 1 枚は単独で、上限（3/4）を超える 1 枚は失敗に。到着順の待ち・一括変換の専用プール・JPEG XL の作業領域の上限を見積もりから導くこと。各形式のピーク RSS の実測値を持つ |

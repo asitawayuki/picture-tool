@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>GUI 暗室リデザイン モック</title>
+<style>body{font-family:system-ui,"Noto Sans JP",sans-serif;background:#f3f3f5;color:#1b1b1f;max-width:1180px;margin:24px auto;padding:0 16px} h2{margin:8px 0} .subtitle,.cap2{color:#555} .notes{color:#333}</style>
+</head><body>
+<p>2026-11-27 のブレインストーミングで合意した方向性（B「暗室」）のスケッチ。
+実装の見た目の正ではなく、骨組みと情報の置き場所を示す。色・寸法はトークンで決め直すこと。
+スタブ写真の代わりに CSS のグラデーションを使っている。</p>
+<style>
+  .win { border-radius: 10px; overflow: hidden; border: 1px solid #0003; aspect-ratio: 16 / 9; width: 100%; display: grid; font: 12px/1.4 "Noto Sans JP", system-ui, sans-serif; box-shadow: 0 6px 24px #0002; }
+  .win svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .ph { border-radius: 4px; aspect-ratio: 4 / 5; position: relative; }
+  .ph.sel::after { content: "✓"; position: absolute; top: 6px; right: 6px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+  .p1 { background: linear-gradient(170deg, #f3c27a 0%, #e0875a 40%, #3b2f4a 75%, #1d1c2a 100%); }
+  .p2 { background: linear-gradient(180deg, #9cc7e8 0%, #d8e7ef 45%, #5d7d54 60%, #2c3f2a 100%); }
+  .p3 { background: linear-gradient(160deg, #22313f 0%, #3c5a73 50%, #d9a441 85%, #f5d98b 100%); }
+  .p4 { background: linear-gradient(190deg, #e9e4dc 0%, #c9b8a3 50%, #7a6652 80%, #3a2f27 100%); }
+  .p5 { background: linear-gradient(175deg, #10243a 0%, #284b6b 40%, #6f9cb8 70%, #e6eef2 100%); }
+  .p6 { background: linear-gradient(165deg, #f7d6d0 0%, #e79a8f 45%, #7c4a5b 80%, #2b1d2b 100%); }
+  .p7 { background: linear-gradient(180deg, #cfe3c4 0%, #87b07a 50%, #3f5e37 85%, #1f2e1b 100%); }
+  .p8 { background: linear-gradient(160deg, #fbe8b6 0%, #e7b85b 40%, #8c5a2b 80%, #2d1e12 100%); }
+  .lbl { font-size: 10px; opacity: .7; text-align: center; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stars { font-size: 9px; text-align: center; letter-spacing: 1px; }
+  .notes { margin: 10px 0 0; padding-left: 1.2em; font-size: .88rem; display: grid; gap: 2px; }
+
+  /* ---------- B: 暗室 ---------- */
+  .b { grid-template-rows: 38px 1fr 64px; grid-template-columns: 180px 1fr 240px; background: #161617; color: #d8d8da; }
+  .b .top { grid-column: 1 / -1; display: flex; align-items: center; gap: 2px; padding: 0 12px; background: #0f0f10; border-bottom: 1px solid #262628; }
+  .b .tab { padding: 0 14px; height: 38px; display: flex; align-items: center; gap: 6px; color: #8d8d92; border-bottom: 2px solid transparent; }
+  .b .tab.on { color: #f0f0f2; border-color: #a9a9ff; }
+  .b .top .sp { flex: 1; }
+  .b .top .ic { color: #8d8d92; padding: 0 6px; display: flex; }
+  .b .tree { background: #1b1b1d; border-right: 1px solid #262628; padding: 10px 6px; display: grid; align-content: start; gap: 1px; grid-row: 2 / 4; }
+  .b .tree .h { font-size: 10px; letter-spacing: .08em; color: #77777d; padding: 6px 8px 3px; text-transform: uppercase; }
+  .b .tree .r { display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-radius: 4px; color: #b9b9bd; }
+  .b .tree .r.on { background: #2c2c30; color: #fff; }
+  .b .tree .r svg { color: #77777d; }
+  .b .main { display: grid; grid-template-rows: auto 1fr; min-width: 0; background: #121213; }
+  .b .bar { display: flex; align-items: center; gap: 10px; padding: 7px 12px; color: #9a9a9f; }
+  .b .fld { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 4px; background: #222224; color: #9a9a9f; white-space: nowrap; }
+  .b .grow { flex: 1; }
+  .b .grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 4px 12px 12px; align-content: start; overflow: hidden; }
+  .b .ph { border-radius: 2px; }
+  .b .ph.sel { box-shadow: 0 0 0 2px #121213, 0 0 0 3px #a9a9ff; }
+  .b .ph.sel::after { background: #a9a9ff; color: #121213; }
+  .b .lbl { color: #8d8d92; } .b .stars { color: #d8c27a; }
+  .b .side { background: #1b1b1d; border-left: 1px solid #262628; grid-row: 2 / 4; grid-column: 3; display: grid; grid-template-rows: 1fr auto; }
+  .b .sec { border-bottom: 1px solid #262628; }
+  .b .sec h4 { margin: 0; font-size: 11px; font-weight: 500; padding: 8px 12px; display: flex; justify-content: space-between; color: #e6e6e8; }
+  .b .sec .body { padding: 0 12px 10px; display: grid; gap: 6px; }
+  .b .sec.closed .body { display: none; }
+  .b .row { display: flex; justify-content: space-between; color: #a3a3a8; }
+  .b .seg { display: grid; grid-template-columns: repeat(3, 1fr); background: #222224; border-radius: 4px; padding: 2px; }
+  .b .seg span { text-align: center; padding: 3px 0; border-radius: 3px; color: #a3a3a8; } .b .seg .on { background: #3a3a3f; color: #fff; }
+  .b .slider { height: 3px; background: #333336; border-radius: 2px; position: relative; } .b .slider i { position: absolute; left: 0; top: 0; bottom: 0; width: 88%; background: #8f8fa0; border-radius: 2px; }
+  .b .warn { color: #ffb4ab; }
+  .b .foot { padding: 10px 12px; border-top: 1px solid #262628; display: grid; gap: 6px; }
+  .b .hint { font-size: 10px; color: #a3a3a8; display: flex; justify-content: space-between; } .b .hint b { color: #a9a9ff; font-weight: 500; }
+  .b .primary { height: 28px; border-radius: 4px; display: grid; place-items: center; background: #ffffff12; color: #ffffff55; font-weight: 500; }
+  .b .strip { grid-column: 2; background: #0f0f10; border-top: 1px solid #262628; display: flex; gap: 4px; padding: 8px 12px; align-items: center; overflow: hidden; }
+  .b .strip .ph { height: 46px; aspect-ratio: 4 / 5; flex: none; }
+  .b .strip .ph.cur { box-shadow: 0 0 0 2px #a9a9ff; }
+
+  
+</style>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-conv" viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
+  <symbol id="i-frame" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="7" y="7" width="10" height="8"/><path d="M7 18h6"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M4 14v5h16v-5M12 4v10M8 10l4 4 4-4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 4l2.4 5 5.6.6-4.2 3.8 1.2 5.6L12 16.2 7 19l1.2-5.6L4 9.6 9.6 9z"/></symbol>
+  <symbol id="i-drive" viewBox="0 0 24 24"><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5 13l2-8h10l2 8M17 16.5h.01"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol>
+  <symbol id="i-sortdir" viewBox="0 0 24 24"><path d="M8 4v16M4 8l4-4 4 4M14 8h6M14 12h4M14 16h2"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+  <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+</svg>
+<h2>変換モード（方向性の選定時のもの）</h2>
+<div class="win b">
+      <div class="top">
+        <span class="tab on"><svg><use href="#i-conv"/></svg>変換</span>
+        <span class="tab"><svg><use href="#i-info"/></svg>情報</span>
+        <span class="tab"><svg><use href="#i-frame"/></svg>フレーム</span>
+        <span class="tab"><svg><use href="#i-sort"/></svg>振り分け</span>
+        <span class="sp"></span>
+        <span class="ic"><svg><use href="#i-theme"/></svg></span>
+        <span class="ic"><svg><use href="#i-panel"/></svg></span>
+      </div>
+      <div class="tree">
+        <div class="h">お気に入り</div>
+        <div class="r on"><svg><use href="#i-star"/></svg>2026-11 京都</div>
+        <div class="r"><svg><use href="#i-star"/></svg>ILCE-7RM6</div>
+        <div class="h">ドライブ</div>
+        <div class="r"><svg><use href="#i-drive"/></svg>/</div>
+        <div class="r" style="padding-left:20px"><svg><use href="#i-folder"/></svg>Pictures</div>
+        <div class="r" style="padding-left:32px"><svg><use href="#i-folder"/></svg>2026-11 京都</div>
+      </div>
+      <div class="main">
+        <div class="bar">
+          <span>48 枚 · 3 枚選択</span>
+          <span class="grow"></span>
+          <span class="fld"><svg><use href="#i-search"/></svg>検索</span>
+          <span class="fld">名前 ↑</span>
+          <span class="fld">★ すべて</span>
+        </div>
+        <div class="grid">
+          <div><div class="ph p1 sel"></div><div class="stars">★★★★★</div></div>
+          <div><div class="ph p2 sel"></div><div class="stars">★★★</div></div>
+          <div><div class="ph p3"></div><div class="stars">&nbsp;</div></div>
+          <div><div class="ph p4 sel"></div><div class="stars">★★★★</div></div>
+          <div><div class="ph p5"></div><div class="stars">&nbsp;</div></div>
+          <div><div class="ph p6"></div></div>
+          <div><div class="ph p7"></div></div>
+          <div><div class="ph p8"></div></div>
+          <div><div class="ph p1"></div></div>
+          <div><div class="ph p3"></div></div>
+        </div>
+      </div>
+      <aside class="side">
+        <div>
+          <div class="sec"><h4>変換モード <svg><use href="#i-down"/></svg></h4><div class="body"><div class="seg"><span class="on">Crop</span><span>Pad</span><span>Quality</span></div></div></div>
+          <div class="sec"><h4>出力 <svg><use href="#i-down"/></svg></h4><div class="body"><div class="row"><span>品質</span><span>90%</span></div><div class="slider"><i></i></div><div class="row"><span>最大サイズ</span><span>8 MB</span></div></div></div>
+          <div class="sec"><h4>出力先 <span class="warn">未選択</span></h4><div class="body"><div class="row"><span>—</span><span style="color:#a9a9ff">選択…</span></div></div></div>
+          <div class="sec closed"><h4>元ファイル <svg><use href="#i-right"/></svg></h4><div class="body"></div></div>
+        </div>
+        <div class="foot"><div class="hint"><span>出力先を選ぶと変換できます</span><b>選択…</b></div><div class="primary">3 枚を変換</div></div>
+      </aside>
+      <div class="strip">
+        <div class="ph p1 cur"></div><div class="ph p2"></div><div class="ph p3"></div><div class="ph p4"></div><div class="ph p5"></div><div class="ph p6"></div><div class="ph p7"></div><div class="ph p8"></div><div class="ph p1"></div><div class="ph p2"></div><div class="ph p3"></div>
+      </div>
+    </div>
+    
+<style>
+  .b.loupe { grid-template-columns: 180px 1fr 260px; }
+  .b .stage { display: grid; place-items: center; background: #0c0c0d; min-width: 0; position: relative; }
+  .b .stage .ph { height: 80%; aspect-ratio: 4 / 5; border-radius: 0; box-shadow: 0 8px 30px #000a; }
+  .b .stage .cap { position: absolute; left: 12px; bottom: 8px; color: #8d8d92; font-size: 10px; }
+  .b .thumbrow { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-bottom: 1px solid #262628; }
+  .b .thumbrow .ph { width: 40px; border-radius: 2px; }
+  .b .thumbrow b { color: #f0f0f2; font-weight: 500; display: block; }
+  .b .thumbrow small { color: #8d8d92; }
+  .b .dirty { color: #f2c46b; font-size: 10px; }
+  .b .input { background: #222224; border-radius: 4px; padding: 5px 8px; color: #e6e6e8; }
+  .b .input.multi { height: 40px; color: #77777d; }
+  .b .rate { color: #d8c27a; letter-spacing: 3px; font-size: 13px; } .b .rate span { color: #3a3a3f; }
+  .b .btnrow { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+  .b .ghost { height: 28px; border-radius: 4px; display: grid; place-items: center; padding: 0 12px; border: 1px solid #3a3a3f; color: #d8d8da; }
+  .b .dot { position: absolute; bottom: 4px; left: 50%; translate: -50% 0; width: 5px; height: 5px; border-radius: 50%; background: #f2c46b; }
+  .b .ph.ed { box-shadow: 0 0 0 2px #121213, 0 0 0 3px #a9a9ff; }
+  .b .vt { display: inline-flex; background: #222224; border-radius: 4px; padding: 2px; gap: 2px; }
+  .b .vt span { white-space: nowrap; display: flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 3px; color: #8d8d92; }
+  .b .vt .on { background: #3a3a3f; color: #fff; }
+  .b .presets { background: #1b1b1d; border-right: 1px solid #262628; padding: 10px 6px; display: grid; align-content: start; gap: 1px; grid-row: 2 / 4; }
+  .b .presets .h { font-size: 10px; letter-spacing: .08em; color: #77777d; padding: 6px 8px 3px; display: flex; justify-content: space-between; }
+  .b .presets .r { display: flex; justify-content: space-between; padding: 5px 8px; border-radius: 4px; color: #b9b9bd; }
+  .b .presets .r.on { background: #2c2c30; color: #fff; }
+  .b .presets .r .acts { color: #77777d; letter-spacing: 6px; }
+  .b .frameprev { height: 90%; aspect-ratio: 4 / 5; background: #fff; padding: 4% 4% 14%; box-shadow: 0 8px 30px #000a; position: relative; }
+  .b .frameprev .ph { height: 100%; width: 100%; box-shadow: none; }
+  .b .frameprev .meta { position: absolute; left: 6%; right: 6%; bottom: 4%; display: flex; justify-content: space-between; color: #333; font-size: 9px; }
+  .b .banner { margin: 8px 12px 0; padding: 6px 8px; border-radius: 4px; background: #3d2e10; color: #f2c46b; font-size: 10.5px; display: flex; justify-content: space-between; } .b .banner b { font-weight: 500; text-decoration: underline; }
+  .b .chips { display: flex; flex-wrap: wrap; gap: 4px; } .b .chips span { padding: 1px 7px; border-radius: 3px; background: #2c2c30; color: #d8d8da; font-size: 10px; } .b .chips .off { background: none; border: 1px solid #333336; color: #77777d; }
+  .b.sortw { grid-template-columns: 1fr 240px; }
+  .b .tbl { width: 100%; border-collapse: collapse; font-size: 11px; }
+  .b .tbl th { text-align: left; color: #77777d; font-weight: 400; padding: 6px 10px; border-bottom: 1px solid #262628; }
+  .b .tbl td { padding: 6px 10px; border-bottom: 1px solid #1f1f21; color: #c9c9cd; }
+  .b .tbl .mut { color: #77777d; }
+  .b .pill { padding: 0 6px; border-radius: 3px; font-size: 10px; } .b .pill.ow { background: #4a1c18; color: #ffb4ab; } .b .pill.mv { color: #8d8d92; }
+  .b .summary { display: flex; gap: 14px; padding: 8px 12px; color: #a3a3a8; border-bottom: 1px solid #262628; } .b .summary b { color: #f0f0f2; font-weight: 500; }
+  .grid2 { display: grid; grid-template-columns: 1fr; gap: 20px; max-width: 1100px; }
+  .cap2 { font-size: .85rem; margin: 6px 0 0; color: var(--text-secondary, #666); }
+</style>
+
+<h2>ここまでの形（B ベース・全モード）</h2>
+<p class="subtitle">情報モードは「一覧が基本で、1 枚を大きくもできる」形にしました。ほかのモードも B に当てはめています。違和感がある所を教えてください。</p>
+
+<h3>1. 一覧 ⇄ 1 枚の切り替え（変換・情報モード共通）</h3>
+<div class="grid2">
+<div>
+  <div class="win b">
+    <div class="top">
+      <span class="tab"><svg><use href="#i-conv"/></svg>変換</span><span class="tab on"><svg><use href="#i-info"/></svg>情報</span><span class="tab"><svg><use href="#i-frame"/></svg>フレーム</span><span class="tab"><svg><use href="#i-sort"/></svg>振り分け</span>
+      <span class="sp"></span><span class="ic"><svg><use href="#i-theme"/></svg></span><span class="ic"><svg><use href="#i-panel"/></svg></span>
+    </div>
+    <div class="tree"><div class="h">お気に入り</div><div class="r on"><svg><use href="#i-star"/></svg>2026-11 京都</div><div class="r"><svg><use href="#i-star"/></svg>ILCE-7RM6</div><div class="h">ドライブ</div><div class="r"><svg><use href="#i-drive"/></svg>/</div></div>
+    <div class="main">
+      <div class="bar"><span class="vt"><span class="on">一覧</span><span>1 枚</span></span><span>48 枚</span><span class="grow"></span><span class="fld"><svg><use href="#i-search"/></svg>検索</span><span class="fld">名前 ↑</span><span class="fld">★ すべて</span></div>
+      <div class="grid">
+        <div><div class="ph p1"></div><div class="stars">★★★★★</div></div>
+        <div><div class="ph p2 ed"></div><div class="stars" style="color:#f2c46b">● 未保存</div></div>
+        <div><div class="ph p3"></div><div class="stars">&nbsp;</div></div>
+        <div><div class="ph p4"></div><div class="stars">★★★★</div></div>
+        <div><div class="ph p5"></div></div><div><div class="ph p6"></div></div><div><div class="ph p7"></div></div><div><div class="ph p8"></div></div><div><div class="ph p1"></div></div><div><div class="ph p3"></div></div>
+      </div>
+    </div>
+    <aside class="side">
+      <div>
+        <div class="thumbrow"><div class="ph p2"></div><div><b>DSC05535.jpg</b><small>4000×3000</small><div class="dirty">● 未保存の変更</div></div></div>
+        <div class="sec"><h4>タイトルとコメント</h4><div class="body"><div class="input">嵐山の朝</div><div class="input multi">コメント</div></div></div>
+        <div class="sec"><h4>レーティング</h4><div class="body"><div class="rate">★★★<span>★★</span></div></div></div>
+        <div class="sec closed"><h4>撮影情報 <svg><use href="#i-right"/></svg></h4></div>
+      </div>
+      <div class="foot"><div class="hint"><span>このフォルダーは書き込み未許可</span><b>許可する…</b></div><div class="btnrow"><div class="primary">保存して次へ</div><div class="ghost">保存</div></div></div>
+    </aside>
+    <div class="strip" style="justify-content:center;color:#55555a">一覧のときはストリップを出さない</div>
+  </div>
+  <p class="cap2">一覧（既定）。ダブルクリック・Enter・左上の切り替えで「1 枚」へ</p>
+</div>
+<div>
+  <div class="win b loupe">
+    <div class="top">
+      <span class="tab"><svg><use href="#i-conv"/></svg>変換</span><span class="tab on"><svg><use href="#i-info"/></svg>情報</span><span class="tab"><svg><use href="#i-frame"/></svg>フレーム</span><span class="tab"><svg><use href="#i-sort"/></svg>振り分け</span>
+      <span class="sp"></span><span class="ic"><svg><use href="#i-theme"/></svg></span><span class="ic"><svg><use href="#i-panel"/></svg></span>
+    </div>
+    <div class="tree"><div class="h">お気に入り</div><div class="r on"><svg><use href="#i-star"/></svg>2026-11 京都</div><div class="r"><svg><use href="#i-star"/></svg>ILCE-7RM6</div><div class="h">ドライブ</div><div class="r"><svg><use href="#i-drive"/></svg>/</div></div>
+    <div class="stage"><span style="position:absolute;left:10px;top:8px" class="vt"><span>一覧</span><span class="on">1 枚</span></span><div class="ph p2"></div><span class="cap">2 / 48 · DSC05535.jpg · ← → で送る · Esc で一覧へ</span></div>
+    <aside class="side">
+      <div>
+        <div class="thumbrow"><div><b>DSC05535.jpg</b><small>4000×3000 · ILCE-7RM6 · 35mm f/1.4</small><div class="dirty">● 未保存の変更</div></div></div>
+        <div class="sec"><h4>タイトルとコメント</h4><div class="body"><div class="input">嵐山の朝</div><div class="input multi">コメント</div></div></div>
+        <div class="sec"><h4>レーティング</h4><div class="body"><div class="rate">★★★<span>★★</span></div></div></div>
+        <div class="sec closed"><h4>撮影情報 <svg><use href="#i-right"/></svg></h4></div>
+      </div>
+      <div class="foot"><div class="hint"><span>このフォルダーは書き込み未許可</span><b>許可する…</b></div><div class="btnrow"><div class="primary">保存して次へ</div><div class="ghost">保存</div></div></div>
+    </aside>
+    <div class="strip"><div class="ph p1"></div><div class="ph p2 cur" style="position:relative"><span class="dot"></span></div><div class="ph p3"></div><div class="ph p4"></div><div class="ph p5"></div><div class="ph p6"></div><div class="ph p7"></div><div class="ph p8"></div><div class="ph p1"></div><div class="ph p2"></div></div>
+  </div>
+  <p class="cap2">1 枚。右パネルはそのまま使え、入力中でも写真は大きいまま。今の「全画面プレビュー」はこれに置き換える</p>
+</div>
+</div>
+
+<h3 style="margin-top:28px">2. フレームモード・振り分けモード</h3>
+<div class="grid2">
+<div>
+  <div class="win b loupe">
+    <div class="top">
+      <span class="tab"><svg><use href="#i-conv"/></svg>変換</span><span class="tab"><svg><use href="#i-info"/></svg>情報</span><span class="tab on"><svg><use href="#i-frame"/></svg>フレーム</span><span class="tab"><svg><use href="#i-sort"/></svg>振り分け</span>
+      <span class="sp"></span><span class="ic"><svg><use href="#i-theme"/></svg></span><span class="ic"><svg><use href="#i-panel"/></svg></span>
+    </div>
+    <div class="presets"><div class="h"><span>プリセット</span><span>＋</span></div><div class="r on"><span>モノクロ帯 <span style="color:#f2c46b">●</span></span><span class="acts">✎ ×</span></div><div class="r"><span>default</span><span></span></div><div class="r"><span>明朝・下</span><span></span></div></div>
+    <div class="stage"><div class="frameprev"><div class="ph p5"></div><div class="meta"><span>SONY ILCE-7RM6</span><span>35mm f/1.4 1/250s ISO400</span></div></div></div>
+    <aside class="side">
+      <div>
+        <div class="banner"><span>変換モードが Crop のため出力されません</span><b>Pad にする</b></div>
+        <div class="sec"><h4>背景色・配置</h4><div class="body"><div class="seg"><span class="on">白</span><span>黒</span><span>自動</span></div></div></div>
+        <div class="sec"><h4>表示項目</h4><div class="body"><div class="chips"><span>ロゴ</span><span>カメラ</span><span>レンズ</span><span>焦点距離</span><span>F値</span><span>SS</span><span>ISO</span><span class="off">日時</span><span class="off">テキスト</span></div></div></div>
+        <div class="sec closed"><h4>フォント <svg><use href="#i-right"/></svg></h4></div>
+      </div>
+      <div class="foot"><div class="hint"><span>● 未保存の変更</span><b></b></div><div class="primary" style="background:#c0c1ff;color:#1000a9">保存</div></div>
+    </aside>
+    <div class="strip"><span style="color:#77777d;font-size:10px;margin-right:6px">見本</span><div class="ph p1"></div><div class="ph p2"></div><div class="ph p3"></div><div class="ph p4"></div><div class="ph p5 cur"></div><div class="ph p6"></div><div class="ph p7"></div><div class="ph p8"></div></div>
+  </div>
+  <p class="cap2">フレーム: 左にプリセット（✎ で改名・未保存の印）、中央に大きなプレビュー、下のストリップで見本写真を選ぶ。切り替え時に未保存なら確認</p>
+</div>
+<div>
+  <div class="win b sortw" style="grid-template-rows:38px 1fr">
+    <div class="top">
+      <span class="tab"><svg><use href="#i-conv"/></svg>変換</span><span class="tab"><svg><use href="#i-info"/></svg>情報</span><span class="tab"><svg><use href="#i-frame"/></svg>フレーム</span><span class="tab on"><svg><use href="#i-sort"/></svg>振り分け</span>
+      <span class="sp"></span><span class="ic"><svg><use href="#i-theme"/></svg></span>
+    </div>
+    <div class="main" style="grid-template-rows:auto 1fr">
+      <div class="summary"><span><b>5 件</b></span><span>移す <b>3</b></span><span>残す <b>2</b></span><span style="color:#ffb4ab">上書き 1</span><span class="grow" style="flex:1"></span><span class="fld">読み直す</span></div>
+      <div style="overflow:hidden"><table class="tbl">
+        <tr><th>ファイル名</th><th>撮影日時</th><th>行き先</th><th>JPEG</th><th>状態</th></tr>
+        <tr><td>20261123-DSC05534.jxl</td><td>11-23 23:41</td><td>261123</td><td>移す</td><td><span class="pill mv">移動</span></td></tr>
+        <tr><td>20261124-DSC05535.jxl</td><td>11-24 01:12</td><td>261123</td><td>作る</td><td><span class="pill mv">移動</span></td></tr>
+        <tr><td>20261124-DSC05536.jxl</td><td>11-24 09:30</td><td>261124</td><td>作る</td><td><span class="pill ow">上書き</span></td></tr>
+        <tr><td>20261124-DSC05537.jxl</td><td class="mut">—</td><td class="mut">受け箱に残す</td><td class="mut">—</td><td>撮影日時が読めない</td></tr>
+        <tr><td>20261124-DSC05538.jxl</td><td class="mut">—</td><td class="mut">受け箱に残す</td><td class="mut">—</td><td>名前が衝突</td></tr>
+      </table></div>
+    </div>
+    <aside class="side" style="grid-row:2;grid-column:2">
+      <div>
+        <div class="sec"><h4>受け箱・ルート</h4><div class="body"><div class="row"><span>/home/user/LrC</span><span style="color:#a9a9ff">変更</span></div><div class="row"><span>…/ILCE-7RM6</span><span style="color:#a9a9ff">変更</span></div></div></div>
+        <div class="sec"><h4>設定</h4><div class="body"><div class="row"><span>区切り時刻</span><span>4 時</span></div><div class="row"><span>JPEG 品質</span><span>90%</span></div></div></div>
+      </div>
+      <div class="foot"><div class="primary" style="background:#c0c1ff;color:#1000a9">振り分けを実行</div></div>
+    </aside>
+  </div>
+  <p class="cap2">振り分け: フォルダーツリーは出さない。上部はパスの重複をやめて件数の要約に、普通の行にも「移動」を薄く出す</p>
+</div>
+</div>
+
+</body></html>
