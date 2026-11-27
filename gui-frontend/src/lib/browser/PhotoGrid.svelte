@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "../ui/Icon.svelte";
   import type { Snippet } from "svelte";
   import GridHeader from "./GridHeader.svelte";
   import PhotoViewer from "./PhotoViewer.svelte";
@@ -402,10 +403,10 @@
             {#if thumb}
               <img src="data:image/jpeg;base64,{thumb}" alt="" />
             {:else}
-              <div class="placeholder" aria-hidden="true">📷</div>
+              <div class="placeholder" aria-hidden="true"><Icon name="image" size={32} /></div>
             {/if}
             {#if selectionMode === "multi" && selectedPaths.has(image.path)}
-              <span class="check" aria-hidden="true">✓</span>
+              <span class="check" aria-hidden="true"><Icon name="check" size={14} /></span>
             {/if}
           </div>
           <span class="filename">{image.name}</span>

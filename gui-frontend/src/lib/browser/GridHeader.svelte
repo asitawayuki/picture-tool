@@ -82,7 +82,7 @@
     <!-- 開閉ハンドルはパネルの外に置く。中にあると畳んだ瞬間に消える（spec §3-1） -->
     <IconButton
       label={rightPanelCollapsed ? "右パネルを開く" : "右パネルを畳む"}
-      icon={rightPanelCollapsed ? "◧" : "◨"}
+      icon={rightPanelCollapsed ? "panel-open" : "panel-close"}
       toggle
       pressed={rightPanelCollapsed}
       onclick={onToggleRightPanel}

@@ -1,12 +1,18 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
+  import type { IconName } from "./icons";
+  import { tooltip } from "./tooltip";
+
   interface Props {
     variant?: "standard" | "filled";
     /** トグルとして使う。true のとき aria-pressed を出す */
     toggle?: boolean;
     pressed?: boolean;
-    /** アイコンしか出ないので必須。aria-label と title の両方に使う */
+    /** アイコンしか出ないので必須。aria-label とツールチップに使う（title は付けない） */
     label: string;
-    icon: string;
+    icon: IconName;
+    /** アイコンを塗りつぶす（お気に入り登録済みの★など） */
+    filled?: boolean;
     disabled?: boolean;
     onclick?: (event: MouseEvent) => void;
   }
@@ -17,6 +23,7 @@
     pressed = false,
     label,
     icon,
+    filled = false,
     disabled = false,
     onclick,
   }: Props = $props();
@@ -27,11 +34,11 @@
   class:on={toggle && pressed}
   aria-label={label}
   aria-pressed={toggle ? pressed : undefined}
-  title={label}
+  use:tooltip={label}
   {disabled}
   {onclick}
 >
-  <span aria-hidden="true">{icon}</span>
+  <Icon name={icon} {filled} />
 </button>
 
 <style>
@@ -44,8 +51,6 @@
     flex-shrink: 0;
     border: none;
     border-radius: var(--shape-control);
-    font-size: 18px;
-    line-height: 1;
     cursor: pointer;
   }
 

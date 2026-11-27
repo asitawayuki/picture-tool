@@ -40,7 +40,7 @@
 <div class="preset-list">
   <div class="head">
     <span>プリセット</span>
-    <IconButton label="新規プリセット" icon="＋" onclick={onCreate} />
+    <IconButton label="新規プリセット" icon="add" onclick={onCreate} />
   </div>
 
   <ul>
@@ -73,7 +73,7 @@
           {#if preset.name !== BUNDLED_PRESET_NAME}
             <IconButton
               label="{preset.name} を削除"
-              icon="🗑"
+              icon="delete"
               onclick={() => onDelete(preset.name)}
             />
           {/if}

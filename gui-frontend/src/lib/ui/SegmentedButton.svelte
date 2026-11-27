@@ -1,11 +1,14 @@
 <!-- value をジェネリックにしないと bind:value={config.mode}
      （"crop"|"pad"|"quality"）が svelte-check で落ちる -->
 <script lang="ts" generics="T extends string">
+  import Icon from "./Icon.svelte";
+  import type { IconName } from "./icons";
+
   interface Props {
     value: T;
     /** グループのラベル。可視ラベルは親側が置く前提で aria-label に使う */
     label: string;
-    options: { value: T; label: string; icon?: string }[];
+    options: { value: T; label: string; icon?: IconName }[];
     disabled?: boolean;
   }
 
@@ -29,7 +32,7 @@
         bind:group={value}
         {disabled}
       />
-      {#if option.icon}<span class="icon" aria-hidden="true">{option.icon}</span>{/if}
+      {#if option.icon}<span class="icon"><Icon name={option.icon} size={16} /></span>{/if}
       <span class="text">{option.label}</span>
     </label>
   {/each}
@@ -69,6 +72,10 @@
     position: absolute;
     opacity: 0;
     pointer-events: none;
+  }
+
+  .icon {
+    display: inline-flex;
   }
 
   input:focus-visible ~ .text,

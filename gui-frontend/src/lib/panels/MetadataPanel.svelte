@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "../ui/Icon.svelte";
   import Button from "../ui/Button.svelte";
   import Card from "../ui/Card.svelte";
   import Rating from "../ui/Rating.svelte";
@@ -104,7 +105,7 @@
           {#if thumb}
             <img class="thumb" src="data:image/jpeg;base64,{thumb}" alt="" />
           {:else}
-            <div class="thumb placeholder" aria-hidden="true">📷</div>
+            <div class="thumb placeholder" aria-hidden="true"><Icon name="image" size={32} /></div>
           {/if}
           <div class="head-text">
             <p class="name">{image.name}</p>

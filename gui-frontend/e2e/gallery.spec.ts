@@ -13,6 +13,8 @@ import { expect, test, type Locator } from "@playwright/test";
 const SPECIMENS = [
   "Button",
   "IconButton",
+  "Icon",
+  "Section",
   "Card",
   "TextField",
   "Switch",
@@ -215,3 +217,81 @@ for (const theme of ["dark", "light"] as const) {
     });
   });
 }
+
+const TOOLTIP = "[data-tooltip]";
+
+test("tooltip appears on hover and keyboard focus", async ({ page }) => {
+  await page.goto("/gallery.html");
+  const btn = page.locator('[data-specimen="IconButton"]').getByRole("button", { name: "閉じる", exact: true });
+
+  // 前提条件: 操作の前はツールチップが 1 件も無い
+  await expect(page.locator(TOOLTIP)).toHaveCount(0);
+
+  // ホバー: 500ms の遅延より前には出ない（出るのは下の assert で確かめる）
+  await btn.hover();
+  await page.waitForTimeout(200);
+  await expect(page.locator(TOOLTIP)).toHaveCount(0);
+  await expect(page.locator(TOOLTIP)).toHaveCount(1);
+  await expect(page.locator(TOOLTIP)).toHaveText((await btn.getAttribute("aria-label"))!);
+  // 要素は読み上げ対象外（名前は aria-label が持つ）
+  await expect(page.locator(TOOLTIP)).toHaveAttribute("aria-hidden", "true");
+
+  // 離れると消える。次はキーボードフォーカス（即時）を見るため、
+  // 直前の「full width」ボタンから Tab で入る
+  await page.mouse.move(0, 0);
+  await expect(page.locator(TOOLTIP)).toHaveCount(0);
+  await page.locator('[data-specimen="Button"]').getByRole("button", { name: "full width" }).focus();
+  await expect(page.locator(TOOLTIP)).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(btn).toBeFocused();
+  // 遅延なし: Tab を押した直後の同期的な読み取りで 1 件
+  expect(await page.locator(TOOLTIP).count()).toBe(1);
+  await expect(page.locator(TOOLTIP)).toHaveText("閉じる");
+
+  // Esc で消える
+  await page.keyboard.press("Escape");
+  await expect(page.locator(TOOLTIP)).toHaveCount(0);
+});
+
+test("tooltip is removed with its anchor", async ({ page }) => {
+  await page.goto("/gallery.html");
+  const anchor = page.getByRole("button", { name: "消せるボタン", exact: true });
+  // ホバーで出す。フォーカスで出すと、要素の除去で blur が走ってツールチップ側の
+  // 後始末を経由せず消えてしまい、destroy を検査したことにならない
+  await anchor.hover();
+  // 前提条件: 消す直前にツールチップが 1 件出ている
+  await expect(page.locator(TOOLTIP)).toHaveCount(1);
+  await expect(anchor).not.toBeFocused();
+
+  // マウスを動かさずにアンカーだけを消す（mouseleave 経由ではなく、破棄で消えることを見る）
+  await page.getByTestId("remove-anchor").evaluate((el) => (el as HTMLElement).click());
+  await expect(anchor).toHaveCount(0);
+  await expect(page.locator(TOOLTIP)).toHaveCount(0);
+});
+
+test("section toggles and remembers its state", async ({ page }) => {
+  await page.goto("/gallery.html");
+  const scope = () => page.locator('[data-specimen="Section"]');
+  const head = () => scope().getByRole("button", { name: "撮影情報（既定で閉）" });
+  const body = () => scope().getByText("撮影情報の中身");
+
+  // 前提条件: 撮影情報は既定で閉じ、中身は描かれない
+  await expect(head()).toHaveAttribute("aria-expanded", "false");
+  await expect(body()).toHaveCount(0);
+
+  await head().click();
+  await expect(head()).toHaveAttribute("aria-expanded", "true");
+  await expect(body()).toBeVisible();
+
+  await page.reload();
+  await expect(head()).toHaveAttribute("aria-expanded", "true");
+  await expect(body()).toBeVisible();
+
+  // 開いている節（既定で開）を閉じても保たれる
+  const open = scope().getByRole("button", { name: "変換モード（開）" });
+  await expect(open).toHaveAttribute("aria-expanded", "true");
+  await open.click();
+  await page.reload();
+  await expect(open).toHaveAttribute("aria-expanded", "false");
+  await expect(scope().getByText("中身", { exact: true })).toHaveCount(0);
+});

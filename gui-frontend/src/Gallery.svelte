@@ -10,6 +10,9 @@
   import Rating from "./lib/ui/Rating.svelte";
   import LinearProgress from "./lib/ui/LinearProgress.svelte";
   import Dialog from "./lib/ui/Dialog.svelte";
+  import Icon from "./lib/ui/Icon.svelte";
+  import Section from "./lib/ui/Section.svelte";
+  import { ICONS, type IconName } from "./lib/ui/icons";
 
   /**
    * ここだけは data-theme を手で切り替える。
@@ -41,6 +44,10 @@
   let bg = $state("white");
   let font = $state("");
   let rating = $state(3);
+  const ICON_NAMES = Object.keys(ICONS) as IconName[];
+  /** ツールチップを出したままアンカーが消える経路の検査用（e2e） */
+  let removableShown = $state(true);
+
   let dialogOpen = $state(false);
   let dangerDialogOpen = $state(false);
 </script>
@@ -78,7 +85,7 @@
       <Button variant="tonal" danger disabled>tonal danger disabled</Button>
       <Button variant="outlined" danger disabled>outlined danger disabled</Button>
       <Button variant="text" danger disabled>text danger disabled</Button>
-      <Button variant="filled" icon="▶">icon 付き</Button>
+      <Button variant="filled" icon="chevron-right">icon 付き</Button>
     </div>
     <div class="row block">
       <Button variant="filled" full>full width</Button>
@@ -88,16 +95,48 @@
   <section class="specimen" data-specimen="IconButton">
     <h2>IconButton</h2>
     <div class="row">
-      <IconButton label="閉じる" icon="✕" />
-      <IconButton variant="filled" label="削除" icon="🗑" />
-      <IconButton label="切替" icon="★" toggle pressed={toggled}
+      <IconButton label="閉じる" icon="close" />
+      <IconButton variant="filled" label="削除" icon="delete" />
+      <IconButton label="切替" icon="star" toggle pressed={toggled}
         onclick={() => (toggled = !toggled)} />
-      <IconButton variant="filled" label="切替（塗り）" icon="★" toggle pressed={toggled}
+      <IconButton variant="filled" label="切替（塗り）" icon="star" toggle pressed={toggled}
         onclick={() => (toggled = !toggled)} />
-      <IconButton label="無効" icon="✕" disabled />
-      <IconButton label="無効（オン）" icon="★" toggle pressed disabled />
-      <IconButton variant="filled" label="無効（塗り）" icon="★" disabled />
-      <IconButton variant="filled" label="無効（塗り・オン）" icon="★" toggle pressed disabled />
+      <IconButton label="無効" icon="close" disabled />
+      <IconButton label="無効（オン）" icon="star" toggle pressed disabled />
+      <IconButton variant="filled" label="無効（塗り）" icon="star" disabled />
+      <IconButton variant="filled" label="無効（塗り・オン）" icon="star" toggle pressed disabled />
+    </div>
+    <div class="row">
+      {#if removableShown}
+        <IconButton label="消せるボタン" icon="edit" />
+      {/if}
+      <button type="button" data-testid="remove-anchor" onclick={() => (removableShown = false)}>
+        上のボタンを消す
+      </button>
+    </div>
+  </section>
+
+  <section class="specimen" data-specimen="Icon">
+    <h2>Icon</h2>
+    <div class="row">
+      {#each ICON_NAMES as name (name)}
+        <span class="icon-cell"><Icon {name} size={24} /><small>{name}</small></span>
+      {/each}
+    </div>
+    <div class="row">
+      <Icon name="star" size={14} /><Icon name="star" size={18} /><Icon name="star" size={24} />
+      <Icon name="star" size={18} filled />
+    </div>
+  </section>
+
+  <section class="specimen" data-specimen="Section">
+    <h2>Section</h2>
+    <div class="row block">
+      <Section id="convert.mode" title="変換モード（開）"><p>中身</p></Section>
+      <Section id="metadata.exif" title="撮影情報（既定で閉）">
+        {#snippet aside()}未選択{/snippet}
+        <p>撮影情報の中身</p>
+      </Section>
     </div>
   </section>
 
@@ -281,6 +320,20 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     align-items: start;
+  }
+
+  .icon-cell {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 72px;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .icon-cell small {
+    font: var(--md-sys-typescale-body-sm);
+    color: var(--md-sys-color-on-surface-variant);
   }
 
   .row.block {

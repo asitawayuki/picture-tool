@@ -1,5 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import Icon from "./Icon.svelte";
+  import type { IconName } from "./icons";
 
   interface Props {
     variant?: "filled" | "tonal" | "outlined" | "text";
@@ -7,7 +9,7 @@
     danger?: boolean;
     disabled?: boolean;
     /** ラベルの左に置く記号。装飾なので aria-hidden にする */
-    icon?: string;
+    icon?: IconName;
     /** 幅を親いっぱいにする（パネル最下部の主ボタンなど） */
     full?: boolean;
     type?: "button" | "submit";
@@ -35,7 +37,7 @@
   {disabled}
   {onclick}
 >
-  {#if icon}<span class="icon" aria-hidden="true">{icon}</span>{/if}
+  {#if icon}<Icon name={icon} size={16} />{/if}
   {@render children()}
 </button>
 
@@ -117,10 +119,5 @@
 
   .text.danger {
     color: var(--md-sys-color-error);
-  }
-
-  .icon {
-    font-size: 16px;
-    line-height: 1;
   }
 </style>

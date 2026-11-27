@@ -64,7 +64,7 @@
   </div>
   <IconButton
     label={sort.desc ? "降順（クリックで昇順）" : "昇順（クリックで降順）"}
-    icon={sort.desc ? "↓" : "↑"}
+    icon={sort.desc ? "arrow-down" : "arrow-up"}
     toggle
     pressed={sort.desc}
     onclick={() => (sort.desc = !sort.desc)}
