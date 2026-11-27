@@ -1592,4 +1592,182 @@ mod tests {
             assert!(out.contains(kept), "{kept} が消えた: {out}");
         }
     }
+
+    // ── 文字参照（`&amp;` `&lt;` `&#x...;`）を含む XMP ──
+    //
+    // quick-xml 0.38 以降は文字参照がテキストのイベントから切り離されて届く。
+    // テキストの断片だけを拾うと、`&` を含む題や注が黙って欠ける。
+    // 期待値は XML の意味（参照を解決した値）で書く
+
+    /// 題・注に文字参照が混じる要素形式。参照が先頭・途中・末尾・単独にある
+    const ELEMENT_FORM_WITH_REFERENCES: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Label="R &amp; D &#x6E2F;">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">&amp;夕暮れ &lt;&#x6E2F;&gt; &#38; 船&amp;</rdf:li></rdf:Alt></dc:title>
+   <dc:description><rdf:Alt><rdf:li xml:lang="x-default">&quot;順光&quot;&apos;</rdf:li></rdf:Alt></dc:description>
+   <crs:Note>A &amp; B &lt; C &#x6E2F;</crs:Note>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+
+    #[test]
+    fn character_references_in_element_values_are_resolved_when_read() {
+        let side = read(ELEMENT_FORM_WITH_REFERENCES).unwrap();
+        assert_eq!(side.title.as_deref(), Some("&夕暮れ <港> & 船&"));
+        assert_eq!(side.description.as_deref(), Some(r#""順光"'"#));
+    }
+
+    /// 参照だけでできた値も 1 文字として読める（断片の 1 つ目しか拾わないと空になる）
+    #[test]
+    fn a_value_made_only_of_a_reference_is_read() {
+        let packet = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+   <xmp:Rating>&#52;</xmp:Rating>
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">&amp;</rdf:li></rdf:Alt></dc:title>
+  </rdf:Description>
+ </rdf:RDF>"#;
+        let side = read(packet).unwrap();
+        assert_eq!(side.title.as_deref(), Some("&"));
+        assert_eq!(side.rating, Some(4));
+    }
+
+    /// `x-default` の優先は、参照を含む値どうしでも保たれる
+    #[test]
+    fn x_default_is_preferred_among_values_with_references() {
+        let packet = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+   <dc:title><rdf:Alt>
+    <rdf:li xml:lang="en-US">Sea &amp; Sky</rdf:li>
+    <rdf:li xml:lang="x-default">海 &amp; 空</rdf:li>
+   </rdf:Alt></dc:title>
+  </rdf:Description>
+ </rdf:RDF>"#;
+        assert_eq!(read(packet).unwrap().title.as_deref(), Some("海 & 空"));
+    }
+
+    /// 圧縮形式（属性）の値の参照も解決して読む
+    #[test]
+    fn character_references_in_attribute_values_are_resolved_when_read() {
+        let packet = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:MicrosoftPhoto="http://ns.microsoft.com/photo/1.0/"
+    xmp:Rating="&#x33;" MicrosoftPhoto:Rating="&#53;0"/>
+ </rdf:RDF>"#;
+        let side = read(packet).unwrap();
+        assert_eq!(side.rating, Some(3));
+        assert_eq!(side.ms_rating_percent, Some(50));
+    }
+
+    /// **定義されていない実体参照を含む題は `Err`。** 参照を黙って落とした
+    /// 欠けた題を返すと、それを正しい値として保存し直してしまう
+    #[test]
+    fn an_undefined_entity_in_an_owned_value_is_an_error() {
+        let packet = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">港 &nbsp; 朝</rdf:li></rdf:Alt></dc:title>
+  </rdf:Description>
+ </rdf:RDF>"#;
+        assert!(read(packet).is_err(), "{:?}", read(packet));
+    }
+
+    /// 書き込みで、触らない部分の参照は**元の綴りのまま**残る（`&#x6E2F;` を `港` に
+    /// 書き換えたり、`&amp;` を二重にエスケープしたりしない）
+    #[test]
+    fn patching_keeps_references_outside_the_owned_properties_byte_for_byte() {
+        // 前提条件: 検査する参照が入力に在る
+        for raw in [
+            "<crs:Note>A &amp; B &lt; C &#x6E2F;</crs:Note>",
+            r#"crs:Label="R &amp; D &#x6E2F;">"#,
+        ] {
+            assert!(ELEMENT_FORM_WITH_REFERENCES.contains(raw), "前提: {raw}");
+        }
+        let before = foreign_content(ELEMENT_FORM_WITH_REFERENCES);
+        // 前提条件: 検査器も参照を解決した値を見ている
+        assert!(
+            before.iter().any(|item| item.ends_with("=A & B < C 港")),
+            "{before:?}"
+        );
+
+        let patched = patch(
+            ELEMENT_FORM_WITH_REFERENCES,
+            &EditableMetadata {
+                title: Some("R&D <港>".into()),
+                rating: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        for raw in [
+            "<crs:Note>A &amp; B &lt; C &#x6E2F;</crs:Note>",
+            r#"crs:Label="R &amp; D &#x6E2F;">"#,
+        ] {
+            assert!(patched.contains(raw), "{raw} が変わった:\n{patched}");
+        }
+        let after = foreign_content(&patched);
+        assert!(missing(&before, &after).is_empty(), "{before:?}\n{after:?}");
+        assert!(missing(&after, &before).is_empty(), "{before:?}\n{after:?}");
+
+        let side = read(&patched).unwrap();
+        assert_eq!(side.title.as_deref(), Some("R&D <港>"));
+        assert_eq!(side.description, None, "注は空欄で保存したので消える");
+        assert!(!patched.contains("夕暮れ"), "古い題が残った:\n{patched}");
+    }
+
+    /// 定義されていない実体参照が**他名前空間の値**にあっても、書き込みは
+    /// それを解釈せず元の綴りのまま残す（本ツールの値ではないので判断しない）
+    #[test]
+    fn an_undefined_entity_outside_the_owned_properties_is_passed_through() {
+        let packet = wrap(&format!(
+            r#"  <rdf:Description rdf:about="" {NS_DECLS}>
+   <crs:Note>a &nbsp; b</crs:Note>
+   <xmp:Rating>3</xmp:Rating>
+  </rdf:Description>"#
+        ));
+        let patched = patch(
+            &packet,
+            &EditableMetadata {
+                rating: Some(5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(patched.contains("<crs:Note>a &nbsp; b</crs:Note>"), "{patched}");
+
+        let out = without_properties(&packet, &DIVERGENT).unwrap();
+        assert_eq!(out, packet, "落とすものが無いので丸ごと同じ");
+    }
+
+    /// 振り分けで落とす処理も、残す部分の参照は元のバイトのまま流し、
+    /// 落とす要素は参照を含んでいても中身ごと消す
+    #[test]
+    fn dropping_divergent_properties_keeps_references_byte_for_byte() {
+        let kept_element = "<crs:Note>A &amp; B &lt; C &#x6E2F;</crs:Note>";
+        let packet = wrap(&format!(
+            r#"  <rdf:Description rdf:about="" {NS_DECLS}
+    crs:Label="R &amp; D &#x6E2F;" tiff:Orientation="6">
+   <photoshop:ICCProfile>sRGB &amp; &#x6E2F;</photoshop:ICCProfile>
+   {kept_element}
+  </rdf:Description>"#
+        ));
+        let before = foreign_content(&packet);
+        let out = without_properties(&packet, &DIVERGENT).unwrap();
+
+        assert!(!out.contains("ICCProfile"), "{out}");
+        assert!(!out.contains("Orientation"), "{out}");
+        assert!(out.contains(kept_element), "{out}");
+        // 落とす属性があって組み直した開始タグでは、表現は変わりうるが値は同じ
+        let after = foreign_content(&out);
+        for label in [&before, &after] {
+            assert!(
+                label.iter().any(|item| item.ends_with("Label=R & D 港")),
+                "{label:?}"
+            );
+        }
+        assert!(read(&out).is_ok());
+    }
 }
