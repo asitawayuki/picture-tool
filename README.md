@@ -200,12 +200,16 @@ make dev            # GUI開発サーバー
 make release        # リリースビルド + Tauri のバンドル/インストーラ生成
 make clean          # クリーンアップ
 
-make check          # CI と同等の検証を一括実行（下の4つ）
+make check          # CI と同等の検証を一括実行（下の6つ）
 make lint           # cargo fmt --check + clippy -D warnings
+make lint-css       # 生の色が src/styles/ の外に無いか（stylelint）
+make deny           # 依存の脆弱性・ライセンス・取得元（cargo-deny。`cargo install --locked cargo-deny`）
 make test           # cargo test --workspace
 make typecheck      # フロントエンドの型検査（svelte-check）
 make test-frontend  # フロントエンドの単体テスト（bun test）
 ```
+
+Rust の版は `rust-toolchain.toml` で固定している（CI と同じ版の clippy を使うため）。
 
 ## プロジェクト構成
 

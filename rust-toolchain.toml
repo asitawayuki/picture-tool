@@ -1,0 +1,6 @@
+# CI と開発機で同じ版の rustc / clippy / rustfmt を使う。固定しないと、CI の stable だけが
+# 先に上がって新しい clippy の指摘で落ち、手元では再現しない。上げるときはこの 1 行を変える
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

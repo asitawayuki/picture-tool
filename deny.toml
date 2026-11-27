@@ -1,0 +1,52 @@
+# cargo-deny の設定。CI と `make deny` で回す。
+# 既知の脆弱性（RustSec）・許可していないライセンス・crates.io 以外からの取得を止める。
+
+[graph]
+all-features = true
+
+[advisories]
+# 既定のまま: 脆弱性・取り下げ（yanked）は失敗。無視するときは ignore に ID と理由を書く
+ignore = [
+  # quick-xml 0.37 の 2 件（修正は 0.41 以降）。属性の重複検査が属性数の 2 乗の時間（0194）、
+  # NsReader の名前空間宣言が上限なく確保される（0195）。どちらも細工した XMP での DoS。
+  # 当方の XMP の読み取りは JPEG（APP1 で 64KB 以下）と JPEG XL の XMP 箱（1MiB 以下）だけで、
+  # 2026-11-27 の実測（quick-xml 0.37.5、release）: 1MiB の開始タグ 1 つに属性 105,417 個で
+  # 属性の読み取りが約 11.7 秒、名前空間宣言 62,334 個で 3ms・ピーク RSS 7MB。
+  # 細工したファイル 1 枚の処理が十数秒遅くなるに留まる。
+  # 解消には core/src/metadata/xmp.rs の 0.42 への移行が要る（文字参照が別のイベントになる
+  # 挙動の変更があるので別作業）。little_exif 0.6.23（最新）も 0.37 に依存している
+  { id = "RUSTSEC-2026-0194", reason = "XMP は 1MiB 以下。quick-xml 0.42 への移行は別作業" },
+  { id = "RUSTSEC-2026-0195", reason = "XMP は 1MiB 以下。quick-xml 0.42 への移行は別作業" },
+]
+
+[licenses]
+# 依存が実際に使っているものだけを並べる。足すときは、配布物（MIT）に混ぜてよいかを確かめてから
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "0BSD",
+  "Zlib",
+  "Unicode-3.0",
+  "Unlicense",
+  "CC0-1.0",
+  # ファイル単位のコピーレフト。avif-parse（AVIF のコンテナ解析）と、Tauri が使う cssparser など。
+  # 改変して配布しないかぎり義務はソースの在り処を示すことだけ
+  "MPL-2.0",
+  # jpeg/ に取り込んだ jpeg-encoder の一部（jpeg/Cargo.toml の license）。帰属表示が条件
+  "IJG",
+]
+confidence-threshold = 0.9
+
+[bans]
+# Tauri（gtk 0.18 系）と新しいクレートが同じ依存の別の版を引くので、重複は警告に留める
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

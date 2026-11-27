@@ -40,10 +40,9 @@ jobs:
             meson \
             ninja-build
 
+      # 版と components は rust-toolchain.toml が決める（開発機と同じ clippy にするため）
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+        run: rustup toolchain install
 
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
@@ -51,7 +50,7 @@ jobs:
       - name: Setup bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.3
+          bun-version: 1.4.5
 
       - name: Install frontend dependencies
         working-directory: gui-frontend
@@ -60,6 +59,11 @@ jobs:
       - name: Typecheck frontend
         working-directory: gui-frontend
         run: bun run typecheck
+
+      # 生の色が src/styles/ の 2 ファイルの外に無いか
+      - name: Lint CSS
+        working-directory: gui-frontend
+        run: bun run lint:css
 
       # 純粋ロジックの単体テスト。走査範囲は bunfig.toml で src/ に限定してある。
       # Playwright（e2e）はブラウザバイナリを入れていないので CI では走らせない
@@ -81,3 +85,7 @@ jobs:
 
       - name: cargo test
         run: cargo test --workspace
+
+      # 依存の既知の脆弱性・ライセンス・取得元（deny.toml）
+      - name: cargo deny
+        uses: EmbarkStudios/cargo-deny-action@v2
