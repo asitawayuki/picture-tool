@@ -217,7 +217,11 @@
       box-shadow: var(--md-sys-elevation-shadow-2);
     }
 
-    .search.open {
+    /* **`:focus-within` でも出したままにする。** 打っている途中に枚数群が伸びて
+       （検索で選択が隠れ、注記が出る）この段へ移ると、入力欄が消えてフォーカスと入力が
+       途切れる。同じ要素なので、フォーカスを保ったままポップオーバーへ移るだけで済む */
+    .search.open,
+    .search:focus-within {
       display: block;
     }
   }
@@ -245,7 +249,9 @@
       box-shadow: var(--md-sys-elevation-shadow-2);
     }
 
-    .fields.open {
+    /* 2 段目と同じ理由で、中にフォーカスがある間は出したままにする */
+    .fields.open,
+    .fields:focus-within {
       display: flex;
     }
 

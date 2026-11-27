@@ -84,6 +84,58 @@ test.describe("中央の空の状態", () => {
     await expect(center(page).getByText(EMPTY_FOLDER, { exact: true })).toBeVisible();
   });
 
+  /**
+   * 結果を閉じると一覧を読み直す（`refreshFolder`）。読み直しはトークンを進めるので、
+   * 待っている `loadFolder` の応答は捨てられる。読み込み中の印を読み直しの側でも下ろさないと、
+   * 中央が空白のまま固着する
+   */
+  test("refresh during a folder load does not leave the center blank", async ({ page }) => {
+    await installTauriStub(page, { imageCount: 12 });
+    // 2 回目以降の list_images を止められるようにする（1 回目＝photos を開くのは止めない）
+    await page.addInitScript(() => {
+      const w = window as any;
+      const internals = w.__TAURI_INTERNALS__;
+      const original = internals.invoke.bind(internals);
+      const waiting: (() => void)[] = [];
+      w.__holdLists = false;
+      w.__heldLists = 0;
+      w.__releaseLists = () => waiting.splice(0).forEach((go) => go());
+      internals.invoke = async (cmd: string, args: any) => {
+        if (cmd === "list_images" && w.__holdLists) {
+          w.__heldLists += 1;
+          await new Promise<void>((go) => waiting.push(go));
+        }
+        return original(cmd, args);
+      };
+    });
+    await clearStorageOnce(page);
+    await page.goto("/");
+    await openPhotos(page);
+    await tiles(page).nth(0).click();
+    await page.getByRole("button", { name: "フォルダーを選択..." }).click();
+    await page.getByRole("button", { name: "1 枚を変換" }).click();
+    const dialog = page.getByRole("dialog", { name: "変換結果" });
+    await expect(dialog).toBeVisible();
+
+    // 止めている list_images の数（スタブの呼び出し記録は止めた後に付くので使えない）
+    const held = () => page.evaluate(() => (window as any).__heldLists as number);
+    await page.evaluate(() => ((window as any).__holdLists = true));
+    // 結果のダイアログの裏で別のフォルダーを開く（読み込みを待たせる）。ダイアログがモーダルなので
+    // 実際のクリックは届かない ── 順序だけを作るために DOM のイベントで押す
+    await page.getByRole("button", { name: "archive", exact: false }).first().dispatchEvent("click");
+    // 前提条件: 読み込みが始まって止まっている（中央は読み込み中で何も出さない）
+    await expect.poll(held).toBe(1);
+    await expect(tiles(page)).toHaveCount(0);
+
+    await dialog.getByRole("button", { name: "閉じる" }).last().click();
+    await expect.poll(held).toBe(2);
+    await page.evaluate(() => (window as any).__releaseLists());
+
+    // 読み直しの応答で一覧が出る（固着していれば中央は空白のまま）
+    await expect(tiles(page).first()).toBeVisible();
+    await expect(center(page).getByText(EMPTY_FOLDER)).toHaveCount(0);
+  });
+
   test("no match", async ({ page }) => {
     await installTauriStub(page, { imageCount: 12 });
     await clearStorageOnce(page);

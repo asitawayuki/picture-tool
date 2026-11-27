@@ -343,11 +343,14 @@
    */
   async function refreshFolder() {
     if (currentFolder === "") return;
+    // **トークンを進めるので、待っている `loadFolder` の応答は捨てられる。** その応答が
+    // 下ろすはずだった `loadingFolder` は、ここが代わりに下ろす（下ろさないと中央が空白のまま固着する）
     const token = ++listImagesToken;
     try {
       const result = await listImages(currentFolder);
       if (token !== listImagesToken) return;
       images = result;
+      loadingFolder = false;
       const present = new Set(result.map((img) => img.path));
       for (const path of [...selectedPaths]) {
         if (!present.has(path)) selectedPaths.delete(path);
@@ -356,6 +359,7 @@
       if (editingPath !== null && !present.has(editingPath)) editingPath = null;
     } catch (e) {
       if (token !== listImagesToken) return;
+      loadingFolder = false;
       toast.error(`フォルダーを読み直せませんでした: ${describeError(e)}`);
     }
   }

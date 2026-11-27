@@ -80,7 +80,7 @@
   ]);
 </script>
 
-<div class="grid-header" class:multi={selectionMode === "multi"} data-testid="grid-header">
+<div class="grid-header" data-testid="grid-header">
   <div class="view" data-part="view">
     <SegmentedButton
       bind:value={() => viewMode, (next) => onViewModeChange(next)}
@@ -166,28 +166,15 @@
     flex: none;
   }
 
-  /*
-   * **変換モードでは枚数群の幅を予約する。** 予約しないと、写真を選ぶ・検索で選択が隠れる
-   * たびに枚数群が伸び、右の `.tools` が縮んで畳みの段が変わる ── 検索欄に打っている途中で
-   * 欄が畳まれて入力が途切れる（実測: 選択 0→1 枚で +148px、隠れた注記で さらに +118px）。
-   * 予約は「1 枚選んだ状態」の実測 184px に余裕を足した値。超えた分は選択枚数の文を省略記号で切る。
-   * 縮めてよい（`flex-shrink: 1`）のは、`.tools` が最小（アイコン 1 つ）まで畳んでも入らない
-   * ときだけ ── `.tools` の基準幅は 0 なので、それまでは空きを `.tools` が受け取る
-   */
-  .multi .status {
-    flex: 0 1 200px;
-    min-width: 0;
-  }
-
   .count,
   .clear {
     flex: none;
   }
 
+  /* 選択の文は切らない。隠れた選択の注記が見えないと「N 枚選択中」が嘘になる（上の Props の doc）。
+     枚数群が伸びた分は右寄せの枠が縮んで部品を畳む。検索欄に打っている途中で畳まれても
+     入力が途切れないことは `GridFilterBar.svelte` の `:focus-within` が受け持つ */
   .selected {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
     color: var(--md-sys-color-primary);
   }
 

@@ -338,6 +338,28 @@ const LAYOUTS: { width: number; mode: HeaderMode }[] = [
   { width: 1440, mode: "情報" },
 ];
 
+/** 隠れた選択の注記。2 枚（photo-0000 / 0001）を選んでから、どちらも外れる検索を掛ける */
+const HIDDEN_NOTE = "（2 枚は非表示）";
+
+/**
+ * 検索欄に入れる。畳まれていれば、出ているアイコンを押してポップオーバーから入れる。
+ * 入れたらフォーカスを外し、ポップオーバーを閉じた状態に戻す（ヘッダーの段組みを測るため）
+ */
+async function setQuery(page: Page, text: string) {
+  const header = headerOf(page);
+  const search = header.getByLabel("検索", { exact: true });
+  if (!(await search.isVisible())) {
+    for (const name of ["絞り込みと並べ替え", "ファイル名で絞り込む"]) {
+      const toggle = header.getByRole("button", { name });
+      if (await toggle.isVisible()) await toggle.click();
+    }
+  }
+  await search.fill(text);
+  await page.keyboard.press("Escape");
+  await search.evaluate((el) => (el as HTMLElement).blur());
+  await expect(search).not.toBeFocused();
+}
+
 /**
  * 既定幅（保存値なし）・指定の窓幅で開き、1 枚選んでからモードへ入る。
  * 変換は「N 枚選択中 / 全解除」を出すため、情報は編集対象を持たせるため
@@ -381,9 +403,27 @@ const measureHeader = (page: Page) =>
   }, HEADER_PARTS as unknown as string[]);
 
 test.describe("グリッドのヘッダー（1 段・既定幅）", () => {
-  for (const { width, mode } of LAYOUTS) {
-    test(`header parts keep their natural width（${width}・${mode}）`, async ({ page }) => {
+  /**
+   * 変換は、隠れた選択の注記が出ている状態（枚数群が一番長い）でも測る。
+   * 注記が切れると「N 枚選択中」が嘘になる（GridHeader の Props の doc）
+   */
+  const NATURAL_CASES = [
+    ...LAYOUTS.map((l) => ({ ...l, note: false })),
+    { width: 1100, mode: "変換" as const, note: true },
+    { width: 1440, mode: "変換" as const, note: true },
+  ];
+  for (const { width, mode, note } of NATURAL_CASES) {
+    test(`header parts keep their natural width（${width}・${mode}${note ? "・注記あり" : ""}）`, async ({
+      page,
+    }) => {
       await openAt(page, width, mode);
+      if (note) {
+        await gridOf(page).getByRole("option").nth(1).click();
+        await expect(page.getByText("2 枚選択中")).toBeVisible();
+        await setQuery(page, "photo-0019");
+        // 前提条件: 注記が出ている（出なければ一番長い状態を測っていない）
+        await expect(headerOf(page).getByText(HIDDEN_NOTE)).toBeVisible();
+      }
       const m = await measureHeader(page);
       const shown = m.parts.filter((p) => p.shown);
       const shownNames = shown.map((p) => p.name);
@@ -505,24 +545,32 @@ test.describe("グリッドのヘッダー（1 段・既定幅）", () => {
   });
 
   /**
-   * 変換モードの枚数群は幅を予約している。予約しないと、検索で選択が隠れて注記が出た瞬間に
-   * 枚数群が伸びて検索欄が畳まれ、打っている途中の入力欄が消える
+   * 検索で選択が隠れて注記が出ると枚数群が伸び、右寄せの枠が縮んで検索欄が畳まれる段へ移る。
+   * 打っている途中の入力欄は消えず、フォーカスと入力を保ったままポップオーバーへ移る
    */
-  test("search stays inline while the hidden-selection note appears", async ({ page }) => {
+  test("typing in search keeps focus while the hidden-selection note appears", async ({ page }) => {
     await openAt(page, 1440, "変換");
     await gridOf(page).getByRole("option").nth(1).click();
     await expect(page.getByText("2 枚選択中")).toBeVisible();
-    const search = headerOf(page).getByLabel("検索", { exact: true });
-    // 前提条件: 1440 の変換では検索欄が出ている
+    const header = headerOf(page);
+    const search = header.getByLabel("検索", { exact: true });
+    const searchToggle = header.getByRole("button", { name: "ファイル名で絞り込む" });
+    // 前提条件: 打つ前は検索欄が 1 段に並んでいる（検索アイコンは出ていない）
     await expect(search).toBeVisible();
+    await expect(searchToggle).toBeHidden();
 
     await search.focus();
     await page.keyboard.type("photo-0019");
-    // 前提条件: 注記が実際に出ている（出なければ枚数群は伸びず、何も検査していない）
-    await expect(page.getByText("（2 枚は非表示）")).toBeVisible();
+    // 前提条件: 注記が出て、実際に検索欄が畳まれる段へ移った（移らなければ何も検査していない）
+    await expect(header.getByText(HIDDEN_NOTE)).toBeVisible();
+    await expect(searchToggle).toBeVisible();
+
     await expect(search).toBeVisible();
     await expect(search).toBeFocused();
     await expect(search).toHaveValue("photo-0019");
+    // 打ち続けられる
+    await page.keyboard.press("Backspace");
+    await expect(search).toHaveValue("photo-001");
   });
 
   test("スクリーンショットを残す（px を並べただけでは破綻が見えない）", async ({ page }) => {
