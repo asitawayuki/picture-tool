@@ -19,8 +19,8 @@ fixtures = []
 [dependencies]
 image.workspace = true
 ab_glyph = "0.2"
-resvg = "0.48"
-usvg = "0.48"
+resvg = "0.50"
+usvg = "0.50"
 rust-embed = { version = "8", features = ["include-exclude"] }
 dirs = "7"
 rayon.workspace = true
@@ -52,7 +52,7 @@ jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
 # Linux はシステムの libdav1d（1.3 以上）を pkg-config で動的リンクする。Windows と CI は
 # `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always` で内部ビルドし、x86/x86_64 のアセンブリのため
 # **そのビルドに nasm が要る**（README）
-dav1d = "0.11"
+dav1d = "0.12"
 # YUV→RGB 変換（core/src/decode/yuv.rs）。**SIMD を切ってスカラー経路に固定する**: SIMD 経路は
 # 実行する CPU で出力が変わり（AVX2 とスカラーで 8bit 最大 2 階調）、画素一致を照合できない。
 # 版を `=` で固定するのは、`cargo update` だけで丸めが変わって出力が変わりうるため。
@@ -64,7 +64,7 @@ bytemuck = "1"
 # AVIF の画像データと色深度を取り出すため
 avif-parse = "2"
 # JPEG XL の Brotli 圧縮 Exif（`brob`）を上限つきで展開するため（jxl-oxide が使う版と揃える）
-brotli-decompressor = "5"
+brotli-decompressor = "6"
 # 出力 JPEG のエンコーダ（spec 2026-10-20「エンコーダ」）。量子化テーブル・ハフマン最適化・サンプリングを
 # 自分で決めるため（`image` の JpegEncoder はどれも決められない）。既定（品質 90 未満で 4:2:0・`Nearest`・
 # Annex K テーブル）には頼らず、`core/src/encode/mod.rs` で毎回明示する。`Custom` テーブルの受け取り方や
@@ -78,7 +78,7 @@ picture-tool-jpeg = { path = "../jpeg" }
 moxcms = "=0.8.1"
 # 物理メモリの総量だけを読む（メモリ予算。core/src/budget/mod.rs の `global`）。core に unsafe を書かずに
 # Windows でも総量を取るため。プロセス・ディスク・ネットワークなど他の機能は切る
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # 上書きになる古い版を OS のゴミ箱へ送る（撮影日での振り分け。core/src/sort/trash.rs）。Linux は完全に削除せず、
 # ゴミ箱へ送れなければ Err を返す。挙動の調査がこの版に対してなので固定する
 trash = "=5.4.0"

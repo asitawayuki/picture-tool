@@ -224,7 +224,7 @@ README の既知の制限に載せる。
 | 環境 | libdav1d | ビルド時に要るもの |
 |---|---|---|
 | Linux（開発機・配布） | システムの libdav1d を動的リンク（`dav1d-sys` が pkg-config で 1.3 以上を要求） | `libdav1d-devel`（Fedora）/ `libdav1d-dev`（Ubuntu 24.04 以降。Debian 12 の dav1d 1.0 は要件を満たさない） |
-| Windows | `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always` で dav1d を git clone して meson/ninja で静的ビルド（`dav1d-sys` 0.8.3 は tag `1.5.0` を取る） | meson、ninja、git、nasm、C コンパイラ（MSVC）、**pkg-config の実行ファイル**、ビルド時のネットワーク（code.videolan.org）。環境変数はビルドのたびに要る |
+| Windows | `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always` で dav1d を git clone して meson/ninja で静的ビルド（`dav1d-sys` 0.8.3 は tag `1.5.0` を取る。2026-11-27 に `dav1d` 0.12 へ上げ、`dav1d-sys` 0.9.0 は tag `1.5.4`。`build.rs` の違いは tag だけ） | meson、ninja、git、nasm、C コンパイラ（MSVC）、**pkg-config の実行ファイル**、ビルド時のネットワーク（code.videolan.org）。環境変数はビルドのたびに要る |
 | CI（ubuntu-22.04） | Windows と同じ内部ビルド。22.04 の apt の libdav1d は 1.3 未満で使えない | apt で `meson`、`ninja-build` を追加。ジョブに `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL: always` |
 | macOS | `brew install dav1d`（動的リンク）。**未検証**。配布物への dylib 同梱は扱わない | — |
 
@@ -244,7 +244,7 @@ README の既知の制限に載せる。
   依存の宣言・README・CI のすべてが手戻りになる
   - この工程で確かめること: meson が作る静的ライブラリを rustc が見つけられるか、meson が Developer Command Prompt の
     外（cargo の build script）から起動されたときに MSVC の環境を自分で整えるか。どちらも Linux からは確かめられない
-- **残るリスク: 静的ビルドの libdav1d の版は `dav1d-sys` の tag（0.8.3 は `1.5.0`）に縛られる。** 本 spec は
+- **残るリスク: 静的ビルドの libdav1d の版は `dav1d-sys` の tag（0.8.3 は `1.5.0`、0.9.0 は `1.5.4`）に縛られる。** 本 spec は
   壊れた・細工されたファイルを C のデコーダに渡す前提で、C の不具合はメモリ破壊として現れうる。Linux（動的リンク）は
   ディストリの更新で修正が入るが、Windows の配布物と CI は `dav1d-sys` が tag を上げるまで留まる。上流の修正を
   急いで取り込む必要が出たら、`[patch]` で `dav1d-sys` を差し替えるか vcpkg に切り替える。

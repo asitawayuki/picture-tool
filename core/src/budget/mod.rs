@@ -41,10 +41,12 @@ pub(crate) fn global() -> &'static MemoryBudget {
     static GLOBAL: OnceLock<MemoryBudget> = OnceLock::new();
     GLOBAL.get_or_init(|| {
         use sysinfo::{MemoryRefreshKind, RefreshKind, System};
-        let sys = System::new_with_specifics(
+        let total = System::new_with_specifics(
             RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
-        );
-        let total = Some(sys.total_memory()).filter(|&t| t > 0);
+        )
+        .ok()
+        .map(|sys| sys.total_memory())
+        .filter(|&t| t > 0);
         let (budget, limit) = from_total(total);
         MemoryBudget::new(budget, limit)
     })
