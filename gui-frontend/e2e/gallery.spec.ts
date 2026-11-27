@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 
 /**
  * 部品ギャラリーの検査。
@@ -163,30 +163,50 @@ function hasHue(css: string): boolean {
   return Math.abs(r - g) > eps || Math.abs(g - b) > eps;
 }
 
+const DISABLED_BUTTONS = [
+  "filled disabled", "tonal disabled", "outlined disabled", "text disabled",
+  "filled danger disabled", "tonal danger disabled", "outlined danger disabled", "text danger disabled",
+];
+const DISABLED_ICON_BUTTONS = ["無効", "無効（オン）", "無効（塗り）", "無効（塗り・オン）"];
+
 for (const theme of ["dark", "light"] as const) {
   test(`disabled Button has no hue (${theme})`, async ({ page }) => {
     await page.goto("/gallery.html");
     await page.evaluate((t) => {
       document.documentElement.dataset.theme = t;
     }, theme);
-    const section = page.locator('[data-specimen="Button"]');
-    const style = (loc: ReturnType<typeof section.locator>) =>
+    const style = (loc: Locator) =>
       loc.evaluate((el) => {
         const s = getComputedStyle(el);
         return { color: s.color, background: s.backgroundColor, border: s.borderTopColor };
       });
+    const buttons = page.locator('[data-specimen="Button"]');
+    const icons = page.locator('[data-specimen="IconButton"]');
 
-    // 前提条件: 有効な filled ボタンは primary の色相を持つ。ここが無彩色だと
+    // 前提条件: 有効な filled / danger / オンの IconButton は色相を持つ。無彩色だと
     // 「無効が無彩色」は何も言っていない
-    const enabled = await style(section.getByRole("button", { name: "filled", exact: true }));
-    expect(hasHue(enabled.background)).toBe(true);
+    expect(hasHue((await style(buttons.getByRole("button", { name: "filled", exact: true }))).background)).toBe(true);
+    expect(hasHue((await style(buttons.getByRole("button", { name: "filled danger", exact: true }))).background)).toBe(true);
+    expect(hasHue((await style(icons.getByRole("button", { name: "切替（塗り）" }))).color)).toBe(false); // 未押下は灰
+    await icons.getByRole("button", { name: "切替（塗り）" }).click();
+    expect(hasHue((await style(icons.getByRole("button", { name: "切替（塗り）" }))).background)).toBe(true);
+    expect(hasHue((await style(icons.getByRole("button", { name: "切替", exact: true }))).color)).toBe(true); // 押下済み .standard.on
 
-    const filled = await style(section.getByRole("button", { name: "filled disabled" }));
-    const outlined = await style(section.getByRole("button", { name: "outlined disabled" }));
-    // 前提条件: 無効の filled は塗りを持つ（透明で無彩色と判定される抜け道を塞ぐ）
-    expect(filled.background).not.toMatch(/, 0\)$|\/ 0\)$/);
-    for (const v of [filled.color, filled.background, outlined.color, outlined.border]) {
-      expect(hasHue(v), v).toBe(false);
+    for (const name of DISABLED_BUTTONS) {
+      const b = buttons.getByRole("button", { name, exact: true });
+      await expect(b).toBeDisabled();
+      const v = await style(b);
+      for (const c of [v.color, v.background, v.border]) expect(hasHue(c), `${name}: ${c}`).toBe(false);
+      if (name.startsWith("filled") || name.startsWith("tonal")) {
+        // 前提条件: 塗りは透明ではなく灰色で出ている
+        expect(v.background, name).not.toMatch(/, 0\)$|\/ 0\)$/);
+      }
+    }
+    for (const name of DISABLED_ICON_BUTTONS) {
+      const b = icons.getByRole("button", { name, exact: true });
+      await expect(b).toBeDisabled();
+      const v = await style(b);
+      for (const c of [v.color, v.background]) expect(hasHue(c), `${name}: ${c}`).toBe(false);
     }
 
     await page.screenshot({

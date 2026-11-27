@@ -71,7 +71,13 @@
     </div>
     <div class="row">
       <Button variant="filled" disabled>filled disabled</Button>
+      <Button variant="tonal" disabled>tonal disabled</Button>
       <Button variant="outlined" disabled>outlined disabled</Button>
+      <Button variant="text" disabled>text disabled</Button>
+      <Button variant="filled" danger disabled>filled danger disabled</Button>
+      <Button variant="tonal" danger disabled>tonal danger disabled</Button>
+      <Button variant="outlined" danger disabled>outlined danger disabled</Button>
+      <Button variant="text" danger disabled>text danger disabled</Button>
       <Button variant="filled" icon="▶">icon 付き</Button>
     </div>
     <div class="row block">
@@ -89,6 +95,9 @@
       <IconButton variant="filled" label="切替（塗り）" icon="★" toggle pressed={toggled}
         onclick={() => (toggled = !toggled)} />
       <IconButton label="無効" icon="✕" disabled />
+      <IconButton label="無効（オン）" icon="★" toggle pressed disabled />
+      <IconButton variant="filled" label="無効（塗り）" icon="★" disabled />
+      <IconButton variant="filled" label="無効（塗り・オン）" icon="★" toggle pressed disabled />
     </div>
   </section>
 

@@ -64,17 +64,18 @@
   /* 無効は要素全体の opacity ではなく、on-surface の灰色で塗り直す。
      opacity だと primary の色相が残り「薄い有効ボタン」に見える（F4）。
      text / outlined は塗りを持たないので、文字と枠だけが灰色になる。 */
-  .btn:disabled {
+  /* 詳細度を (0,3,0) にして、後ろの .filled.danger など (0,2,0) に記述順で負けないようにする */
+  .btn.state-layer:disabled {
     cursor: default;
     color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
   }
 
-  .filled:disabled,
-  .tonal:disabled {
+  .btn.filled:disabled,
+  .btn.tonal:disabled {
     background: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   }
 
-  .outlined:disabled {
+  .btn.outlined:disabled {
     border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   }
 

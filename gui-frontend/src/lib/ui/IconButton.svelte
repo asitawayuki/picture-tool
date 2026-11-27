@@ -50,12 +50,13 @@
   }
 
   /* 無効は opacity ではなく on-surface の灰色（Button と同じ値）。 */
-  .icon-btn:disabled {
+  /* 詳細度を (0,3,0) にして、後ろの .filled.on など (0,2,0) に記述順で負けないようにする */
+  .icon-btn.state-layer:disabled {
     cursor: default;
     color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
   }
 
-  .filled:disabled {
+  .icon-btn.filled:disabled {
     background: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   }
 
