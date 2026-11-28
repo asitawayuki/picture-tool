@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { tick, untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
-  import PhotoViewer from "./PhotoViewer.svelte";
   import {
     GRID_PADDING,
     computeGridMetrics,
@@ -41,6 +41,14 @@
      * unmount されるので、内部 state のままだと戻ったときに先頭へ飛ぶ。
      */
     scrollTop: number;
+    /** 1 枚表示へ切り替える（Enter とダブルクリック。spec §2） */
+    onOpenLoupe: (image: ImageEntry) => void;
+    /**
+     * 1 枚表示から戻ったときに可視範囲へ入れる写真（spec §2-4）。
+     * 幅と高さが測れてから一度だけ `revealPath` し、`onRevealDone` で親に下ろさせる
+     */
+    pendingReveal: string | null;
+    onRevealDone: () => void;
   }
 
   let {
@@ -56,18 +64,10 @@
     onFocus,
     unsavedPath,
     scrollTop = $bindable(),
+    onOpenLoupe,
+    pendingReveal,
+    onRevealDone,
   }: Props = $props();
-
-  /**
-   * 全画面プレビューの対象。**グリッドが持つ**。
-   * プレビューを開けるのはグリッドからだけで、必要な props
-   * （一覧・選択・サムネイル）はすべてここに揃っている。
-   */
-  let previewImage = $state<ImageEntry | null>(null);
-
-  function openPreview(image: ImageEntry) {
-    previewImage = image;
-  }
 
   /** スクロールする箱。仮想化の余白は持たない */
   let scroller: HTMLDivElement | undefined = $state();
@@ -87,6 +87,21 @@
   // 「state だけ書けば DOM も追う」を期待する経路が増えたときはここが最後の砦になる
   $effect.pre(() => {
     if (scroller && scroller.scrollTop !== scrollTop) scroller.scrollTop = scrollTop;
+  });
+
+  // 1 枚表示から戻ったときの reveal（spec §2-4）。一度だけ行い、すぐに親へ下ろさせる。
+  //
+  // **幅と高さがどちらも測れてから。** 幅は `bind:clientWidth` が後から入れるので、mount 直後は
+  // 0 のことがあり、そのまま計算すると 1 列として誤った位置を書いて `gridScrollTop` の復元を上書きする。
+  // **書くのは新しい列数で仮想化の余白が描き直された後。** 余白が伸びる前に `scrollTop` を書くと、
+  // ブラウザーが今の（短い）高さでクランプして狙った位置に届かない。`$effect`（`$effect.pre` ではない）
+  // にしても、幅が入った同じフラッシュの中ではまだ DOM が古いことを実測した（列指定が `repeat(1, 1fr)`、
+  // `scrollHeight` 79,185px のまま。要る高さは約 23 万 px）。`tick()` で描き直しを待ってから書く
+  $effect(() => {
+    const path = pendingReveal;
+    if (path === null || containerWidth <= 0 || viewportHeight <= 0) return;
+    untrack(onRevealDone);
+    void tick().then(() => revealPath(path));
   });
 
   let metrics = $derived(
@@ -201,7 +216,7 @@
   }
 
   /**
-   * 指定の 1 枚を可視範囲へ入れる。呼ぶのは「保存して次の写真へ」だけ
+   * 指定の 1 枚を可視範囲へ入れる。呼ぶのは「保存して次の写真へ」と、1 枚表示から戻ったとき（`pendingReveal`）だけ
    * （`focusedPath` の変化を見て自動でスクロールする案は退けた ──
    * 利用者自身のクリックでも動いてしまい、クリックした位置がずれる）。
    *
@@ -271,9 +286,9 @@
         if (current) activate(current);
         break;
       case "Enter":
-        // Enter は全画面プレビュー。現行と変わる点
+        // Enter は 1 枚表示（spec §2）
         event.preventDefault();
-        if (current) openPreview(current);
+        if (current) onOpenLoupe(current);
         break;
     }
   }
@@ -351,7 +366,7 @@
           }}
           ondblclick={(e) => {
             e.preventDefault();
-            openPreview(image);
+            onOpenLoupe(image);
           }}
         >
           <div class="thumb">
@@ -377,22 +392,6 @@
   </div>
 </div>
 
-{#if previewImage}
-  <PhotoViewer
-    image={previewImage}
-    {images}
-    {selectionMode}
-    {selectedPaths}
-    {thumbnailFor}
-    {onRequestThumbnail}
-    {onToggleSelect}
-    onClose={() => (previewImage = null)}
-    onNavigate={(img) => {
-      previewImage = img;
-      onFocus(img);
-    }}
-  />
-{/if}
 
 <style>
   /* 親（App の `.browser`）は縦の flex で、上にヘッダーが載る。残りの高さを取る */

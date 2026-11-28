@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import baseline from "./scroll-baseline.json" with { type: "json" };
 import { installTauriStub } from "./stub";
-import { measureScroll, median } from "./scrollPerf";
+import { measureKeyHold, measureScroll, median } from "./scrollPerf";
 // 純粋モジュール側から引く。runes を持つ .svelte.ts を e2e から import すると
 // Node 側で $state が解決できずに落ちる
 import { CACHE_BYTE_LIMIT } from "../src/lib/browser/thumbnailCache";
@@ -110,18 +110,31 @@ test.describe("スクロール性能（spec §7-2）", () => {
     expect(stats.entries).toBeGreaterThan(0);
   });
 
-  test("新実装 / 3,000 枚・フィルムストリップを開いた状態", async ({ page }) => {
-    // Task 14 でストリップの仮想化を見送った判断の裏付け（要素数は写真の枚数分）。
-    // グリッドのスクロールはプレビューの裏でも動くので、同じ指標で比べられる
+  test("3,000 枚・1 枚表示で → を押し続けたとき（spec §7-2b）", async ({ page }) => {
+    // 送るたびにストリップの現在位置の付け替えと `scrollIntoView` が起きる。ストリップは
+    // 仮想化していない。合格条件（32ms 超のフレームが 0）を満たさなくなったら仮想化を入れる
+    // （spec §7-2b。値は計画の実施メモ Task 7）
     await openPhotos(page, 3000);
     await page.getByRole("listbox", { name: "写真" }).getByRole("option").first().dblclick();
-    await expect(page.getByRole("dialog", { name: "画像プレビュー" })).toBeVisible();
-    // 前提条件: 枚数分の枠が実際に DOM に出ていること（仮想化していない証拠）
-    const frames = await page.locator(".strip button").count();
-    expect(frames).toBe(3000);
+    const loupe = page.getByRole("region", { name: "1 枚表示" });
+    await expect(loupe.getByText("1 / 3000")).toBeVisible();
+    // 前提条件: 枚数分の枠が実際に DOM に出ていること（仮想化していない状態を測っている）
+    expect(await loupe.getByRole("button", { name: /枚目/ }).count()).toBe(3000);
 
-    const result = await sampleThrice(page);
-    console.log(JSON.stringify({ scale: "3000+strip", ...result }, null, 2));
+    const runs = [];
+    for (let i = 0; i < RUNS; i++) {
+      runs.push(await measureKeyHold(page, '[role="region"][aria-label="1 枚表示"]', "ArrowRight"));
+    }
+    // 前提条件: 実際に送られている（キーが本体に届かず、何も起きないまま測っていないこと）
+    await expect(loupe.getByText("1 / 3000")).toHaveCount(0);
+    const result = {
+      p95: median(runs.map((r) => r.p95)),
+      jankRatio: median(runs.map((r) => r.jankRatio)),
+    };
+    console.log(JSON.stringify({ scale: "3000+loupe-hold-right", runs, ...result }, null, 2));
+    // 合格条件: 32ms 超のフレームの割合が 0（3 回の中央値）。「1 tick の差」は p95 の量子化の話で
+    // （上の VSYNC_TICK）、落ちたフレームは tick の差ではないので、ここは許容を持たせない
+    expect(result.jankRatio).toBe(0);
   });
 
   test("解像度を変えて往復してもキャッシュが上限を超えない（spec §4-2）", async ({

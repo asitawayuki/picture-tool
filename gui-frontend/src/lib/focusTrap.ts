@@ -13,7 +13,7 @@
  * （`Rating` の★のように `aria-hidden` かつ `tabindex="-1"` の要素がある）。
  *
  * 実用上はコストの方が大きい。`focusable()` は **Tab のたびに**
- * 全一致要素へ `getClientRects()` を掛けるので、`PhotoViewer` の
+ * 全一致要素へ `getClientRects()` を掛けるので、かつてのモーダルの全画面プレビュー（`PhotoViewer`）の
  * フィルムストリップ（写真の枚数だけ `button` が並ぶ）が毎回そこに入ると、
  * Tab 1 回ごとに枚数分の強制レイアウトが走る。除くと現在位置の 1 枚だけになる。
  *

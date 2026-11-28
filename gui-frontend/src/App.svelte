@@ -9,6 +9,8 @@
   import PhotoGrid from "./lib/browser/PhotoGrid.svelte";
   import GridHeader from "./lib/browser/GridHeader.svelte";
   import CenterEmpty from "./lib/browser/CenterEmpty.svelte";
+  import Loupe from "./lib/browser/Loupe.svelte";
+  import { loupePosition, neighborPath } from "./lib/browser/loupeNav";
   import {
     convertBlocker,
     metadataBlocker as metadataBlockerOf,
@@ -101,10 +103,19 @@
   let gridScrollTop = $state(0);
   /** サムネイルの目標幅。スライダーはヘッダー、使うのは PhotoGrid（既定 200px。spec §7-2） */
   let tileWidth = $state(200);
-  /** 一覧 ⇄ 1 枚（spec §2）。1 枚表示は Task 7 で入るまで常に一覧 */
+  /**
+   * 一覧 ⇄ 1 枚（spec §2）。変換と情報で共有し、永続化しない。
+   * **`grid` に戻すのはハンドラーの中だけ**（`loadFolder`・`refreshFolder`・`applyModeChange`。D-11）。
+   * `$effect` で `images` を見て書き戻すと、フラッシュの順序に依存する（下の「絞り込み設定は
+   * effect の中から書かない」と同じ理由）
+   */
   let viewMode = $state<"grid" | "loupe">("grid");
+  /** 1 枚表示から一覧へ戻ったときに可視範囲へ入れる写真。PhotoGrid が幅を測れてから一度だけ使う（spec §2-4） */
+  let pendingReveal = $state<string | null>(null);
   /** `revealPath` を呼ぶための PhotoGrid インスタンス（Step 6b） */
   let grid = $state<ReturnType<typeof PhotoGrid> | undefined>();
+  /** 保存の後にフォーカスを本体へ戻すための 1 枚表示のインスタンス（spec §2-1） */
+  let loupe = $state<ReturnType<typeof Loupe> | undefined>();
 
   const layout = createLayout();
   const theme = createTheme();
@@ -138,6 +149,23 @@
   let hiddenSelected = $derived(hiddenSelectedCount(visibleImages, selectedPaths));
   let editingImage = $derived(
     editingPath === null ? null : (images.find((img) => img.path === editingPath) ?? null)
+  );
+  /**
+   * 1 枚表示に出す写真（spec §2-1）。変換は `focusedPath`、情報は `editingPath`。
+   * 絞り込みから外れても出し続ける（「未評価だけ」で★を付けて保存すると、その写真自身が外れる）
+   */
+  let loupePath = $derived(
+    mode === "convert" ? focusedPath : mode === "metadata" ? editingPath : null
+  );
+  let loupeImage = $derived(
+    loupePath === null ? null : (images.find((img) => img.path === loupePath) ?? null)
+  );
+  let showLoupe = $derived(viewMode === "loupe" && loupeImage !== null);
+  let loupePrev = $derived(
+    loupePath === null ? null : neighborPath(images, visibleImages, gridSort, loupePath, -1)
+  );
+  let loupeNext = $derived(
+    loupePath === null ? null : neighborPath(images, visibleImages, gridSort, loupePath, 1)
   );
   // 選択（App）と変換の設定（convert）にまたがるのでここで導く
   let convertBlock = $derived(
@@ -309,6 +337,9 @@
   async function loadFolder(path: string) {
     currentFolder = path;
     gridScrollTop = 0;
+    // 前のフォルダーの写真を出し続けない（spec §2）
+    viewMode = "grid";
+    pendingReveal = null;
     // フォルダーを変えたら最後に触った写真・編集対象は無効
     focusedPath = null;
     editingPath = null;
@@ -357,6 +388,8 @@
       }
       if (focusedPath !== null && !present.has(focusedPath)) focusedPath = null;
       if (editingPath !== null && !present.has(editingPath)) editingPath = null;
+      // 出していた写真が消えたときだけ一覧へ戻す（絞り込みで外れただけなら出し続ける。spec §2-1）
+      if (loupePath === null) viewMode = "grid";
     } catch (e) {
       if (token !== listImagesToken) return;
       loadingFolder = false;
@@ -379,17 +412,25 @@
     handleFocus(image);
   }
 
-  function handleFocus(image: ImageEntry) {
+  /**
+   * 写真を移る。`then` は移れたときだけ続けて行う操作（1 枚表示への切り替え）。
+   * 情報で未保存ガードのダイアログをキャンセルしたら呼ばれない
+   */
+  function handleFocus(image: ImageEntry, then?: () => void) {
     if (mode === "metadata") {
       // 編集中のタイルを再クリックしただけなら何も動かさない。保留する操作が
       // 同じ値の再代入で無意味な上、未保存のまま再クリックするたびにダイアログが
       // 出てしまう（Task 15 裁定 T4 Minor#1）
-      if (image.path === editingPath) return;
+      if (image.path === editingPath) {
+        then?.();
+        return;
+      }
       // **`focusedPath` の代入もガードの内側に入れる。** 外に出すと、
       // ダイアログでキャンセルしてもグリッドの選択だけが移動する
       guarded(() => {
         focusedPath = image.path;
         editingPath = image.path;
+        then?.();
       });
       return;
     }
@@ -397,6 +438,34 @@
     // ここで editingPath を動かすと、変換モードで写真をチェックするたびに
     // 未保存ガードが誤発火する
     focusedPath = image.path;
+    then?.();
+  }
+
+  /** タイルのダブルクリックと Enter（spec §2）。押した写真へ移ってから 1 枚表示にする */
+  function handleOpenLoupe(image: ImageEntry) {
+    handleFocus(image, () => (viewMode = "loupe"));
+  }
+
+  function handleViewModeChange(next: "grid" | "loupe") {
+    if (next === "grid") exitLoupe();
+    else if (loupeImage !== null) viewMode = "loupe";
+  }
+
+  /** 1 枚 → 一覧。出していた写真を一覧の可視範囲へ入れる（spec §2-4） */
+  function exitLoupe() {
+    pendingReveal = loupePath;
+    viewMode = "grid";
+  }
+
+  /** ← → と ‹ ›・ストリップのクリック。移る先は `handleFocus`（情報では未保存ガードを通る） */
+  function handleLoupePick(path: string | null) {
+    const image = path === null ? undefined : images.find((img) => img.path === path);
+    if (image) handleFocus(image);
+  }
+
+  /** 情報の 1 枚表示で保存できたら、フォーカスを本体へ戻す（→ で次へ進めるように。spec §2-1） */
+  function focusLoupeAfterSave(didSave: boolean) {
+    if (didSave && showLoupe) loupe?.focusBody();
   }
 
   function handleModeChange(next: AppMode) {
@@ -408,12 +477,17 @@
     applyModeChange(next);
   }
 
-  // メタデータモードへ入ったとき、編集対象が空なら最後に触った 1 枚を採る（spec §3-2）
   function applyModeChange(next: AppMode) {
     mode = next;
     // 振り分けは開くたびに受け箱を読み直す（spec §8）
     if (next === "sort") void sort.load();
-    if (next === "metadata" && editingPath === null) editingPath = focusedPath;
+    // 情報へ入ったら、最後に触った 1 枚があれば常にそれに合わせる（spec §2-1）。
+    // 1 枚表示のままタブを移ったとき、見ていた写真が入れ替わって見えないように。
+    // 下書きを気にしなくてよいのは、情報を出るときに必ず未保存ガードを通るから
+    if (next === "metadata" && focusedPath !== null) editingPath = focusedPath;
+    // 変換・情報で出す写真が無ければ一覧へ（先頭を勝手に開かない）。フレーム・振り分けでは
+    // `viewMode` に触れない ── 変換 → フレーム → 変換と往復すると 1 枚表示に戻る（spec §2）
+    if ((next === "convert" || next === "metadata") && loupePath === null) viewMode = "grid";
     // 下書きはモードを跨いで保つ。null のときだけ、いま選ばれているプリセットから起こす
     if (next === "frame" && frame.draft === null) {
       frame.select(presets.selectedName);
@@ -431,7 +505,7 @@
   async function handleHeaderSave() {
     headerSavePressed = true;
     try {
-      await handleSaveMetadata();
+      focusLoupeAfterSave(await handleSaveMetadata());
     } finally {
       headerSavePressed = false;
     }
@@ -476,9 +550,9 @@
     }
   }
 
-  async function handleSaveAndNext() {
+  async function handleSaveAndNext(): Promise<boolean> {
     const next = nextImagePath;
-    if (!(await handleSaveMetadata())) return;
+    if (!(await handleSaveMetadata())) return false;
     editingPath = next;
     // **グリッドの選択も動かし、スクロールも追従させる。**
     // 単一選択モードの `aria-selected` と太枠は `focusedPath` で決まる
@@ -489,6 +563,7 @@
       focusedPath = next;
       grid?.revealPath(next);
     }
+    return true;
   }
 </script>
 
@@ -537,9 +612,9 @@
       <!-- ヘッダーは一覧と 1 枚表示・空の状態で共通に、中央の列の上端に置く（spec §2-4） -->
       <div class="browser">
         <GridHeader
-          {viewMode}
-          onViewModeChange={(next) => (viewMode = next)}
-          loupeAvailable={false}
+          viewMode={showLoupe ? "loupe" : "grid"}
+          onViewModeChange={handleViewModeChange}
+          loupeAvailable={loupeImage !== null}
           disabled={currentFolder === ""}
           totalCount={visibleImages.length}
           unfilteredCount={images.length}
@@ -565,6 +640,24 @@
           <!-- 応答待ちの間は何も出さない（0 枚と言い切れない） -->
         {:else if images.length === 0}
           <CenterEmpty title="このフォルダーには写真がありません" />
+        {:else if showLoupe && loupeImage !== null}
+          <!-- 絞り込みの外の写真も出し続けるので「条件に合う写真がありません」より先に見る（spec §2-1） -->
+          <Loupe
+            bind:this={loupe}
+            image={loupeImage}
+            images={visibleImages}
+            position={loupePosition(visibleImages, loupeImage.path)}
+            selectionMode={mode === "convert" ? "multi" : "single"}
+            {selectedPaths}
+            thumbnailFor={thumbnails.get}
+            onRequestThumbnail={thumbnails.request}
+            onToggleSelect={handleToggleSelect}
+            onPick={handleLoupePick}
+            onStep={(direction) => handleLoupePick(direction === 1 ? loupeNext : loupePrev)}
+            hasPrev={loupePrev !== null}
+            hasNext={loupeNext !== null}
+            onExit={exitLoupe}
+          />
         {:else if visibleImages.length === 0}
           <CenterEmpty title="条件に合う写真がありません" />
         {:else}
@@ -581,6 +674,9 @@
             bind:scrollTop={gridScrollTop}
             onToggleSelect={handleToggleSelect}
             onFocus={handleFocus}
+            onOpenLoupe={handleOpenLoupe}
+            {pendingReveal}
+            onRevealDone={() => (pendingReveal = null)}
             unsavedPath={metadata.isDirty ? editingPath : null}
           />
         {/if}
@@ -616,9 +712,9 @@
         blocker={metadataBlock}
         onBlockerAction={handleMetadataBlockerAction}
         hasNext={nextImagePath !== null}
-        showThumbnail={true}
-        onSave={handleSaveMetadata}
-        onSaveAndNext={handleSaveAndNext}
+        showThumbnail={!showLoupe}
+        onSave={async () => focusLoupeAfterSave(await handleSaveMetadata())}
+        onSaveAndNext={async () => focusLoupeAfterSave(await handleSaveAndNext())}
         thumbnailFor={thumbnails.get}
         onRequestThumbnail={thumbnails.request}
       />

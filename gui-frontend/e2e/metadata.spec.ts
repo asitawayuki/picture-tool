@@ -314,21 +314,27 @@ test.describe("メタデータモード", () => {
     ).toBeVisible();
   });
 
-  test("変換モードのクリックは editingPath を動かさない（spec §3-2）", async ({
-    page,
-  }) => {
+  /**
+   * spec §2-1: 情報へ入ったら、最後に触った写真に合わせる（1 枚表示のままタブを移ったとき、
+   * 見ていた写真が入れ替わって見えないように）。かつての「変換モードのクリックは editingPath を
+   * 動かさない」（情報へ戻ると前に情報で開いた写真のまま）とは逆の期待値なので、置き換えた
+   */
+  test("entering info follows the last touched photo", async ({ page }) => {
     const modes = page.getByRole("navigation", { name: "モード" });
+    const grid = page.getByRole("listbox", { name: "写真" });
     const panel = page.locator('[data-region="right"]');
 
-    // 前提条件: いまメタデータの対象は 1 枚目
-    await expect(panel.getByText("photo-0000.jpg")).toBeVisible();
+    // 変換で A（0 枚目）は beforeEach で触ってある。情報で B（3 枚目）を開く
+    await grid.getByRole("option").nth(3).click();
+    // 前提条件: 情報で B を開いた直後は B が出ている
+    await expect(panel.getByText("photo-0003.jpg")).toBeVisible();
 
     await modes.getByRole("button", { name: "変換" }).click();
-    await page.getByRole("listbox", { name: "写真" }).getByRole("option").nth(5).click();
+    await grid.getByRole("option").nth(6).click();
     await modes.getByRole("button", { name: "情報" }).click();
 
-    // 変換モードでの選択は focusedPath しか動かさないので、編集対象は 1 枚目のまま
-    await expect(panel.getByText("photo-0000.jpg")).toBeVisible();
+    await expect(panel.getByText("photo-0006.jpg")).toBeVisible();
+    await expect(panel.getByText("photo-0003.jpg")).toHaveCount(0);
   });
 
   test("送り続けても編集対象がグリッドの外へ出ない", async ({ page }) => {
@@ -434,8 +440,9 @@ test.describe("メタデータモード", () => {
    * discard 直後は isDirty が偽になっており、以降 metadata モードへ戻らない限り
    * 再び真にはなり得ない（メタデータの編集 UI は metadata モードにしか無い）ため、
    * その後半 2 行は「変換モードのクリックもガードに通す」欠陥を入れても落ちないことを
-   * 欠陥注入 (B) で確認し、削除した。変換モードのクリックが editingPath に触れないことは
-   * 「変換モードのクリックは editingPath を動かさない（spec §3-2）」が別に検査している。
+   * 欠陥注入 (B) で確認し、削除した。変換モードのクリックが editingPath に触れるかどうかは、
+   * 情報へ戻ると `focusedPath` に合わせ直す（spec §2-1）ので外から見える不変条件ではない
+   * （情報の外では下書きが dirty にならず、触れても実害は無い）。
    */
   test("破棄して移動すると変換モードへ入り、ダイアログは閉じたまま", async ({ page }) => {
     await page.getByLabel("タイトル").fill("書きかけ");
@@ -448,8 +455,7 @@ test.describe("メタデータモード", () => {
     // （メタデータの編集 UI は metadata モードにしか無い）。つまりこの時点で「クリックしても
     // ダイアログが出ない」を検査しても、isDirty が真になる余地が無いぶん、
     // editingPath を変換モードで動かす欠陥を入れても素通りしてしまい検査にならない
-    // （欠陥注入 (B) で実測済み）。変換モードのクリックが editingPath に触れないことは
-    // 「変換モードのクリックは editingPath を動かさない（spec §3-2）」で別に検査している。
+    // （欠陥注入 (B) で実測済み。上の doc コメント）。
     await expect(page.getByLabel("タイトル")).toHaveCount(0);
     await expect(page.getByRole("alertdialog")).toBeHidden();
   });
