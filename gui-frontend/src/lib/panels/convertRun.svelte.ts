@@ -113,7 +113,7 @@ export function createConvertRun() {
           else unlisten = fn;
         })
         .catch((e) => {
-          toast.error(`進捗の購読に失敗しました: ${describeError(e)}`);
+          toast.error(`変換の進捗の購読に失敗しました: ${describeError(e)}`);
         });
 
       return () => {

@@ -53,6 +53,26 @@ test.describe("振り分けモード", () => {
     await expect(rows.filter({ hasText: "20261124-DSC05538.jxl" }).getByText("名前が衝突")).toBeVisible();
   });
 
+  test("header summarizes the plan", async ({ page }) => {
+    await open(page);
+    await openSort(page);
+    const center = page.locator('[data-region="center"]');
+    const header = center.locator("header");
+
+    await expect(header.getByText("5 件 · 移す 3 · 残す 2 · 上書き 1")).toBeVisible();
+    await expect(header.getByRole("button", { name: "読み直す" })).toBeEnabled();
+
+    // 前提: 受け箱のパスはインスペクターにある（無いと下の「出ない」が何も見ていない）
+    const inbox = page.locator('[data-region="right"]').getByText("/home/user/LrC", { exact: true });
+    await expect(inbox).toBeVisible();
+    await expect(center.getByText("/home/user/LrC", { exact: true })).toHaveCount(0);
+
+    // 普通に移す行の状態列は「移動」、上書きの行は「上書き」
+    const rows = list(page).getByRole("rowgroup").last().getByRole("row");
+    await expect(rows.filter({ hasText: "20261123-DSC05534.jxl" }).getByRole("cell").last()).toHaveText("移動");
+    await expect(rows.filter({ hasText: "20261124-DSC05536.jxl" }).getByRole("cell").last()).toHaveText("上書き");
+  });
+
   test("表示名が同じ写真が 2 枚あっても、一覧と結果に 2 行ずつ出る", async ({ page }) => {
     await open(page, { sortDuplicateNames: true });
     await openSort(page);

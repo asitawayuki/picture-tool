@@ -34,7 +34,8 @@ export function createSortRun() {
 
   let registered = $derived(settings !== null && settings.inbox !== null && settings.root !== null);
 
-  /** 実行できるか。移す写真が 1 枚も無いときは押させない */
+  /** 実行できるか。移す写真が 1 枚も無いときは押させない。変換の実行中は
+   *  このストアが知らないので `converting: false` で数え、App が上乗せして止める */
   let canRun = $derived(sortBlocker({ registered, running, converting: false, plan }) === null);
 
   async function refresh(): Promise<void> {
@@ -113,7 +114,7 @@ export function createSortRun() {
           else unlisten = fn;
         })
         .catch((e) => {
-          toast.error(`進捗の購読に失敗しました: ${describeError(e)}`);
+          toast.error(`振り分けの進捗の購読に失敗しました: ${describeError(e)}`);
         });
       return () => {
         disposed = true;

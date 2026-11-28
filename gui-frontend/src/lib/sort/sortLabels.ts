@@ -54,3 +54,16 @@ export function summarize(plan: SortPlan): SortSummary {
   }
   return { photos, folders: folders.size, overwrites, kept };
 }
+
+export interface ListSummary {
+  total: number;
+  move: number;
+  keep: number;
+  overwrite: number;
+}
+
+/** 一覧の上の要約（`N 件 · 移す a · 残す b · 上書き c`）の数。数え方は `summarize` と同じ */
+export function listSummary(plan: SortPlan): ListSummary {
+  const { photos, kept, overwrites } = summarize(plan);
+  return { total: plan.items.length, move: photos, keep: kept, overwrite: overwrites };
+}

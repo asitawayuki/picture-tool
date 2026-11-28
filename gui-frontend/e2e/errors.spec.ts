@@ -50,4 +50,11 @@ test.describe("エラー経路（スタブ無し）", () => {
     }
     expect(pageErrors).toEqual([]);
   });
+
+  test("変換と振り分けの進捗の購読の失敗は、別の文のトーストで 1 件ずつ出る", async ({ page }) => {
+    await page.goto("/");
+    const toasts = page.getByRole("region", { name: "通知" });
+    await expect(toasts.getByRole("alert").filter({ hasText: "変換の進捗の購読に失敗しました" })).toHaveCount(1);
+    await expect(toasts.getByRole("alert").filter({ hasText: "振り分けの進捗の購読に失敗しました" })).toHaveCount(1);
+  });
 });

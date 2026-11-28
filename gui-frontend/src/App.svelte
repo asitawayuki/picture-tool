@@ -665,7 +665,6 @@
     {:else if mode === "sort"}
       <SortList
         plan={sort.plan}
-        inbox={sort.settings?.inbox ?? null}
         registered={sort.registered}
         loading={sort.loading}
         error={sort.planError}
