@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Button from "../ui/Button.svelte";
-  import Card from "../ui/Card.svelte";
+  import Section from "../ui/Section.svelte";
   import SegmentedButton from "../ui/SegmentedButton.svelte";
   import Select from "../ui/Select.svelte";
   import Slider from "../ui/Slider.svelte";
@@ -10,7 +10,7 @@
   import BlockerLine from "./BlockerLine.svelte";
   import type { Blocker } from "./blockers";
   import { describeError, toast } from "../toasts.svelte";
-  import type { DisplayItems, ExifPosition, ExifFrameConfig, FontInfo } from "../types";
+  import type { DisplayItems, ProcessingConfig, ExifPosition, ExifFrameConfig, FontInfo } from "../types";
 
   interface Props {
     config: ExifFrameConfig;
@@ -21,12 +21,12 @@
     /** 「保存」が押せない理由。null なら押せる（App の `frameBlocker`） */
     blocker: Blocker | null;
     canDelete: boolean;
-    /** 見本にしている写真のファイル名。未選択なら null */
-    sampleName: string | null;
+    /** 変換モード（値は変換と共有。pad 以外ではフレームは出力されない。spec §5-3 / F8） */
+    convertMode: ProcessingConfig["mode"];
+    /** 変換モードを pad にする（注記のボタン） */
+    onUsePad: () => void;
     onSave: () => void;
     onDelete: () => void;
-    /** 見本写真を選び直す（spec §5-3「選び直しはパネル内のボタンから」） */
-    onPickSample: () => void;
   }
 
   let {
@@ -36,10 +36,10 @@
     isRenamed,
     blocker,
     canDelete,
-    sampleName,
+    convertMode,
+    onUsePad,
     onSave,
     onDelete,
-    onPickSample,
   }: Props = $props();
 
   /**
@@ -87,20 +87,16 @@
 
 <div class="panel">
   <div class="scroll">
-    <!-- トップバーのタブとして常時見えるようになるため、
-         crop / quality しか使わない利用者への注記を出す（spec §5-3） -->
-    <p class="note">Exif フレームは pad モードでのみ出力されます。</p>
+    <!-- 変換モードが pad 以外だとフレームは出力されない（spec §5-3 / F8）。
+         値は変換モードと共有なので、ここから直接 pad にできる -->
+    {#if convertMode !== "pad"}
+      <div class="note">
+        <p>変換モードが {convertMode === "crop" ? "Crop" : "Quality"} のため、フレームは出力されません</p>
+        <Button variant="outlined" onclick={onUsePad}>Pad にする</Button>
+      </div>
+    {/if}
 
-    <!-- 見本写真の出所は focusedPath（spec §3-2 / §5-3）。フレームモードには
-         グリッドが無いので、選び直しの導線をパネル内に置く。押すと変換モードへ移る -->
-    <Card level={1} title="見本写真">
-      <p class="sample">{sampleName ?? "未選択"}</p>
-      <Button variant="outlined" onclick={onPickSample}>
-        {sampleName ? "別の写真を選ぶ" : "写真を選ぶ"}
-      </Button>
-    </Card>
-
-    <Card level={1} title="背景色">
+    <Section id="frame.background" title="背景色（変換と共通）">
       <!-- 値は変換設定と同じ config.bg_color。置き場所が 2 つあるだけ（spec §5-3） -->
       <SegmentedButton
         bind:value={bgColor}
@@ -110,13 +106,13 @@
           { value: "black", label: "黒" },
         ]}
       />
-    </Card>
+    </Section>
 
-    <Card level={1} title="配置位置">
+    <Section id="frame.position" title="配置">
       <SegmentedButton bind:value={config.position} label="配置位置" options={POSITIONS} />
-    </Card>
+    </Section>
 
-    <Card level={1} title="表示項目">
+    <Section id="frame.items" title="表示項目">
       <div class="chips" role="group" aria-label="表示項目">
         {#each ITEMS as item (item.key)}
           <button
@@ -128,9 +124,9 @@
           >{item.label}</button>
         {/each}
       </div>
-    </Card>
+    </Section>
 
-    <Card level={1} title="フォント">
+    <Section id="frame.font" title="フォント">
       <!-- 値は config.font.font_path が唯一の持ち主。ローカルの $state に写して
            $effect で書き戻す形にしてはならない ── 初期化は 1 回きりなので、
            プリセットを切り替えても前のフォントを表示し続け、さらに一度触ると
@@ -166,11 +162,11 @@
           format={(v) => (v * 100).toFixed(1)}
         />
       </div>
-    </Card>
+    </Section>
 
-    <Card level={1} title="カスタムテキスト">
+    <Section id="frame.customText" title="カスタムテキスト">
       <TextField bind:value={config.custom_text} label="テキスト" placeholder="@username" />
-    </Card>
+    </Section>
   </div>
 
   <div class="action">
@@ -221,21 +217,19 @@
   }
 
   .note {
-    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
     padding: var(--space-2) var(--space-3);
     border-radius: var(--md-sys-shape-corner-sm);
-    background: var(--md-sys-color-primary-container);
-    color: var(--md-sys-color-on-primary-container);
+    border-left: 3px solid var(--md-sys-color-caution);
+    background: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-on-surface);
     font: var(--md-sys-typescale-body-sm);
   }
 
-  .sample {
-    margin: 0 0 var(--space-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font: var(--md-sys-typescale-body-sm);
-    color: var(--md-sys-color-on-surface-variant);
+  .note p {
+    margin: 0;
   }
 
   .chips {

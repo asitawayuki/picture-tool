@@ -137,6 +137,33 @@ test.describe("スクロール性能（spec §7-2）", () => {
     expect(result.jankRatio).toBe(0);
   });
 
+  test("3,000 枚・フレームモードで見本ストリップを端から端までスクロールしたとき（spec §7-2b）", async ({ page }) => {
+    // ストリップは仮想化していない。合格条件（32ms 超のフレームが 0）を満たさなくなったら仮想化を入れる
+    // （値は計画の実施メモ Task 9）
+    await openPhotos(page, 3000);
+    await page.getByRole("listbox", { name: "写真" }).getByRole("option").first().click();
+    await page.getByRole("navigation", { name: "モード" }).getByRole("button", { name: "フレーム" }).click();
+    const strip = page.getByLabel("見本の写真");
+    await expect(strip).toBeVisible();
+    // 前提条件: 枚数分の枠が DOM にあり（仮想化していない状態を測る）、横に長く溢れている
+    expect(await strip.getByRole("button", { name: /枚目/ }).count()).toBe(3000);
+    const overflow = await strip.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeGreaterThan(10_000);
+
+    const runs = [];
+    for (let i = 0; i < RUNS; i++) {
+      runs.push(await measureScroll(page, '[aria-label="見本の写真"]', 6000, "x"));
+    }
+    // 前提条件: 実際に端まで動いた
+    expect(await strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(overflow * 0.9);
+    const result = {
+      p95: median(runs.map((r) => r.p95)),
+      jankRatio: median(runs.map((r) => r.jankRatio)),
+    };
+    console.log(JSON.stringify({ scale: "3000+frame-strip-scroll", runs, ...result }, null, 2));
+    expect(result.jankRatio).toBe(0);
+  });
+
   test("解像度を変えて往復してもキャッシュが上限を超えない（spec §4-2）", async ({
     page,
   }) => {

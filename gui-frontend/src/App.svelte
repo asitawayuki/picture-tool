@@ -73,6 +73,12 @@
 
   // 最後にクリックした 1 枚。フレームの見本写真の出所（spec §3-2）
   let focusedPath = $state<string | null>(null);
+  /**
+   * フレームの見本の写真（spec §5-3）。`focusedPath` と分けてある ── ストリップで動かしても
+   * 情報のグリッドの太枠（`focusedPath` で決まる）が編集中の写真とずれない。
+   * 書くのはハンドラーの中だけ（`applyModeChange`・`loadFolder`・`refreshFolder`・ストリップの選択。D-11）
+   */
+  let samplePath = $state<string | null>(null);
 
   // メタデータの編集対象。未保存ガードはこれの変更にだけ掛かる。
   let editingPath = $state<string | null>(null);
@@ -381,6 +387,7 @@
     pendingReveal = null;
     // フォルダーを変えたら最後に触った写真・編集対象は無効
     focusedPath = null;
+    samplePath = null;
     editingPath = null;
     // 選択は常に現在のフォルダー内に閉じる。SelectionList を廃止したので
     // 画面外の選択を可視化・解除する窓口がもう無い（spec §3-2 / §5-1）
@@ -431,6 +438,7 @@
         if (!present.has(path)) selectedPaths.delete(path);
       }
       if (focusedPath !== null && !present.has(focusedPath)) focusedPath = null;
+      if (samplePath !== null && !present.has(samplePath)) samplePath = null;
       if (editingPath !== null && !present.has(editingPath)) editingPath = null;
       // 出していた写真が消えたときだけ一覧へ戻す（絞り込みで外れただけなら出し続ける。spec §2-1）
       if (shownRemoved) viewMode = "grid";
@@ -533,6 +541,8 @@
     // `viewMode` に触れない ── 変換 → フレーム → 変換と往復すると 1 枚表示に戻る（spec §2）
     if ((next === "convert" || next === "metadata") && loupePath === null) viewMode = "grid";
     // 下書きはモードを跨いで保つ。null のときだけ、いま選ばれているプリセットから起こす
+    // フレームへ入ったら、最後に触った写真があれば見本をそれに合わせる（spec §5-3）
+    if (next === "frame" && focusedPath !== null) samplePath = focusedPath;
     if (next === "frame" && frame.draft === null) {
       frame.select(presets.selectedName);
     }
@@ -645,7 +655,12 @@
       <FramePreview
         config={frame.draft}
         bgColor={convert.config.bg_color}
-        imagePath={focusedPath}
+        imagePath={samplePath}
+        folderOpen={currentFolder !== ""}
+        images={visibleImages}
+        thumbnailFor={thumbnails.get}
+        onRequestThumbnail={thumbnails.request}
+        onPickSample={(path) => (samplePath = path)}
       />
     {:else if mode === "sort"}
       <SortList
@@ -790,10 +805,10 @@
           isRenamed={frame.isRenamed}
           blocker={frameBlock}
           canDelete={frame.canDelete}
-          sampleName={images.find((img) => img.path === focusedPath)?.name ?? null}
+          convertMode={convert.config.mode}
+          onUsePad={() => (convert.config.mode = "pad")}
           onSave={() => void frame.save()}
           onDelete={() => frame.remove(frame.editingName)}
-          onPickSample={() => handleModeChange("convert")}
         />
       {/if}
     {/if}

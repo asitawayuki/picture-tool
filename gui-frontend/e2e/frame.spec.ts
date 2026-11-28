@@ -29,12 +29,135 @@ test.describe("フレームモード", () => {
     await enterFrameMode(page);
   });
 
-  test("pad モード限定の注記が出る（spec §5-3）", async ({ page }) => {
+  test("pad note follows the convert mode (F8)", async ({ page }) => {
+    const modes = page.getByRole("navigation", { name: "モード" });
+    const right = page.locator('[data-region="right"]');
+    const cropNote = right.getByText("変換モードが Crop のため、フレームは出力されません");
+    // 前提条件: 変換モードの初期値 crop では注記が出ている（出ない状態の検査の前に、出る状態を見る）
+    await expect(cropNote).toBeVisible();
+    await expect(right.getByRole("button", { name: "Pad にする" })).toBeVisible();
+
+    await right.getByRole("button", { name: "Pad にする" }).click();
+    await expect(cropNote).toHaveCount(0);
+    await expect(right.getByRole("button", { name: "Pad にする" })).toHaveCount(0);
+
+    // 値は変換モードと共有なので、戻ると Pad が選ばれている
+    await modes.getByRole("button", { name: "変換" }).click();
+    await expect(page.getByRole("radio", { name: "Pad" })).toBeChecked();
+
+    // quality では Quality の文で出る。pad に戻すとまた出ない
+    await selectSegment(page, "Quality");
+    await modes.getByRole("button", { name: "フレーム" }).click();
     await expect(
-      page.getByText("Exif フレームは pad モードでのみ出力されます。")
+      right.getByText("変換モードが Quality のため、フレームは出力されません")
     ).toBeVisible();
+    await modes.getByRole("button", { name: "変換" }).click();
+    await selectSegment(page, "Pad");
+    await modes.getByRole("button", { name: "フレーム" }).click();
+    await expect(right.getByText(/変換モードが .+ のため/)).toHaveCount(0);
+    await expect(right.getByRole("button", { name: "Pad にする" })).toHaveCount(0);
   });
 
+  test("rename via the pencil button (F14)", async ({ page }) => {
+    const left = page.locator('[data-region="left"]');
+    // 同梱の default: 前提条件として一覧が描かれていて、ほかの項目の ✎ は出ている
+    await page.getByRole("button", { name: "新規プリセット" }).click();
+    await page.getByRole("button", { name: "新規保存" }).click();
+    await expect(left.getByRole("button", { name: "preset-1", exact: true })).toBeVisible();
+    await expect(left.getByRole("button", { name: "default", exact: true })).toBeVisible();
+    await expect(left.getByRole("button", { name: "preset-1 の名前を変更" })).toBeVisible();
+    await expect(left.getByRole("button", { name: "default の名前を変更" })).toHaveCount(0);
+    await expect(left.getByRole("button", { name: "default を削除" })).toHaveCount(0);
+    // 左下の注記は無い（前提条件は上の「一覧が描かれている」）
+    await expect(page.getByText("ダブルクリックで改名できます")).toHaveCount(0);
+
+    await left.getByRole("button", { name: "preset-1 の名前を変更" }).click();
+    const rename = page.getByRole("textbox", { name: "プリセット名" });
+    await rename.fill("夜景");
+    await rename.press("Enter");
+    await page.getByRole("button", { name: "名前を変えて保存" }).click();
+
+    // 改名であって複製ではない
+    await expect(left.getByRole("button", { name: "夜景", exact: true })).toBeVisible();
+    await expect(left.getByRole("button", { name: "preset-1", exact: true })).toHaveCount(0);
+  });
+
+  test("double click still renames", async ({ page }) => {
+    await page.getByRole("button", { name: "新規プリセット" }).click();
+    await page.getByRole("button", { name: "新規保存" }).click();
+    const item = page.locator('[data-region="left"]').getByRole("button", { name: "preset-1", exact: true });
+    await expect(item).toBeVisible();
+    await item.dblclick();
+    await expect(page.getByRole("textbox", { name: "プリセット名" })).toBeVisible();
+  });
+
+  test("inspector headings: background is separate from the preset list", async ({ page }) => {
+    const right = page.locator('[data-region="right"]');
+    for (const name of ["背景色（変換と共通）", "配置", "表示項目", "フォント", "カスタムテキスト"]) {
+      await expect(right.getByRole("heading", { name })).toBeVisible();
+    }
+    // プリセットの見出しは左。背景色は右にだけある
+    await expect(
+      page.locator('[data-region="left"]').getByRole("heading", { name: "背景色（変換と共通）" })
+    ).toHaveCount(0);
+  });
+
+  for (const viewport of [
+    { width: 1440, height: 800 },
+    { width: 1300, height: 1000 },
+  ]) {
+    test(`preview fills the center at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
+      await page.setViewportSize(viewport);
+      const img = page.getByRole("img", { name: "Exif フレームのプレビュー" });
+      await expect(img).toBeVisible();
+      const stage = page.locator("[data-frame-stage]");
+      // 縦横比が絵のものに合うまで待つ（load 後に更新される）
+      await expect
+        .poll(async () =>
+          img.evaluate((el: HTMLImageElement) => {
+            const r = el.getBoundingClientRect();
+            return Math.abs(r.width / r.height - el.naturalWidth / el.naturalHeight) < 0.01;
+          })
+        )
+        .toBe(true);
+      const [i, st] = await Promise.all([
+        img.evaluate((el) => el.getBoundingClientRect().toJSON()),
+        stage.evaluate((el) => el.getBoundingClientRect().toJSON()),
+      ]);
+      // 前提条件: 領域が 400px の絵より大きい（等倍のままでも収まる広さなら「一杯」を見ていない）
+      expect(st.width).toBeGreaterThan(500);
+      // 中に収まり、幅か高さが内寸と 2px 以内で一致する
+      expect(i.width).toBeLessThanOrEqual(st.width + 1);
+      expect(i.height).toBeLessThanOrEqual(st.height + 1);
+      expect(Math.min(Math.abs(i.width - st.width), Math.abs(i.height - st.height))).toBeLessThanOrEqual(2);
+      await page.screenshot({
+        animations: "disabled",
+        path: testInfo.outputPath(`frame-${viewport.width}x${viewport.height}.png`),
+      });
+    });
+  }
+
+  test("sample strip changes only the sample", async ({ page }) => {
+    const requests = () =>
+      page.evaluate(() => ((window as any).__framePreviewRequests ?? []).map((r: any) => r.path));
+    const lastRequest = async () => (await requests()).at(-1);
+    // 前提条件: ストリップを押す前の要求は元の写真（enterFrameMode が選んだ 1 枚目）
+    await expect.poll(lastRequest).toBe("/photos/0.jpg");
+
+    await page.getByRole("button", { name: "6 枚目 photo-0005.jpg" }).click();
+    await expect.poll(lastRequest).toBe("/photos/5.jpg");
+
+    // 情報へ移ってもグリッドの太枠は元の写真のまま
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "情報" })
+      .click();
+    const grid = page.getByRole("listbox", { name: "写真" });
+    await expect(grid.getByRole("option").first()).toBeVisible();
+    const selected = grid.getByRole("option", { selected: true });
+    await expect(selected).toHaveCount(1);
+    await expect(selected).toHaveAccessibleName(/photo-0000/);
+  });
   test("背景色は変換設定と同じ値を指す（spec §5-3）", async ({ page }) => {
     // 前提条件: フレームパネルの背景色は初期状態で「白」。ここが最初から黒だと
     // 「黒になった」は何も検出しない
@@ -166,6 +289,69 @@ test.describe("フレームモード", () => {
     // 前提条件: 保存が実際に通ったこと（default への保存。通らなければ「復活しない」は自明）
     await expect(page.getByText("プリセット「default」を保存しました")).toBeVisible();
     await expect(page.getByRole("button", { name: "preset-1", exact: true })).toHaveCount(0);
+  });
+});
+
+test.describe("フレームの見本（フォルダーの状態）", () => {
+  const modes = (page: Page) => page.getByRole("navigation", { name: "モード" });
+
+  test.beforeEach(async ({ page }) => {
+    await installTauriStub(page, { imageCount: 12 });
+    await clearStorageOnce(page);
+    await page.goto("/");
+  });
+
+  test("entering frame adopts the last touched photo", async ({ page }) => {
+    await page.getByRole("button", { name: "photos", exact: false }).first().click();
+    const options = page.getByRole("listbox", { name: "写真" }).getByRole("option");
+    await options.nth(0).click();
+    await options.nth(2).click();
+    await modes(page).getByRole("button", { name: "フレーム" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => ((window as any).__framePreviewRequests ?? []).at(-1)?.path)
+      )
+      .toBe("/photos/2.jpg");
+    await expect(page.getByRole("button", { name: "3 枚目 photo-0002.jpg" })).toHaveAttribute(
+      "aria-current",
+      "true"
+    );
+  });
+
+  test("changing folder drops the sample", async ({ page }) => {
+    await page.getByRole("button", { name: "photos", exact: false }).first().click();
+    await page.getByRole("listbox", { name: "写真" }).getByRole("option").first().click();
+    await modes(page).getByRole("button", { name: "フレーム" }).click();
+    await page.getByRole("button", { name: "6 枚目 photo-0005.jpg" }).click();
+    const requests = () =>
+      page.evaluate(() => ((window as any).__framePreviewRequests ?? []).map((r: any) => r.path));
+    // 前提条件: 旧フォルダーの写真で要求が出ていた
+    await expect.poll(async () => (await requests()).at(-1)).toBe("/photos/5.jpg");
+
+    await modes(page).getByRole("button", { name: "変換" }).click();
+    await page.getByRole("button", { name: "archive", exact: false }).first().click();
+    await expect(page.getByRole("listbox", { name: "写真" }).getByRole("option").first()).toBeVisible();
+    const before = (await requests()).length;
+    await modes(page).getByRole("button", { name: "フレーム" }).click();
+
+    await expect(page.getByText("下のストリップから見本の写真を選んでください")).toBeVisible();
+    // 要求は 300ms の debounce の後に出る。その先まで待って、増えていないことを見る
+    await page.waitForTimeout(800);
+    expect(await requests()).toHaveLength(before);
+  });
+
+  test("no folder message", async ({ page }) => {
+    await modes(page).getByRole("button", { name: "フレーム" }).click();
+    await expect(page.getByText("変換か情報でフォルダーを開くと、見本を選べます")).toBeVisible();
+    await expect(page.getByLabel("見本の写真")).toHaveCount(0);
+
+    // フォルダーを開いた後は、見本が無いだけの文言に変わり、ストリップが出る
+    await modes(page).getByRole("button", { name: "変換" }).click();
+    await page.getByRole("button", { name: "photos", exact: false }).first().click();
+    await expect(page.getByRole("listbox", { name: "写真" }).getByRole("option").first()).toBeVisible();
+    await modes(page).getByRole("button", { name: "フレーム" }).click();
+    await expect(page.getByText("下のストリップから見本の写真を選んでください")).toBeVisible();
+    await expect(page.getByLabel("見本の写真")).toBeVisible();
   });
 });
 

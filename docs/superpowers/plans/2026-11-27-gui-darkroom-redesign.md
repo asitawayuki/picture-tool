@@ -1174,3 +1174,37 @@ CPU の EPP は `balance_performance`）。測り方は `e2e/scroll.spec.ts` の
 - （修正 1 回目）`refreshFolder` の一覧へ戻す判定を「読み直しの後の `loupePath` が null」から「読み直しの前の `loupePath` が
   一覧から消えた」に替えた。前者は、読み直しを待つ間にフレームへ移ると（モードとして出す写真が無いので）写真が残っていても
   一覧へ落ちる。e2e `loupe survives a trip through frame while the folder reloads` で見る
+
+### Task 9: フレームの画面（✎・見本ストリップ・pad の注記・見出し）
+
+#### §7-2b の 2 つ目（3,000 枚・フレームモードで見本ストリップを端から端までスクロール）
+
+計測: 2026-11-28、`vite dev` + Playwright（Chromium）、viewport 1440×800、`e2e/stub.ts` のスタブ（3,000 枚）。
+電源は `tuned-adm active` = `balanced`（計測の前に確認。Task 7 と同じ機体・同じ設定）。測り方は `e2e/scroll.spec.ts` の
+「3,000 枚・フレームモードで見本ストリップを端から端までスクロールしたとき」: ストリップ（`aria-label="見本の写真"`）の
+`scrollLeft` を 6 秒かけて 0 から端まで rAF ごとに等量ずつ進め、rAF 間隔を取る（`scrollPerf.ts` の `measureScroll` に横軸の引数を足した）。
+前提条件として枠が 3,000 個 DOM にあること（仮想化していない）、横に 10,000px 超溢れていること、測った後に `scrollLeft` が
+溢れ幅の 90% を超えていることを見ている。なお `FilmStrip` が要求するサムネイルは現在位置の前後 20 枚だけなので、
+スクロールで通り過ぎる枠は画像なしの枠（DOM の数と配置の負荷を測っている）。
+
+| 回 | 実行 | p95 (ms) | 32ms 超の割合 | フレーム数 |
+|---|---|---|---|---|
+| 1 | scroll.spec だけ | 16.799999999999955 | 0 | 360 |
+| 2 | scroll.spec だけ | 16.799999999999272 | 0 | 360 |
+| 3 | scroll.spec だけ | 16.799999999999272 | 0 | 360 |
+| 中央値 | scroll.spec だけ | 16.799999999999272 | 0 | — |
+| 1 | 全件 e2e の中 | 16.799999999999727 | 0 | 360 |
+| 2 | 全件 e2e の中 | 16.700000000000728 | 0 | 360 |
+| 3 | 全件 e2e の中 | 16.799999999999272 | 0 | 360 |
+| 中央値 | 全件 e2e の中 | 16.799999999999272 | 0 | — |
+
+32ms 超のフレームの割合は全回で 0。合格条件を満たすので `FilmStrip` は仮想化していない。同じ回の 1 枚表示（Task 7）の
+計測も 0 のまま（16.7 / 16.8 / 16.7）。
+
+#### 決めたこと
+
+- `FramePreview` の絵は `container-type: size` の領域の内寸から `min(100cqw, 100cqh * 縦横比)` で幅を決める
+  （縦横比は `onload` の `naturalWidth / naturalHeight`）。`max-width/max-height: 100%` だと 400px の絵が拡大されず「一杯」にならない
+- pad の注記の面は `surface-container-high` ＋ 左に `caution` の線にした（`primary-container` だと暗いテーマで彩度の高い面になる。
+  spec の反目標）
+- `FramePanel` の `convertMode` の型は `ProcessingConfig["mode"]`（`ConvertMode` という型は無い）

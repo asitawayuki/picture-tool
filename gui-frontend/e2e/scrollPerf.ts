@@ -17,15 +17,21 @@ export interface ScrollSample {
 export async function measureScroll(
   page: Page,
   selector: string,
-  durationMs = 6000
+  durationMs = 6000,
+  axis: "y" | "x" = "y"
 ): Promise<ScrollSample> {
   return page.evaluate(
-    async ({ selector, durationMs }) => {
+    async ({ selector, durationMs, axis }) => {
       const el = document.querySelector<HTMLElement>(selector)!;
-      el.scrollTop = 0;
+      // 横軸（フレームの見本ストリップ）は scrollLeft を動かす
+      const horizontal = axis === "x";
+      if (horizontal) el.scrollLeft = 0;
+      else el.scrollTop = 0;
       await new Promise((r) => requestAnimationFrame(() => r(null)));
 
-      const distance = el.scrollHeight - el.clientHeight;
+      const distance = horizontal
+        ? el.scrollWidth - el.clientWidth
+        : el.scrollHeight - el.clientHeight;
       const intervals: number[] = [];
       let last = performance.now();
       const start = last;
@@ -39,7 +45,9 @@ export async function measureScroll(
             resolve();
             return;
           }
-          el.scrollTop = (distance * elapsed) / durationMs;
+          const position = (distance * elapsed) / durationMs;
+          if (horizontal) el.scrollLeft = position;
+          else el.scrollTop = position;
           requestAnimationFrame(tick);
         }
         requestAnimationFrame(tick);
@@ -51,7 +59,7 @@ export async function measureScroll(
       const janky = samples.filter((v) => v > 32).length;
       return { p95, jankRatio: janky / samples.length, frames: samples.length };
     },
-    { selector, durationMs }
+    { selector, durationMs, axis }
   );
 }
 
