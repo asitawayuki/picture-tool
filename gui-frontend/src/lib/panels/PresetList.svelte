@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tooltip } from "../ui/tooltip";
   import IconButton from "../ui/IconButton.svelte";
   import type { ExifFrameConfig } from "../types";
   import { BUNDLED_PRESET_NAME } from "./frameDraft.svelte";
@@ -73,7 +74,7 @@
             {preset.name}
           </button>
           {#if preset.name === unsavedName}
-            <span class="unsaved-mark" role="img" aria-label="未保存" title="未保存の変更があります">●</span>
+            <span class="unsaved-mark" role="img" aria-label="未保存" use:tooltip={"未保存の変更があります"}>●</span>
           {/if}
           {#if preset.name !== BUNDLED_PRESET_NAME}
             <IconButton

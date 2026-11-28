@@ -84,6 +84,8 @@ export interface StubOptions {
   holdWrite?: boolean;
   /** `list_images` を `window.__releaseHeld()` が呼ばれるまで返さない（フォルダーの読み込み中の画面を検査する） */
   holdList?: boolean;
+  /** `list_images` を必ず失敗させる（フォルダーを開けなかったときの画面の検査用） */
+  failList?: boolean;
   /** 最初の `list_presets` を `window.__releaseHeld()` が呼ばれるまで返さない（一覧の読み込み前にフレームへ入る検査用） */
   holdPresets?: boolean;
   /** `save_preset` を必ず失敗させる（保存して移動の失敗経路の検査用） */
@@ -120,6 +122,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       holdProcess: boolean;
       holdWrite: boolean;
       holdList: boolean;
+      failList: boolean;
       holdPresets: boolean;
       failSavePreset: boolean;
       pngIndexes: number[];
@@ -140,6 +143,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       holdProcess,
       holdWrite,
       holdList,
+      failList,
       holdPresets,
       failSavePreset,
       pngIndexes,
@@ -347,6 +351,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       ],
       list_images: async (a) => {
         if (holdList) await hold();
+        if (failList) throw new Error("permission denied");
         return imagesFor(a.path ?? "/photos");
       },
       // 取得の記録を残す。サムネイルは「出ている」だけでは検査にならず、
@@ -518,6 +523,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       holdProcess: options.holdProcess ?? false,
       holdWrite: options.holdWrite ?? false,
       holdList: options.holdList ?? false,
+      failList: options.failList ?? false,
       holdPresets: options.holdPresets ?? false,
       failSavePreset: options.failSavePreset ?? false,
       pngIndexes: options.pngIndexes ?? [],

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { clearStorageOnce, installTauriStub } from "./stub";
 
 /**
  * スタブ無しで開く。Tauri の外では `window.__TAURI_INTERNALS__` が無く、
@@ -56,5 +57,20 @@ test.describe("エラー経路（スタブ無し）", () => {
     const toasts = page.getByRole("region", { name: "通知" });
     await expect(toasts.getByRole("alert").filter({ hasText: "変換の進捗の購読に失敗しました" })).toHaveCount(1);
     await expect(toasts.getByRole("alert").filter({ hasText: "振り分けの進捗の購読に失敗しました" })).toHaveCount(1);
+  });
+
+  test("フォルダーを開けなかったら、0 枚とは言わず開けなかったと出し続ける", async ({ page }) => {
+    await installTauriStub(page, { imageCount: 12, failList: true });
+    await clearStorageOnce(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "photos", exact: false }).first().click();
+
+    const center = page.locator('[data-region="center"]');
+    // 前提条件: 読み込みは試みられて失敗した（トーストが出ている）
+    const toasts = page.getByRole("region", { name: "通知" });
+    await expect(toasts.getByRole("alert").filter({ hasText: "フォルダーを開けませんでした" })).toBeVisible();
+    // トーストが消えた後も中央に残る
+    await expect(center.getByText("フォルダーを開けませんでした", { exact: true })).toBeVisible();
+    await expect(center.getByText("このフォルダーには写真がありません")).toHaveCount(0);
   });
 });

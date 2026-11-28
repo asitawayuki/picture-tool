@@ -87,6 +87,25 @@ test.describe("1 枚表示（spec §2）", () => {
     await expect(grid).toBeVisible();
   });
 
+  test("Enter, Esc, then an arrow moves the grid focus (focus returns to the tile)", async ({ page }) => {
+    await openPhotos(page, 12);
+    const grid = gridOf(page);
+    const loupe = loupeOf(page);
+    await grid.getByRole("option").first().click();
+    await page.keyboard.press("Enter");
+    await expect(loupe).toBeVisible();
+    // 前提条件: フォーカスは 1 枚表示の本体の中（Esc を受ける側）
+    expect(await loupe.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+
+    await page.keyboard.press("Escape");
+    await expect(loupe).toHaveCount(0);
+    // 戻した写真のタイルがフォーカスを持つ（body に落ちていない）
+    await expect(grid.locator('[aria-posinset="1"]')).toBeFocused();
+
+    await page.keyboard.press("ArrowRight");
+    await expect(grid.locator('[aria-posinset="2"]')).toBeFocused();
+  });
+
   test("zoom first, then exit", async ({ page }) => {
     await openPhotos(page, 12);
     await gridOf(page).getByRole("option").first().dblclick();

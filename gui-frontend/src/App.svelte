@@ -121,6 +121,8 @@
    */
   let viewMode = $state<"grid" | "loupe">("grid");
   /** 1 枚表示から一覧へ戻ったときに可視範囲へ入れる写真。PhotoGrid が幅を測れてから一度だけ使う（spec §2-4） */
+  /** 直近の読み込みが失敗した。次の読み込みの開始で下ろす（0 枚と言い違えない） */
+  let loadFailed = $state(false);
   let pendingReveal = $state<string | null>(null);
   /** `revealPath` を呼ぶための PhotoGrid インスタンス（Step 6b） */
   let grid = $state<ReturnType<typeof PhotoGrid> | undefined>();
@@ -396,6 +398,7 @@
     // 押した写真が新しいフォルダーの選択・編集対象として持ち越される
     images = [];
     loadingFolder = true;
+    loadFailed = false;
     // 初回 1 画面分の目安。正確な可視枚数は PhotoGrid が出すが、
     // ここでは「上から順に流す枚数」の見積もりで足りる
     thumbnails.resetForFolder(30);
@@ -409,6 +412,7 @@
       if (token !== listImagesToken) return;
       images = [];
       loadingFolder = false;
+      loadFailed = true;
       toast.error(`フォルダーを開けませんでした: ${describeError(e)}`);
     }
   }
@@ -700,6 +704,8 @@
           />
         {:else if loadingFolder}
           <!-- 応答待ちの間は何も出さない（0 枚と言い切れない） -->
+        {:else if loadFailed}
+          <CenterEmpty title="フォルダーを開けませんでした" />
         {:else if images.length === 0}
           <CenterEmpty title="このフォルダーには写真がありません" />
         {:else if showLoupe && loupeImage !== null}

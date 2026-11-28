@@ -101,7 +101,18 @@
     const path = pendingReveal;
     if (path === null || containerWidth <= 0 || viewportHeight <= 0) return;
     untrack(onRevealDone);
-    void tick().then(() => revealPath(path));
+    void tick().then(async () => {
+      revealPath(path);
+      // reveal で描き直されたタイルへ、フォーカスが行き場を失っていたら戻す。
+      // 1 枚表示の本体にあったフォーカスは、それが消えた時点で body へ落ちている。
+      // 他の要素が持っているなら奪わない
+      await tick();
+      const active = document.activeElement;
+      if (active !== null && active !== document.body) return;
+      scroller
+        ?.querySelector<HTMLElement>(`[data-index="${rovingIndex}"]`)
+        ?.focus({ preventScroll: true });
+    });
   });
 
   let metrics = $derived(
