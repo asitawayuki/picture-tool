@@ -10,7 +10,7 @@
 
 | ドキュメント | 内容 |
 |---|---|
-| [specs/2026-11-27-gui-darkroom-redesign-design.md](superpowers/specs/2026-11-27-gui-darkroom-redesign-design.md) | **GUI 暗室リデザイン**（設計。実装前）。GUI 点検の指摘 F1〜F17 の解消と、上部タブ・無彩色の暗い面・開閉できる見出しのインスペクターへの作り直し。一覧 ⇄ 1 枚の切り替え（全画面モーダルの廃止）、押せない理由の表示、フレームの未保存ガード、プレビュー拡大（Rust の定数 1 つ）。**GUI デザイン刷新 spec の一部の決定を置き換える**（本 spec §0 の表）。モックは同名の `-mockup.html` |
+| [specs/2026-11-27-gui-darkroom-redesign-design.md](superpowers/specs/2026-11-27-gui-darkroom-redesign-design.md) | **GUI 暗室リデザイン**（設計。実装済み。WebKitGTK 実機での目視は利用者の確認待ち）。GUI 点検の指摘 F1〜F17 の解消と、上部タブ・無彩色の暗い面・開閉できる見出しのインスペクターへの作り直し。一覧 ⇄ 1 枚の切り替え（全画面モーダルの廃止）、押せない理由の表示、フレームの未保存ガード、プレビュー拡大（Rust の定数 1 つ）。**GUI デザイン刷新 spec の一部の決定を置き換える**（本 spec §0 の表）。モックは同名の `-mockup.html` |
 | [specs/2026-11-25-sort-by-date-design.md](superpowers/specs/2026-11-25-sort-by-date-design.md) | **撮影日での振り分け**（設計。実装済み。Windows 実機での確認は依頼中）。受け箱の JPEG XL を撮影日（区切り時刻つき）の `yymmdd` フォルダーへ移し、配布用の JPEG を `jpeg/` に置く（LrC が書き出した同名の JPEG があれば移すだけ、無ければフル解像度・SDR で作る）。上書きした古い版はゴミ箱へ。GUI の振り分けモードと CLI。対の JPEG が無い HDR の JXL を受け箱に残すこと（実物は HDR でなく、変換は作らない）、上書きの確認、移動の順序、起動をまたぐ登録の信頼境界を持つ |
 | [specs/2026-10-28-jpeg-encode-memory-design.md](superpowers/specs/2026-10-28-jpeg-encode-memory-design.md) | **JPEG 書き出しのメモリ削減**。`jpeg-encoder` 0.7.1 を `jpeg/` に取り込み、帯ごとにシンボル列を作って全画像の行バッファと係数ブロックを持たない形に改造（出力は上流とバイト単位で同じ）。シンボル列の上限と 2 パス・出力を塊で持つこと・pad でキャンバスを作らないこと・見積もりの式の置き換えを持つ |
 | [specs/2026-10-28-memory-budget-design.md](superpowers/specs/2026-10-28-memory-budget-design.md) | **メモリ予算**。画像を開く処理はすべて、開く前に 1 枚のピーク見積もりをプロセス共通の予算（物理メモリの 1/2）から借りる。予算を超える 1 枚は単独で、上限（3/4）を超える 1 枚は失敗に。到着順の待ち・一括変換の専用プール・JPEG XL の作業領域の上限を見積もりから導くこと。各形式のピーク RSS の実測値を持つ |
@@ -29,6 +29,7 @@
 
 | ドキュメント | 内容 |
 |---|---|
+| [plans/2026-11-27-gui-darkroom-redesign.md](superpowers/plans/2026-11-27-gui-darkroom-redesign.md) | **GUI 暗室リデザイン**の実装計画（全 12 タスク。実装済み。WebKitGTK での目視は未確認）。spec を実装者の目で読んで決めたこと（D-1〜D-18）を持つ。実施メモに、グリッドヘッダーの畳みの閾値と既定幅の実測（Task 6。部品ごとの実幅/自然幅）・1 枚表示とフレームの見本ストリップの重さ（Task 7・9。§7-2b）・プレビューの長辺 400 / 800 / 1024 の所要時間とメモリ（Task 10。§6）・WebKitGTK で見る点の一覧と、spec §8 の F1〜F17・§7 の各項目の照合表（Task 12。未確認の行を分けて載せる）がある |
 | [plans/2026-11-25-sort-by-date.md](superpowers/plans/2026-11-25-sort-by-date.md) | **撮影日での振り分け**の実装計画（全 11 タスク。実装済み）。最初のタスクは実物の LrC の JPEG XL の確認で、結果しだいで spec に戻る関門。spec を実装者の目で読んで決めたこと（D-1〜D-8）・`trash` 5.4.0 の OS ごとの挙動の調査・HDR の判定を JPEG の生成より先に入れる順序を持つ。実施メモに、実物の JXL の確認（Task 1）・SDR の JPEG との画素差（Task 2）・ピーク RSS（Task 5）・CLI の実行結果（Task 8）と、spec §11 の完了条件の照合表（Task 11。未確認の行を分けて載せる）がある |
 | [plans/2026-11-11-repo-review-fixes.md](superpowers/plans/2026-11-11-repo-review-fixes.md) | **全体レビュー（2026-11-11）の修正記録**。直した指摘（消せるコードの削除を含む）と、仕様の判断が要るため残した指摘・消さずに残したコードとその理由・未確認の指摘の一覧 |
 | [plans/2026-10-28-jpeg-encode-memory.md](superpowers/plans/2026-10-28-jpeg-encode-memory.md) | **JPEG 書き出しのメモリ削減**の実装計画（全 10 タスク）と実施メモ。spec を実装者の目で読んで決めたこと（D-1〜D-9）・シンボル列の上限 `c` と出力の係数を決めた計測（Task 5）・見積もりと実測の比較（Task 8）・メモリと速さの確かめ（Task 9） |

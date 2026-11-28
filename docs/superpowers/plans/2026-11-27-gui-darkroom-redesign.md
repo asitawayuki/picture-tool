@@ -883,17 +883,17 @@ F17: `errors.spec.ts`（スタブ無し）で、変換と振り分けの購読�
 - Modify: `docs/superpowers/specs/2026-08-19-gui-redesign-design.md`、`docs/superpowers/specs/2026-08-12-output-width-limit-design.md`、
   `docs/superpowers/specs/2026-09-08-grid-filtering-design.md`、`docs/README.md`、`README.md`、本計画の実施メモ
 
-- [ ] **Step 1: 基準画像を撮り直す**
+- [x] **Step 1: 基準画像を撮り直す**
 
 `a11y.spec.ts` と `gallery.spec.ts` の撮影を走らせ、4 モード × 明暗（`data-theme` を明示）を撮り直す。消えたモーダルの画像があれば消す。全枚を目で見る。
 
-- [ ] **Step 2: WebKitGTK で目視する（spec §7-4）**
+- [ ] **Step 2: WebKitGTK で目視する（spec §7-4）**（見る点の一覧は実施メモの Task 12。**利用者の目視待ち**）
 
 `make dev` で起動し、Chromium の結果で代えずに見る: アイコン・ツールチップ・無効状態の色（`color-mix`）、ヘッダーのコンテナクエリでの畳み、
 1 枚表示のズームとストリップのスクロール、フレームのプレビューが中央いっぱいに出ること。**人の目でしか判定できないので利用者に見てもらう**
 （見る点を 1 つの一覧にまとめて渡す）。結果を実施メモへ。
 
-- [ ] **Step 3: 文書を直す**
+- [x] **Step 3: 文書を直す**
 
 - 刷新 spec: §0 の表の各行の節に「→ 暗室リデザイン spec §n が置き換えた」の注記
 - 出力幅の上限指定 spec §6: プレビューの長辺を上げたことで、上限が小さいとき「プレビューではフレームが出るのに実出力では出ない」向きのずれが増えること（spec §6 の例）を書き足す。
@@ -902,11 +902,11 @@ F17: `errors.spec.ts`（スタブ無し）で、変換と振り分けの購読�
 - `docs/README.md`: 暗室リデザイン spec の状態を「実装済み」に、本計画を「直近の実装計画」の先頭に（内容の要約・実施メモの在り処）
 - リポジトリ直下の `README.md`: rail と「rail 下端のテーマ」の記述をトップバーに、1 枚表示の操作（ダブルクリック・Enter・Esc・← →）を足す
 
-- [ ] **Step 4: 完了条件の照合**
+- [x] **Step 4: 完了条件の照合**
 
 spec §8 の F1〜F17、§7-2・§7-2b・§7-3・§7-4 の各項目について、満たしたことを示すテスト名か実測値・目視の記録を表で実施メモに書く。確かめられなかったものは「未確認」として分ける。
 
-- [ ] **Step 5: `make check` と e2e 全件 → コミット**（例: `docs(docs): GUI 暗室リデザイン: 実施メモと関連 spec・README を更新する`）
+- [x] **Step 5: `make check` と e2e 全件 → コミット**（例: `docs(docs): GUI 暗室リデザイン: 実施メモと関連 spec・README を更新する`）
 
 ---
 
@@ -1284,3 +1284,129 @@ CPU の EPP は `balance_performance`）。リポジトリ外のスクラッチ�
 | 1024 | 1280 / 1025 | 拡大なし | 横長は拡大なし。縦長は拡大（×1.19） |
 
 dpr 2 の縦長の写真は 1024 でも約 1216 実 px に届かない（1025）。D-1 の上限 1024 を超えるには `core` の変更が要る（本計画の非目標）。
+
+### Task 12: 仕上げ（基準画像・WebKitGTK の目視・文書・完了条件の照合）
+
+#### Step 1: 基準画像の撮り直し（2026-11-28）
+
+`cd gui-frontend && CHOKIDAR_USEPOLLING=true bun run e2e` を全件通して撮り直した（202 件すべて通過・3.1 分）。
+`e2e/__screenshots__/` は gitignore されていてコミットしない。撮り直す前の 15 枚を退けてから撮り直した結果、同じ名前の 15 枚が出た。
+退けた 15 枚にモーダルの画像は無かったので、消した画像は無い。
+15 枚: `convert-{dark,light}` / `metadata-{dark,light}` / `frame-{dark,light}` / `sort-{dark,light}` / `gallery-{dark,light}` /
+`gallery-disabled-{dark,light}` / `gallery-tooltip-long` / `grid-header-1100` / `grid-header-1440`。全枚を目で見て、重なり・文字の切れ・
+テーマの取り違えは見つからなかった（細かい所見は `task-12-report.md`。ギャラリーの `system` の押下表示と、振り分けの「実行内容」の
+スクロール境界の 2 点だけ、UI の欠陥ではないが記録した）。
+
+#### Step 2: WebKitGTK で見る点（利用者の目視待ち）
+
+`make dev`（WebKitGTK）は人の目でしか判定できないので、この Task では起動していない。Chromium の結果では代えない（spec §7-4）。
+下の一覧を 1 つにまとめて利用者に渡す。結果の列は、見てもらうまで **未確認（利用者の目視待ち）**。
+
+| # | 見る点 | どうする | OK の見え方 | 結果 |
+|---|---|---|---|---|
+| W1 | アイコン（spec §3-4・F11） | 4 つのモードのタブ・トップバー右端・各グリッドの絵を見る。`vite dev` で `/gallery.html` を開いた部品ギャラリーの `Icon` の節も見る | 全アイコンが単色の線画で、線の太さが揃い、欠けや太り・にじみが無い。タブのアイコンと文字の縦位置が揃う | 未確認（利用者の目視待ち） |
+| W2 | ツールチップ（spec §3-5・F12・F13） | テーマボタン・右パネルの開閉・グリッドの向きのボタンに 0.5 秒マウスを置く。Tab でフォーカスを当てる。長いプリセット名の削除ボタン（ギャラリーの `tooltip wraps a long label`）でも | ホバーは約 0.5 秒後、キーボードのフォーカスは即座に出る。OS の `title` の吹き出しが重ならない。位置はボタンの下で、画面の端では内側へ寄る。長い文は箱の中で折り返す。離れる・Esc で消える | 未確認（利用者の目視待ち） |
+| W3 | 無効状態の色（spec §3-3・F4。`color-mix` を使っている） | 変換で出力先が未選択のまま「N 枚を変換」、情報で未許可の「保存」、ギャラリーの Button の `disabled` の全部（filled / tonal / outlined / text / danger） | 無効のボタンが有効の薄い色に見えず、色相の無い灰色。文字は読める。オンの無効のスイッチ・セグメントも灰色 | 未確認（利用者の目視待ち） |
+| W4 | ヘッダーの畳み（spec §1-2・§7-2。コンテナクエリ） | 窓を 1100 → 1440 → 1100 と幅だけ変え（高さ 800）、変換と情報でヘッダーを見る。右パネルを畳んだ状態でも。**Task 6 の閾値は右寄せの枠（`.tools`）の幅で切っていて、余裕は 16px。この余裕が WebKitGTK の字形で足りるかは未確認**（Chromium の自然幅は上の Task 6 の表） | 1440: 変換はサイズを畳み検索欄まで 1 段、情報はサイズまで 1 段。1100: 絞り込みが 1 つのアイコンに畳まれる。ヘッダーは 1 段のまま（2 行に折れない）。部品の潰れ・右端のはみ出しが無い。検索欄に打っている途中で畳まれない | 未確認（利用者の目視待ち） |
+| W5 | 1 枚表示のズームとストリップ（spec §2・§7-4） | グリッドの写真をダブルクリックして 1 枚表示にし、写真の上を矩形でドラッグ → クリックで解除、もう一度ドラッグして Esc。← → を押し続け、ストリップの枠をマウスのホイール・ドラッグでスクロール | 範囲が拡大され、クリックか Esc（1 回目）で解除。Esc の 2 回目で一覧に戻り、さっきの写真が見える位置にある。ストリップの現在位置の枠が追従し、スクロールがなめらか | 未確認（利用者の目視待ち） |
+| W6 | フレームのプレビュー（spec §5-3・§6・F9） | pad にしてフレームモードへ。窓 1440×800 と、できれば倍率 200% の画面で | プレビューが中央の領域いっぱい（高さか幅が領域の内寸にほぼ一致）に出て、縮んだ小さな絵にならない。倍率 200% の縦長の写真では、生成が長辺 1024px なので少しぼやけて見えるのは仕様（Task 10 の表のとおり約 1216 実 px に届かない） | 未確認（利用者の目視待ち） |
+| W7 | 振り分けの空の要約（spec §5-4・F15） | 受け箱が空（または未登録）の状態で振り分けモードを開く | 一覧の上の要約の行が崩れず、右端に `読み直す` が出る。要約の文は出ない（または 0 件の形）。表の枠が空のまま残る | 未確認（利用者の目視待ち） |
+| W8 | ★と注意の色（spec §3-1・F10） | 変換の `未選択`（出力先の見出しの横）・振り分けの `上書き` と要約の上書き件数・フレームの pad の注記の左線・グリッドの★ | 注意の色（オレンジ系）が文字として読め、★は黄色。写真の横に彩度の高い広い面が無い。選択したタイルの面・サイドバーの選択行が暗いテーマで濃い青にならない | 未確認（利用者の目視待ち） |
+
+#### Step 3: 文書
+
+- 刷新 spec（`2026-08-19-gui-redesign-design.md`）: 暗室リデザイン spec §0 の表の 11 行がかかる節（§1-3・§1-7・§2・§3-1・§3-2・§3-3・§3-4・§4-1・§5-3）の見出しの直下に
+  「→ 暗室リデザイン spec が置き換えた」の注記を足した（既存の記述は変えていない。9 か所。§3-1 の注記は 3 行分、§3-2 は 2 行分をまとめている）
+- 出力幅の上限指定 spec §6: 「Exif フレームのプレビューは揃えない」の末尾に、長辺を 1024px に上げたことで「プレビューにはフレームが出るのに実出力では出ない」向きの
+  ずれが増えることを足した。ずれを近似として許す判断は変えていない
+- グリッドの絞り込み spec: 「消えた写真を『次』に復元する仕組みは作らない」に、1 枚表示の ← → の例外（暗室リデザイン spec §0・§2-1）を足した
+- `docs/README.md`: 暗室リデザイン spec を「実装済み」に（WebKitGTK の目視は確認待ちと添えた）、本計画を「直近の実装計画」の先頭に足した
+- リポジトリ直下の `README.md`: rail をトップバーのタブに、テーマをトップバー右端のボタン（ダーク → ライト → システム追従）に直し、
+  右パネルの開閉と 1 枚表示の操作（ダブルクリック・Enter・← →・矩形ドラッグのズーム・Esc・Space）を足した。
+  記述は `TopBar.svelte`・`theme.ts`・`Loupe.svelte`・`PhotoGrid.svelte` のコードと突き合わせた
+
+#### Step 4: 完了条件の照合
+
+凡例: テスト名は `gui-frontend/e2e/*.spec.ts` の `test(...)` の名前（逐語）、`bun:` は `gui-frontend/src` の `bun test`。
+計測値は上の各 Task の実施メモから逐語で写した。**WebKitGTK でしか確かめられない点と、証拠を見つけられなかった点は、表の下の「未確認」に分けた。**
+
+##### spec §8（F1〜F17）
+
+| ID | 満たしたことを示すもの | 状態 |
+|---|---|---|
+| F1 | `frame.spec.ts`: `switching preset with edits asks first`（ダイアログ・まだ移っていない・破棄で元に戻る。前提に dirty の印の件数 1）／`save and leave keeps the edit`／`plus also asks first`／`editing preset clicked again does nothing`／`no dialog when moving between modes`／`frame-only dirty reaches set_unsaved_state`／`failed save keeps the dialog and the draft` | 確認済み |
+| F2 | `convert.spec.ts`: `reason line follows the blocking condition`。`bun: blockers.test.ts` の `convertBlocker`・`sortBlocker`・`frameBlocker`（優先順を含む）。`sort.spec.ts`: `受け箱かルートが未登録なら実行できない`・`振り分けの実行中は変換を開始できない`・`変換の実行中は振り分けを開始できない` | 確認済み |
+| F3 | `metadata.spec.ts`: `grant link sits in the footer at 1440×800`／`non-JPEG shows its reason`。`gridFilter.spec.ts`: `inspector footer is visible without scrolling（${width}）`。Task 6 の計測: 1100・1440 とも主ボタン 748–788（800 以下） | 確認済み |
+| F4 | `gallery.spec.ts`: `disabled Button has no hue (${theme})`／`disabled segment has no hue (${theme})`（コミット `b15b78b`・`54adc98` の本文に、opacity 方式へ戻す・danger とオンの無効を外すと落ちる確認あり）。`gallery-disabled-{dark,light}.png` を目視。WebKitGTK の `color-mix` は下の未確認 W3 | 確認済み（Chromium）。WebKitGTK は未確認 |
+| F5 | `gridFilter.spec.ts`: `header parts keep their natural width（${width}・${mode}${note ? "・注記あり" : ""}）`／`grid has at least two columns at default widths（${width}・${mode}）`。Task 6 の計測: 1100 の列数 2（変換・情報）、検索欄は 3 段目のアイコンに畳まれ潰れない | 確認済み（Chromium） |
+| F6 | `gridFilter.spec.ts`: `header is a single row（${width}・${mode}）`。Task 6: ヘッダー高 59px（旧ヘッダーは約 127px）、e2e の上限は 64px。コミット `bc6f24b` の本文に、2 段に折る変異で 111px になり落ちる確認あり | 確認済み（Chromium） |
+| F7 | `empty.spec.ts`: `startup shows the next step`／`empty folder`／`no match`／`loading folder is not reported as empty`／`refresh during a folder load does not leave the center blank` | 確認済み |
+| F8 | `frame.spec.ts`: `pad note follows the convert mode (F8)`（crop で注記が出て `Pad にする` で消える、pad で出ない）。`frame-{dark,light}.png` を目視 | 確認済み |
+| F9 | 表示側: `frame.spec.ts` の `preview fills the center at ${viewport.width}x${viewport.height}`（前提に領域幅 > 500）。生成側: Task 10 の計測（長辺 1024 の 2 回目は全写真・全回で 19.6〜24.7 ms、基準 150 ms 内）。dpr 2 の縦長の写真は 1025 実 px で約 1216 に届かない（Task 10 の表）。WebKitGTK は W6 | 確認済み（Chromium・Rust 側）。拡大表示の解消は dpr 1 と dpr 2 の横長まで。dpr 2 の縦長は届かないと記録済み |
+| F10 | `bun: contrast.test.ts` の `広い選択面は彩度を落とす（spec §3-1 / F10）`（selection の chroma が primary-container の半分以下。ライト・ダーク）。`convert-dark.png`・`metadata-dark.png`・`frame-dark.png` で選択面が無彩色寄りであることを目視 | 確認済み |
+| F11 | `gallery.spec.ts`: `すべての節が描画される`。`gallery-{dark,light}.png` の `Icon` の節で 30 個を目視（欠け・太さの不揃いなし）。WebKitGTK は W1 | 確認済み（Chromium の目視）。WebKitGTK は未確認 |
+| F12 | `theme.spec.ts`: `既定はダークで、ボタンで ライト → システム → ダーク と巡る`（ボタンの `aria-label` が `テーマ: ダーク` などで現在値を言う）／`topbar labels are not squashed（テーマの 3 状態それぞれ）`。`bun: theme.test.ts` の `themeHint`。ツールチップ自体は `gallery.spec.ts`: `tooltip appears on hover and keyboard focus`（テーマボタンでのツールチップの表示は e2e で見ていない） | 確認済み（Chromium） |
+| F13 | `gallery.spec.ts`: `tooltip appears on hover and keyboard focus`／`tooltip is removed with its anchor`／`tooltip wraps a long label inside its box`。アイコンは F11 の目視。WebKitGTK は W2 | 確認済み（Chromium）。WebKitGTK は未確認 |
+| F14 | `frame.spec.ts`: `rename via the pencil button (F14)`／`double click still renames` | 確認済み |
+| F15 | `sort.spec.ts`: `表示名が同じ写真が 2 枚あっても、一覧と結果に 2 行ずつ出る`／`header summarizes the plan`／`要約が枚数・フォルダー数・上書き数を出す`。`bun: sortLabels.test.ts` の `listSummary`。`sort-{dark,light}.png` を目視 | 確認済み |
+| F16 | `empty.spec.ts`: `metadata without a picked photo shows the panel's empty state`／`metadata.spec.ts`: `写真が未選択のときは空の案内だけで、フッターは出ない` | 確認済み |
+| F17 | `errors.spec.ts`: `変換と振り分けの進捗の購読の失敗は、別の文のトーストで 1 件ずつ出る` | 確認済み |
+
+##### spec §7-2（レイアウトの合格条件。1100×800 と 1440×800・既定のカラム幅）
+
+| 項目 | 満たしたことを示すもの | 状態 |
+|---|---|---|
+| 1. 各部品の実幅が自然幅を下回らない | `gridFilter.spec.ts`: `header parts keep their natural width（${width}・${mode}${note ? "・注記あり" : ""}）`。Task 6 の計測（修正 1 の表。例: 1100・2 枚選択・2 枚非表示・1/20 で selected 152/152、count 46.4/46、1440 で sort 132/132・rating 202/202）。1100 / 1440 × 明暗のスクリーンショットを目視（Task 6） | 確認済み（Chromium） |
+| 2. グリッドが 2 列以上 | `gridFilter.spec.ts`: `grid has at least two columns at default widths（${width}・${mode}）`。Task 6: 1100 の列数 2、1440 は 5（右を畳んだとき） | 確認済み |
+| 3. フッターが 800px で見える | `gridFilter.spec.ts`: `inspector footer is visible without scrolling（${width}）`。Task 6: 1100 の変換・情報（情報の「保存して次の写真へ」は 700–740）、1100・1440 のフレーム・振り分けで主ボタン 748–788 | 確認済み |
+| スクリーンショットで目視 | `grid-header-1100.png`・`grid-header-1440.png`（`gridFilter.spec.ts`: `スクリーンショットを残す（px を並べただけでは破綻が見えない）`）と、Task 6 の目視。今回の撮り直しでも見た | 確認済み |
+
+##### spec §7-2b（1 枚表示とストリップの重さ。各 3 回の中央値）
+
+| 項目 | 計測値（コピー） | 状態 |
+|---|---|---|
+| 3,000 枚・1 枚表示で → を押し続ける（`scroll.spec.ts`: `3,000 枚・1 枚表示で → を押し続けたとき（spec §7-2b）`） | 単体（1 回目）中央値 p95 16.799999999999272 ms・32ms 超 0／全件 e2e の中 中央値 16.799999999999272・0／単体（2 回目）中央値 16.700000000000728・0。単体 1 回目の 2 回目にだけ 359 フレーム中 1 が 32ms 超（0.002785515320334262）。検査は中央値が 0 であることを見る | 確認済み（Chromium。合格条件 0 を満たす） |
+| 3,000 枚・フレームで見本ストリップを端から端まで（`scroll.spec.ts`: `3,000 枚・フレームモードで見本ストリップを端から端までスクロールしたとき（spec §7-2b）`） | scroll.spec だけ 中央値 p95 16.799999999999272・0／全件 e2e の中 中央値 16.799999999999272・0。この回の 1 枚表示の再計測は 16.7 / 16.8 / 16.7、0 | 確認済み（Chromium）。仮想化は入れていない |
+
+注: この 2 つは Chromium・`vite dev`・スタブで、通り過ぎる枠は画像なしの枠（DOM の数と配置の負荷）を測っている（Task 9 の注記）。WebKitGTK のスクロールは W5。
+
+##### spec §7-3（追加・書き換える e2e）
+
+| 項目 | テスト | 状態 |
+|---|---|---|
+| F1（＋でも。前提に編集前の値と dirty の印） | F1 の行のとおり | 確認済み |
+| F2・F3（文言とリンクが条件で出る・消えて押せる） | `convert.spec.ts`: `reason line follows the blocking condition`、`metadata.spec.ts`: `grant link sits in the footer at 1440×800`・`non-JPEG shows its reason`・`承認すると保存でき、値がファイルに残る` | 確認済み |
+| §2: Enter / ダブルクリックで 1 枚、Esc で戻って末尾近くの写真が可視範囲に入る、← → で送る、情報の ← → で未保存ガード、ズーム中の Esc はズーム解除が先 | `loupe.spec.ts`: `enter and double-click open, Esc returns and reveals the photo`（2994 枚目・前提に「可視範囲の外」）／`zoom first, then exit`／`arrow keys in info go through the unsaved guard`。`grid.spec.ts`: `Space は選択、Enter は 1 枚表示（spec §2）`／`1 枚表示は ← → で送れ、Esc で一覧へ戻る`／`1 枚表示の矩形ドラッグで拡大し、クリックで解除する` | 確認済み |
+| §2-3: ヘッダーの検索欄・`一覧 \| 1 枚`・評価・カラム幅のハンドル・インスペクターのボタンとテキスト入力で ← → Space Esc は写真を動かさない。ガードのダイアログを Esc で閉じても 1 枚表示のまま | `loupe.spec.ts`: `keys outside the loupe body do not move the photo`（検索欄・右パネルの幅・撮影情報のボタン・評価・タイトルの各所で 4 キー、前提に本体で送れること・評価が 5 → 4）／`Space toggles selection only from the loupe body (convert)`／`Esc closes the guard dialog only` | 確認済み |
+| §2-1: 「未評価だけ」で絞り込み → ★を付けて保存 → 1 枚表示のまま「絞り込みの外」・フォーカスは本体・→ で次の未評価へ | `loupe.spec.ts`: `rating a filtered-out photo keeps the loupe`／`loupe keeps showing a photo filtered out by search` | 確認済み（テスト名による。本文の中身をこの Task で読み直してはいない） |
+| §2-1: 変換で A → 情報で B → 変換で C → 情報で C が出る。`変換モードのクリックは editingPath を動かさない` の置き換え | `metadata.spec.ts`: `entering info follows the last touched photo`（前提に B が出ていること）。旧い検査の名前は `e2e/` に残っていない（`grep` で 0 件） | 確認済み |
+| §5-3: 保存して移動が失敗するとダイアログと下書きが残る／フォルダーを変えると見本写真が外れる | `frame.spec.ts`: `failed save keeps the dialog and the draft`／`changing folder drops the sample` | 確認済み |
+| F8 | `frame.spec.ts`: `pad note follows the convert mode (F8)` | 確認済み |
+| §3-1: 保存値が無ければダーク、保存値があればそれが勝つ | `theme.spec.ts`: `既定はダークで、ボタンで ライト → システム → ダーク と巡る`／`§3-1: 保存値があればそれが勝つ`。`bun: theme.test.ts`: `未保存（null）はダーク（spec §3-1）` | 確認済み |
+| 既存の「全画面プレビュー」系の検査を 1 枚表示に読み替え、強さを落とさない | `grid.spec.ts`・`loupe.spec.ts` の 1 枚表示の検査（`1 枚表示を連打で送っても、フル画像は止まった先の写真だけ取りに行く` ほか）が通っている。**検査の強さが落ちていないかを、旧い検査と 1 件ずつ突き合わせることはこの Task でしていない** | 読み替えの存在は確認済み。強さの同等性は未確認 |
+| 基準画像を撮り直す（`data-theme` を明示） | 上の Step 1（15 枚・全枚を目視） | 確認済み |
+| 消える状態の「出ないこと」は欠陥を戻して落ちることを確かめる | コミット本文に変異の記録があるもの: `271a8d9`（ツールチップ。destroy の hide を外すと落ちる）、`b070d17`（折り返し）、`56d848f`（v2 キー・開閉ボタン・ラベル）、`298bd7d`、`bc6f24b`、`249a4ee`、`b15b78b`、`54adc98`。**上の一覧に無い検査（1 枚表示・フレームの未保存ガード・購読の失敗など）の変異の記録は、この Task で探した範囲では見つからなかった** | 一部確認済み。残りは未確認 |
+
+##### spec §7-4（WebKitGTK）
+
+W1〜W8 のすべてが **未確認（利用者の目視待ち）**。spec §7-4 の 4 項目との対応: アイコン・ツールチップ・無効状態の色 = W1・W2・W3、ヘッダーのコンテナクエリ = W4、
+1 枚表示のズームとストリップのスクロール = W5、フレームのプレビュー = W6。W7・W8 は spec §5-4・§3-1 の見た目を足した。
+
+##### 未確認（まとめ）
+
+- **WebKitGTK での目視の全項目**（W1〜W8）。`make dev` を起動していない
+- ヘッダーの畳みの閾値の余裕（16px）が WebKitGTK の字形で足りるか（Task 6 の計測は Chromium のみ）
+- dpr 2 の縦長の写真でのフレームのプレビューの精細さ（生成は長辺 1024 まで。`core` の変更が要るので本計画では上げない）
+- 1 枚表示・フレーム未保存ガードなど、変異（欠陥を戻して落ちること）の記録がコミット本文に見つからなかった検査
+- 「全画面プレビュー」系の検査を 1 枚表示に読み替えたときに強さが落ちていないか（旧い検査との突き合わせ）
+- `loupe toggle is disabled without a photo` の後半（Task 7 の記録のとおり、UI から状態を作れないため e2e で見ていない）
+
+##### 件数（Step 5）
+
+- F1〜F17: 17 件のうち、Chromium とコードで確認済み 17 件。うち WebKitGTK の見た目が残る 4 件（F4・F9 の描画・F11・F13）は W3・W6・W1・W2 で未確認。F9 は dpr 2 の縦長の拡大表示が残ると記録
+- §7-2: 4 件（3 条件＋目視）すべて確認済み（Chromium）
+- §7-2b: 2 件確認済み（Chromium）
+- §7-3: 12 行のうち確認済み 10、一部確認済み 1（変異の記録）、強さの同等性が未確認 1
+- §7-4: 4 項目すべて未確認（W1〜W8）
+- `make check`: exit 0（Rust 620 件通過・10 件 ignored、`bun test` 266 件通過・0 件失敗）
+- e2e 全件: 202 件通過（3.1 分、`CHOKIDAR_USEPOLLING=true bun run e2e`）
