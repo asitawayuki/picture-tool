@@ -873,8 +873,8 @@ pub async fn render_exif_frame_preview(
         Ok(PreviewImage {
             data_url: format!("data:image/jpeg;base64,{}", preview.base64),
             // フレーム描画由来の警告（preview.warnings）は載せない。プレビューは
-            // 長辺 400px 固定なので、実出力ではフレームが出る写真でも skip_exif に
-            // 落ち、出すと偽陽性になる。捨てる判断は境界の責務（spec §8）。
+            // 実出力より小さい長辺で描くので、実出力ではフレームが出る写真でも
+            // skip_exif に落ち、出すと偽陽性になる。捨てる判断は境界の責務（spec §8）。
             warnings: assets.warnings,
         })
     })
@@ -882,8 +882,15 @@ pub async fn render_exif_frame_preview(
     .map_err(|e| e.to_string())?
 }
 
-/// プレビューの長辺（px）
-const PREVIEW_MAX_DIMENSION: u32 = 400;
+/// プレビューの下地の長辺（px）。フレームを付けた絵はこれより大きくなりうる
+/// （計測では横長の写真が 1024 → 1024×1280）。
+///
+/// `core::ExifFramePreviewSource::load` が 1024 に丸めるので、これが上限。2026-11-28 の計測
+/// （撮って出しの JPEG 3 枚・LrC 書き出しの JPEG XL 2 枚、release、IPC は含まない）で、
+/// 下地を使い回す 2 回目（`ExifAssets::load` ＋ 描画 ＋ JPEG ＋ base64）は 1024 でも最大 24.7 ms と、
+/// 採否の基準の 150 ms を大きく下回った。初回はデコードが大半を占め、400 からの増分は中央値で最大 64 ms。
+/// 全回の値は計画（docs/superpowers/plans/2026-11-27-gui-darkroom-redesign.md）の実施メモ Task 10
+const PREVIEW_MAX_DIMENSION: u32 = 1024;
 
 /// 直近の 1 枚と同じ写真なら、デコード・縮小済みの下地を使い回す。
 /// ロックはキャッシュを見る間と差し替える間だけ持つ（デコード中は持たない）

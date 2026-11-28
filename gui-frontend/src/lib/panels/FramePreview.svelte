@@ -66,7 +66,7 @@
         src = preview.data_url;
         // アセット由来の警告（カスタム model_map の不備など）は返ってくるので
         // 従来どおり toast する。フレーム描画由来の警告は Rust 側で捨てている
-        // （プレビューは長辺 400px 固定で偽陽性になるため。spec §5-3）
+        // （プレビューは実出力より小さい長辺で描くので偽陽性になるため。spec §5-3）
         for (const warning of preview.warnings) {
           if (reportedWarnings.has(warning)) continue;
           reportedWarnings.add(warning);
