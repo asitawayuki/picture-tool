@@ -383,13 +383,18 @@
       images = result;
       loadingFolder = false;
       const present = new Set(result.map((img) => img.path));
+      // 1 枚表示に出していた写真が消えたか。**消す前の `loupePath` で見る。** 消した後に
+      // `loupePath === null` で判定すると、フレーム・振り分けへ移っている間（出す写真が
+      // モードとして無い）にも一覧へ戻してしまい、往復で 1 枚表示に戻る約束（spec §2）を破る。
+      // フレームなどに居る間に消えた分は、戻ったときに `applyModeChange` が一覧へ戻す
+      const shownRemoved = loupePath !== null && !present.has(loupePath);
       for (const path of [...selectedPaths]) {
         if (!present.has(path)) selectedPaths.delete(path);
       }
       if (focusedPath !== null && !present.has(focusedPath)) focusedPath = null;
       if (editingPath !== null && !present.has(editingPath)) editingPath = null;
       // 出していた写真が消えたときだけ一覧へ戻す（絞り込みで外れただけなら出し続ける。spec §2-1）
-      if (loupePath === null) viewMode = "grid";
+      if (shownRemoved) viewMode = "grid";
     } catch (e) {
       if (token !== listImagesToken) return;
       loadingFolder = false;

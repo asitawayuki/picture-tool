@@ -1166,3 +1166,11 @@ CPU の EPP は `balance_performance`）。測り方は `e2e/scroll.spec.ts` の
   `repeat(1, 1fr)`・`scrollHeight` 79,185px のまま。要る高さは約 23 万 px）。`tick()` で描き直しを待ってから書く
 - 情報の 1 枚表示で、右パネルを畳んだときのヘッダーの `保存` が成功したときも本体へフォーカスを戻す
   （spec §2-1 の「保存」はインスペクターに限っていない。未保存ガードのダイアログからの保存では戻さない）
+- `loupe toggle is disabled without a photo` の後半（変換の 1 枚表示のまま、写真の無い状態で情報へ移ると一覧に戻る）は
+  e2e で見ていない。UI からその状態を作れないため: 変換の 1 枚表示は `focusedPath` が非 null でないと出ず、情報へ入ると
+  それを `editingPath` に採るので、情報で写真が無い状態にならない。`focusedPath` を null にする経路（`loadFolder`・
+  `refreshFolder`）は自分で一覧へ戻す。spec §2-1 のガードとして `applyModeChange` には残し、e2e は前半（情報で写真を
+  選ばずに入ると `1 枚` が無効、選ぶと有効）だけを見る
+- （修正 1 回目）`refreshFolder` の一覧へ戻す判定を「読み直しの後の `loupePath` が null」から「読み直しの前の `loupePath` が
+  一覧から消えた」に替えた。前者は、読み直しを待つ間にフレームへ移ると（モードとして出す写真が無いので）写真が残っていても
+  一覧へ落ちる。e2e `loupe survives a trip through frame while the folder reloads` で見る

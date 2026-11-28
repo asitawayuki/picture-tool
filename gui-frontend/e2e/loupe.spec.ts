@@ -184,12 +184,20 @@ test.describe("1 枚表示のキーの範囲（spec §2-3）", () => {
     await page.keyboard.press("ArrowRight");
     await expect(position).toHaveText("2 / 12");
 
+    /**
+     * 未保存ガードのダイアログ。★を変えた後は下書きが dirty なので、← → が本体へ漏れても
+     * 写真は送られず（`2 / 12` のまま）、このダイアログが出るだけになる。位置だけを見ると
+     * 漏れを見逃すので、出ていないことも毎回見る
+     */
+    const guard = page.getByRole("alertdialog");
+
     /** フォーカスを置いた要素に ← → Space Esc を送り、写真も表示も変わらないことを見る */
     async function pressAllOn(where: string) {
       for (const key of ["ArrowLeft", "ArrowRight", "Space", "Escape"]) {
         await page.keyboard.press(key);
         await expect(loupe, `${where} で ${key}`).toBeVisible();
         await expect(position, `${where} で ${key}`).toHaveText("2 / 12");
+        await expect(guard, `${where} で ${key}`).toHaveCount(0);
       }
     }
 
@@ -214,6 +222,7 @@ test.describe("1 枚表示のキーの範囲（spec §2-3）", () => {
     await page.keyboard.press("ArrowLeft");
     await expect(rating).toHaveAttribute("aria-valuenow", "4");
     await expect(position).toHaveText("2 / 12");
+    await expect(guard).toHaveCount(0);
     await pressAllOn("評価");
 
     // インスペクターのテキスト入力
@@ -390,6 +399,60 @@ test.describe("1 枚表示に出す写真（spec §2-1）", () => {
         )
       )
       .toBe(2);
+    await expect(loupeOf(page)).toBeVisible();
+    await expect(loupeOf(page).locator(".position")).toHaveText("3 / 12");
+  });
+
+  test("loupe survives a trip through frame while the folder reloads", async ({ page }) => {
+    // 読み直しの応答（2 回目の list_images）を止め、その間にフレームへ移る。フレームでは
+    // 出す写真がモードとして無いので、「出す写真が無ければ一覧へ」で判定すると、写真は
+    // 残っているのに一覧へ落ちる
+    await installTauriStub(page, { imageCount: 12 });
+    await page.addInitScript(() => {
+      const internals = (window as any).__TAURI_INTERNALS__;
+      const original = internals.invoke.bind(internals);
+      let lists = 0;
+      let release: () => void = () => {};
+      const held = new Promise<void>((r) => (release = r));
+      (window as any).__releaseRefresh = () => release();
+      internals.invoke = async (cmd: string, args: any) => {
+        if (cmd === "list_images" && ++lists === 2) await held;
+        return original(cmd, args);
+      };
+    });
+    await clearStorageOnce(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "photos", exact: false }).first().click();
+
+    await gridOf(page).getByRole("option").nth(2).click();
+    await page.getByRole("button", { name: "フォルダーを選択..." }).click();
+    await pressViewToggle(page, "1 枚");
+    await expect(loupeOf(page).locator(".position")).toHaveText("3 / 12");
+    await page.getByRole("button", { name: "1 枚を変換" }).click();
+    await page.getByRole("dialog", { name: "変換結果" }).getByRole("button", { name: "閉じる" }).last().click();
+
+    await modesOf(page).getByRole("button", { name: "フレーム" }).click();
+    // 前提条件: 読み直しはまだ返っていない（フレームに居る間に返す）
+    expect(
+      await page.evaluate(
+        () =>
+          ((window as any).__stubCalls as { cmd: string }[]).filter((c) => c.cmd === "list_images")
+            .length
+      )
+    ).toBe(1);
+    await page.evaluate(() => (window as any).__releaseRefresh());
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            ((window as any).__stubCalls as { cmd: string }[]).filter(
+              (c) => c.cmd === "list_images"
+            ).length
+        )
+      )
+      .toBe(2);
+
+    await modesOf(page).getByRole("button", { name: "変換" }).click();
     await expect(loupeOf(page)).toBeVisible();
     await expect(loupeOf(page).locator(".position")).toHaveText("3 / 12");
   });
