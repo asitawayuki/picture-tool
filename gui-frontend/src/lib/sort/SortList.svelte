@@ -1,12 +1,10 @@
 <script lang="ts">
   import Button from "../ui/Button.svelte";
   import type { SortPlan } from "../types";
-  import { keepReasonLabel } from "./sortLabels";
+  import { keepReasonLabel, listSummary } from "./sortLabels";
 
   interface Props {
     plan: SortPlan | null;
-    /** 登録済みの受け箱（表示用）。未登録なら null */
-    inbox: string | null;
     registered: boolean;
     loading: boolean;
     /** 計画を立てられなかった理由 */
@@ -14,15 +12,17 @@
     onRefresh: () => void;
   }
 
-  let { plan, inbox, registered, loading, error, onRefresh }: Props = $props();
+  let { plan, registered, loading, error, onRefresh }: Props = $props();
 </script>
 
 <div class="list">
   <header>
-    <div class="where">
-      <span class="key">受け箱</span>
-      <span class="path" title={inbox ?? undefined}>{inbox ?? "未登録"}</span>
-    </div>
+    <p class="summary">
+      {#if plan}
+        {@const s = listSummary(plan)}
+        {s.total} 件 · 移す {s.move} · 残す {s.keep} · 上書き <span class="caution">{s.overwrite}</span>
+      {/if}
+    </p>
     <Button variant="outlined" disabled={!registered || loading} onclick={onRefresh}>
       読み直す
     </Button>
@@ -68,6 +68,8 @@
                 <td>
                   {#if action.overwrite}
                     <span class="mark" title="行き先の同名の JPEG を置き換えます">上書き</span>
+                  {:else}
+                    <span class="moved">移動</span>
                   {/if}
                 </td>
               {:else}
@@ -111,25 +113,20 @@
     border-bottom: 1px solid var(--md-sys-color-outline-variant);
   }
 
-  .where {
-    display: flex;
-    align-items: baseline;
-    gap: var(--space-2);
+  .summary {
+    margin: 0;
     min-width: 0;
-  }
-
-  .key {
-    flex-shrink: 0;
     font: var(--md-sys-typescale-body-sm);
     color: var(--md-sys-color-on-surface-variant);
+    font-variant-numeric: tabular-nums;
   }
 
-  .path {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font: var(--md-sys-typescale-title-sm);
+  .caution {
+    color: var(--md-sys-color-caution);
+  }
+
+  .moved {
+    color: var(--md-sys-color-on-surface-variant);
   }
 
   .warnings {

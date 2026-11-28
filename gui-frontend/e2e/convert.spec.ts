@@ -20,6 +20,28 @@ test.describe("変換パネル", () => {
     await expect(page.getByRole("button", { name: "1 枚を変換" })).toBeVisible();
   });
 
+  test("reason line follows the blocking condition", async ({ page }) => {
+    const panel = page.locator('[data-region="right"]');
+    const reason = panel.getByTestId("blocker-line");
+    const convertButton = panel.getByRole("button", { name: /枚を変換$/ });
+
+    // 開いた直後: 写真が 0 枚
+    await expect(reason).toHaveText("写真を選ぶと変換できます");
+    await expect(convertButton).toBeDisabled();
+
+    // 1 枚選ぶと出力先の理由とリンクに替わる（まだ押せない）
+    await page.getByRole("option", { name: /photo-0000/ }).click();
+    await expect(reason).toContainText("出力先を選ぶと変換できます");
+    await expect(convertButton).toBeDisabled();
+    await expect(reason.getByRole("button", { name: "出力先を選択…" })).toBeVisible();
+
+    // リンクで出力先を選ぶと理由の行が消え、押せる
+    await reason.getByRole("button", { name: "出力先を選択…" }).click();
+    await expect(page.getByText("/output")).toBeVisible();
+    await expect(reason).toHaveCount(0);
+    await expect(convertButton).toBeEnabled();
+  });
+
   test("フォルダーを変えると選択がクリアされる（spec §3-2）", async ({ page }) => {
     await page.getByRole("option", { name: /photo-0000/ }).click();
     // 前提条件: いま実際に 1 枚選ばれていること。0 枚のままだと

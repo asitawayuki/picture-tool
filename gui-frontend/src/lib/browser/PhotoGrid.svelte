@@ -1,8 +1,6 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
-  import GridHeader from "./GridHeader.svelte";
-  import PhotoViewer from "./PhotoViewer.svelte";
-  import Slider from "../ui/Slider.svelte";
+  import { tick, untrack } from "svelte";
+  import Icon from "../ui/Icon.svelte";
   import {
     GRID_PADDING,
     computeGridMetrics,
@@ -16,12 +14,11 @@
   interface Props {
     /** 絞り込み・並び替えの済んだ一覧。**順序を決めるのは App の `$derived` だけ** */
     images: ImageEntry[];
-    /** フォルダーにある枚数（絞り込み前）。ヘッダーの「N / M 枚」に使う */
-    unfilteredCount: number;
-    /** 選択済みだが絞り込みで隠れている枚数 */
-    hiddenSelectedCount: number;
-    /** 絞り込みと並び順の操作。状態は App が持つ */
-    filters?: Snippet;
+    /**
+     * タイルの目標幅。既定 200px は「サムネイルが小さい」への回答（spec §4-1）。
+     * 持ち主は App ── スライダーは `PhotoGrid` の外のヘッダー（`GridHeader`）にある
+     */
+    tileWidth: number;
     /** multi: 変換モード（複数チェック） / single: メタデータモード（単一フォーカス） */
     selectionMode: "multi" | "single";
     selectedPaths: Set<string>;
@@ -38,24 +35,25 @@
     onFocus: (image: ImageEntry) => void;
     /** 未保存の変更があるメタデータの編集対象 */
     unsavedPath: string | null;
-    selectedCount: number;
-    rightPanelCollapsed: boolean;
-    onToggleRightPanel: () => void;
-    onClearSelection: () => void;
-    primaryAction?: Snippet;
     /**
-     * スクロール位置。**親が持つ**（spec §3-2「rail の切替では破棄しない
+     * スクロール位置。**親が持つ**（spec §3-2「モードの切替では破棄しない
      * ── スクロール位置も保つ」）。フレームモードでは PhotoGrid 自体が
      * unmount されるので、内部 state のままだと戻ったときに先頭へ飛ぶ。
      */
     scrollTop: number;
+    /** 1 枚表示へ切り替える（Enter とダブルクリック。spec §2） */
+    onOpenLoupe: (image: ImageEntry) => void;
+    /**
+     * 1 枚表示から戻ったときに可視範囲へ入れる写真（spec §2-4）。
+     * 幅と高さが測れてから一度だけ `revealPath` し、`onRevealDone` で親に下ろさせる
+     */
+    pendingReveal: string | null;
+    onRevealDone: () => void;
   }
 
   let {
     images,
-    unfilteredCount,
-    hiddenSelectedCount,
-    filters,
+    tileWidth,
     selectionMode,
     selectedPaths,
     focusedPath,
@@ -65,27 +63,11 @@
     onToggleSelect,
     onFocus,
     unsavedPath,
-    selectedCount,
-    rightPanelCollapsed,
-    onToggleRightPanel,
-    onClearSelection,
-    primaryAction,
     scrollTop = $bindable(),
+    onOpenLoupe,
+    pendingReveal,
+    onRevealDone,
   }: Props = $props();
-
-  /** タイルの目標幅。既定 200px は「サムネイルが小さい」への回答（spec §4-1） */
-  let targetTileWidth = $state(200);
-
-  /**
-   * 全画面プレビューの対象。**グリッドが持つ**。
-   * プレビューを開けるのはグリッドからだけで、必要な props
-   * （一覧・選択・サムネイル）はすべてここに揃っている。
-   */
-  let previewImage = $state<ImageEntry | null>(null);
-
-  function openPreview(image: ImageEntry) {
-    previewImage = image;
-  }
 
   /** スクロールする箱。仮想化の余白は持たない */
   let scroller: HTMLDivElement | undefined = $state();
@@ -107,8 +89,34 @@
     if (scroller && scroller.scrollTop !== scrollTop) scroller.scrollTop = scrollTop;
   });
 
+  // 1 枚表示から戻ったときの reveal（spec §2-4）。一度だけ行い、すぐに親へ下ろさせる。
+  //
+  // **幅と高さがどちらも測れてから。** 幅は `bind:clientWidth` が後から入れるので、mount 直後は
+  // 0 のことがあり、そのまま計算すると 1 列として誤った位置を書いて `gridScrollTop` の復元を上書きする。
+  // **書くのは新しい列数で仮想化の余白が描き直された後。** 余白が伸びる前に `scrollTop` を書くと、
+  // ブラウザーが今の（短い）高さでクランプして狙った位置に届かない。`$effect`（`$effect.pre` ではない）
+  // にしても、幅が入った同じフラッシュの中ではまだ DOM が古いことを実測した（列指定が `repeat(1, 1fr)`、
+  // `scrollHeight` 79,185px のまま。要る高さは約 23 万 px）。`tick()` で描き直しを待ってから書く
+  $effect(() => {
+    const path = pendingReveal;
+    if (path === null || containerWidth <= 0 || viewportHeight <= 0) return;
+    untrack(onRevealDone);
+    void tick().then(async () => {
+      revealPath(path);
+      // reveal で描き直されたタイルへ、フォーカスが行き場を失っていたら戻す。
+      // 1 枚表示の本体にあったフォーカスは、それが消えた時点で body へ落ちている。
+      // 他の要素が持っているなら奪わない
+      await tick();
+      const active = document.activeElement;
+      if (active !== null && active !== document.body) return;
+      scroller
+        ?.querySelector<HTMLElement>(`[data-index="${rovingIndex}"]`)
+        ?.focus({ preventScroll: true });
+    });
+  });
+
   let metrics = $derived(
-    computeGridMetrics(containerWidth, targetTileWidth, images.length)
+    computeGridMetrics(containerWidth, tileWidth, images.length)
   );
   let range = $derived(
     computeVisibleRange(metrics, scrollTop, viewportHeight, images.length)
@@ -219,7 +227,7 @@
   }
 
   /**
-   * 指定の 1 枚を可視範囲へ入れる。呼ぶのは「保存して次の写真へ」だけ
+   * 指定の 1 枚を可視範囲へ入れる。呼ぶのは「保存して次の写真へ」と、1 枚表示から戻ったとき（`pendingReveal`）だけ
    * （`focusedPath` の変化を見て自動でスクロールする案は退けた ──
    * 利用者自身のクリックでも動いてしまい、クリックした位置がずれる）。
    *
@@ -289,9 +297,9 @@
         if (current) activate(current);
         break;
       case "Enter":
-        // Enter は全画面プレビュー。現行と変わる点
+        // Enter は 1 枚表示（spec §2）
         event.preventDefault();
-        if (current) openPreview(current);
+        if (current) onOpenLoupe(current);
         break;
     }
   }
@@ -304,32 +312,6 @@
 </script>
 
 <div class="photo-grid">
-  <GridHeader
-    totalCount={images.length}
-    {unfilteredCount}
-    {selectedCount}
-    {hiddenSelectedCount}
-    {selectionMode}
-    {rightPanelCollapsed}
-    {onToggleRightPanel}
-    {onClearSelection}
-    {filters}
-    {primaryAction}
-  >
-    {#snippet controls()}
-      <div class="size">
-        <Slider
-          bind:value={targetTileWidth}
-          label="サイズ"
-          min={96}
-          max={512}
-          step={8}
-          suffix="px"
-        />
-      </div>
-    {/snippet}
-  </GridHeader>
-
   <!-- 可視高はこの外枠（スクロールする箱）で測る。**仮想化の余白
        （padding-top / padding-bottom）が付く要素の clientHeight を bind しては
        ならない** ── 測る対象と変える対象が同じになり、
@@ -395,17 +377,17 @@
           }}
           ondblclick={(e) => {
             e.preventDefault();
-            openPreview(image);
+            onOpenLoupe(image);
           }}
         >
           <div class="thumb">
             {#if thumb}
               <img src="data:image/jpeg;base64,{thumb}" alt="" />
             {:else}
-              <div class="placeholder" aria-hidden="true">📷</div>
+              <div class="placeholder" aria-hidden="true"><Icon name="image" size={32} /></div>
             {/if}
             {#if selectionMode === "multi" && selectedPaths.has(image.path)}
-              <span class="check" aria-hidden="true">✓</span>
+              <span class="check" aria-hidden="true"><Icon name="check" size={14} /></span>
             {/if}
           </div>
           <span class="filename">{image.name}</span>
@@ -421,39 +403,16 @@
   </div>
 </div>
 
-{#if previewImage}
-  <PhotoViewer
-    image={previewImage}
-    {images}
-    {selectionMode}
-    {selectedPaths}
-    {thumbnailFor}
-    {onRequestThumbnail}
-    {onToggleSelect}
-    onClose={() => (previewImage = null)}
-    onNavigate={(img) => {
-      previewImage = img;
-      onFocus(img);
-    }}
-  />
-{/if}
 
 <style>
+  /* 親（App の `.browser`）は縦の flex で、上にヘッダーが載る。残りの高さを取る */
   .photo-grid {
     display: flex;
     flex-direction: column;
-    height: 100%;
+    flex: 1;
+    min-height: 0;
     overflow: hidden;
     background: var(--md-sys-color-surface);
-    /* グリッドヘッダーの段組みが参照するコンテナ（GridHeader.svelte の @container）。
-       inline 方向だけを封じるので高さの計算には影響しない。PhotoViewer は
-       この div の外に描いているので、`contain: layout` が position: fixed の
-       包含ブロックになる問題も起きない */
-    container-type: inline-size;
-  }
-
-  .size {
-    width: 140px;
   }
 
   /* スクロールする箱。**ここに padding を付けないこと**（上のコメント） */
@@ -501,7 +460,7 @@
     width: 100%;
     aspect-ratio: 4 / 5;
     overflow: hidden;
-    border-radius: var(--md-sys-shape-corner-sm);
+    border-radius: var(--shape-thumb);
     background: var(--md-sys-color-surface-container-high);
   }
 
@@ -549,11 +508,11 @@
   }
 
   .stars {
-    color: var(--md-sys-color-primary);
+    color: var(--md-sys-color-rating);
     font: var(--md-sys-typescale-body-sm);
   }
 
   .unsaved-mark {
-    color: var(--md-sys-color-error);
+    color: var(--md-sys-color-caution);
   }
 </style>

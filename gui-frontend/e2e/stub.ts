@@ -80,6 +80,18 @@ export interface StubOptions {
   holdSort?: boolean;
   /** `process_images` を `window.__releaseHeld()` が呼ばれるまで返さない */
   holdProcess?: boolean;
+  /** `write_image_metadata` を `window.__releaseHeld()` が呼ばれるまで返さない（保存中の画面を検査する） */
+  holdWrite?: boolean;
+  /** `list_images` を `window.__releaseHeld()` が呼ばれるまで返さない（フォルダーの読み込み中の画面を検査する） */
+  holdList?: boolean;
+  /** `list_images` を必ず失敗させる（フォルダーを開けなかったときの画面の検査用） */
+  failList?: boolean;
+  /** 最初の `list_presets` を `window.__releaseHeld()` が呼ばれるまで返さない（一覧の読み込み前にフレームへ入る検査用） */
+  holdPresets?: boolean;
+  /** `save_preset` を必ず失敗させる（保存して移動の失敗経路の検査用） */
+  failSavePreset?: boolean;
+  /** 一覧のうち、この index の写真を PNG にする（JPEG 以外には書き込めない画面の検査用） */
+  pngIndexes?: number[];
   /**
    * 計画と結果に、表示名がまったく同じ写真を 2 枚ずつ入れる。
    * 表示名は `to_string_lossy` で作るので、別の写真が同じ名前で届きうる
@@ -108,6 +120,12 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       sortRunRefused: boolean;
       holdSort: boolean;
       holdProcess: boolean;
+      holdWrite: boolean;
+      holdList: boolean;
+      failList: boolean;
+      holdPresets: boolean;
+      failSavePreset: boolean;
+      pngIndexes: number[];
       sortDuplicateNames: boolean;
       template: Template;
     }) => {
@@ -123,6 +141,12 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       sortRunRefused,
       holdSort,
       holdProcess,
+      holdWrite,
+      holdList,
+      failList,
+      holdPresets,
+      failSavePreset,
+      pngIndexes,
       sortDuplicateNames,
       template,
     } = opts;
@@ -157,7 +181,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
     }
 
     function indexOfPath(path: string): number {
-      const m = /(\d+)\.jpg$/.exec(path);
+      const m = /(\d+)\.(?:jpg|png)$/.exec(path);
       return m ? Number(m[1]) : 0;
     }
 
@@ -205,11 +229,12 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
     function imagesFor(folder: string) {
       const dir = folder.replace(/\/+$/, "") || "/photos";
       return Array.from({ length: imageCount }, (_, i) => {
-        const path = `${dir}/${i}.jpg`;
+        const ext = pngIndexes.includes(i) ? "png" : "jpg";
+        const path = `${dir}/${i}.${ext}`;
         const saved = stored.get(path) as { rating: number | null } | undefined;
         return {
           ...template.image,
-          name: `photo-${String(i).padStart(4, "0")}.jpg`,
+          name: `photo-${String(i).padStart(4, "0")}.${ext}`,
           path,
           // 更新日は**隣り合う 2 枚を入れ替えた順**に振る（0↔1, 2↔3, ...）。
           // 名前順・その逆順のどちらとも一致しない並びなので、
@@ -272,6 +297,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       : { ...template.sortSettingsUnregistered };
 
     const presets = [template.preset];
+    let presetsHeld = holdPresets;
     /** 保存済みメタデータ。パスごとに保持し、保存 → 読み直しを繋げる */
     const stored = new Map<string, unknown>();
     let granted = false;
@@ -323,7 +349,11 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
         { ...template.folder, name: "photos", path: "/photos" },
         { ...template.folder, name: "archive", path: "/archive" },
       ],
-      list_images: (a) => imagesFor(a.path ?? "/photos"),
+      list_images: async (a) => {
+        if (holdList) await hold();
+        if (failList) throw new Error("permission denied");
+        return imagesFor(a.path ?? "/photos");
+      },
       // 取得の記録を残す。サムネイルは「出ている」だけでは検査にならず、
       // どの解像度で何回取りに来たかを見ないと再取得の有無が判らない
       get_thumbnail: (a) => {
@@ -400,8 +430,16 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       // プリセットは読み書きの往復を検査したい（Task 16 の改名）ので、
       // 配列を実際に書き換える。引数名は api.ts に合わせること
       // （save_preset は { config }、delete_preset は { name }）
-      list_presets: () => presets,
+      list_presets: async () => {
+        // 最初の 1 回だけ止める。保存後の読み直しまで止めると保存が終わらない
+        if (presetsHeld) {
+          presetsHeld = false;
+          await hold();
+        }
+        return presets;
+      },
       save_preset: (a) => {
+        if (failSavePreset) throw new Error("disk full");
         const i = presets.findIndex((p) => p.name === a.config.name);
         if (i >= 0) presets[i] = a.config;
         else presets.push(a.config);
@@ -427,10 +465,11 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       // 呼ばれた回数を記録する。「連打しても実際の書き込みは1回だけ」を
       // 検査するときの前提条件（本当に1回しか実行されていないか）に使う
       // （Task 15 fix round 裁定 T4 Minor#4）
-      write_image_metadata: ({ path, metadata }: { path: string; metadata: unknown }) => {
+      write_image_metadata: async ({ path, metadata }: { path: string; metadata: unknown }) => {
         const log = ((window as any).__writeMetadataRequests ??= []);
         log.push({ path });
         if (!granted) throw "This folder has not been approved for metadata editing";
+        if (holdWrite) await hold();
         const normalized = normalizeMetadata(metadata);
         stored.set(path, normalized);
         return { ...template.metadata, metadata: normalized, warnings: [] };
@@ -482,6 +521,12 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       sortRunRefused: options.sortRunRefused ?? false,
       holdSort: options.holdSort ?? false,
       holdProcess: options.holdProcess ?? false,
+      holdWrite: options.holdWrite ?? false,
+      holdList: options.holdList ?? false,
+      failList: options.failList ?? false,
+      holdPresets: options.holdPresets ?? false,
+      failSavePreset: options.failSavePreset ?? false,
+      pngIndexes: options.pngIndexes ?? [],
       sortDuplicateNames: options.sortDuplicateNames ?? false,
       template: TEMPLATE,
     }

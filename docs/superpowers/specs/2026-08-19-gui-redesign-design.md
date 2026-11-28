@@ -168,6 +168,8 @@ neutral・neutralVariant の chroma を 0 にしたカスタム `DynamicScheme`�
 
 ### 1-3. 形状
 
+> **→ [暗室リデザイン spec](./2026-11-27-gui-darkroom-redesign-design.md) が置き換えた**: ボタン・セグメントの `corner-full`（pill）は、暗室リデザイン spec §3-2（角丸 4〜6px の四角）が置き換えた
+
 ```
 --md-sys-shape-corner-xs:    4px   /* チップ、バッジ */
 --md-sys-shape-corner-sm:    8px   /* テキストフィールド、サムネイル */
@@ -216,6 +218,8 @@ easing は standard `cubic-bezier(0.2, 0, 0, 1)` と emphasized-decelerate の 2
 
 ### 1-7. ライト／ダークは OS 追従のみ
 
+> **→ [暗室リデザイン spec](./2026-11-27-gui-darkroom-redesign-design.md) が置き換えた**: 「OS 追従のみ」「rail にテーマボタンを置かない」は、暗室リデザイン spec §3-1（既定をダークに変え、トップバーへ移す）が置き換えた。手動切替はコミット d274892 で実装済み
+
 **手動オーバーライドは本刷新に入れない。** 選択の永続化に新規 Tauri コマンドが
 必要になり、「Rust を触らない」というスコープ制約が崩れるため。
 OS のテーマ設定に従うだけで不満 1（見た目）への回答としては足りる、と判断した。
@@ -243,6 +247,8 @@ OS のテーマ設定に従うだけで不満 1（見た目）への回答とし
 本刷新で使うのは OS 追従の経路だけだが、この構造は段階 1 から入れておく。
 
 ## 2. コンポーネントプリミティブ
+
+> **→ [暗室リデザイン spec](./2026-11-27-gui-darkroom-redesign-design.md) が置き換えた**: 「11 個で打ち止め」と `Card` による区切りは、暗室リデザイン spec §1-3・§3-6（打ち止めを解除し `Icon` などを足す。右パネルの区切りは見出し＋区切り線）が置き換えた
 
 `gui-frontend/src/lib/ui/` に配置。すべて Svelte 5 runes、`$props()` と snippet のみ。
 **どれも状態を持たず、値は `bind:value`（または `bind:checked`）で親が持つ。**
@@ -302,6 +308,8 @@ gui-frontend/src/
 ## 3. アプリシェル
 
 ### 3-1. レイアウト
+
+> **→ [暗室リデザイン spec](./2026-11-27-gui-darkroom-redesign-design.md) が置き換えた**: navigation rail（80px）は暗室リデザイン spec §1-1（上部のタブ）が、レイアウト表の rail と各カラムの既定幅は §1-2（rail を除き、既定幅は実測で決め直す）が、右パネルの折りたたみのハンドル（グリッドのヘッダー右端）は §1-1（トップバーの右端。フレームと振り分けでは畳まない §1-3）が置き換えた
 
 rail 幅は 80px 固定（アイコン + 日本語ラベル、選択インジケータは pill 形）。
 **それ以外の縦カラムはすべてドラッグで幅を変えられ、幅は `localStorage` に永続化する** —
@@ -389,6 +397,8 @@ rail の destination に昇格させた時点でこの前提は成り立たな�
 
 ### 3-2. モード間で共有する状態
 
+> **→ [暗室リデザイン spec](./2026-11-27-gui-darkroom-redesign-design.md) が置き換えた**: フレームの見本写真の出所（`focusedPath`）は暗室リデザイン spec §5-3（`samplePath` に分ける）が、メタデータモードへ入ったときの `editingPath` の決め方（空なら `focusedPath`）は §2-1（`focusedPath` があれば常にそれに合わせる）が置き換えた
+
 `App.svelte` が保持する:
 
 | 状態 | 範囲と寿命 |
@@ -428,6 +438,8 @@ rail の destination に昇格させた時点でこの前提は成り立たな�
 
 ### 3-3. rail の挙動
 
+> **→ [暗室リデザイン spec](./2026-11-27-gui-darkroom-redesign-design.md) が置き換えた**: rail は暗室リデザイン spec §1-1（上部のタブ）が置き換えた
+
 - destination: **変換 / 情報（メタデータ）/ フレーム**（アイコン + 日本語ラベル）
 - 選択中は pill 型インジケータ ＋ 塗りアイコン、非選択は outline アイコン
 - 切替アニメーションは **150ms のフェードのみ**。スライドは重く、
@@ -436,6 +448,8 @@ rail の destination に昇格させた時点でこの前提は成り立たな�
 （テーマ切替ボタンは 1-7 の判断により置かない。rail に bottom section は作らない。）
 
 ### 3-4. 未保存ガード
+
+> **→ [暗室リデザイン spec](./2026-11-27-gui-darkroom-redesign-design.md) が置き換えた**: 未保存ガードの経路が「メタデータだけ」である点は、暗室リデザイン spec §5-3（フレームの下書きも加わる）が置き換えた
 
 `lib/panels/metadataDraft.svelte.ts` が `isDirty` を持ち、離脱経路をすべてここに通す。
 
@@ -489,6 +503,8 @@ rail の destination に昇格させた時点でこの前提は成り立たな�
 ## 4. 写真グリッド
 
 ### 4-1. 密度と操作
+
+> **→ [暗室リデザイン spec](./2026-11-27-gui-darkroom-redesign-design.md) が置き換えた**: 全画面プレビュー（モーダル `PhotoViewer`）と、キー割り当て表のダブルクリック・Enter の行き先は、暗室リデザイン spec §2（グリッドの場所で切り替える「1 枚」表示。モーダルは廃止）が置き換えた
 
 - **列数は JS で算出する**: `cols = floor((W + gap) / (N + gap))`、
   出力は `grid-template-columns: repeat(cols, 1fr)`
@@ -652,6 +668,8 @@ grant する設計（`grant_metadata_editing`）になっている。承認前�
 最下部の 2 ボタンは、連続して付けていく作業が主なので次へ送りを主ボタンに置く。
 
 ### 5-3. フレームパネル
+
+> **→ [暗室リデザイン spec](./2026-11-27-gui-darkroom-redesign-design.md) が置き換えた**: プリセット名の入力欄の廃止・改名はダブルクリックのみ、という点は、暗室リデザイン spec §5-3（ダブルクリックに加え ✎ ボタン）が置き換えた
 
 現行 `ExifFrameSettings.svelte`（585 行、モーダル）を解体する。
 

@@ -1,15 +1,38 @@
 <script lang="ts">
   import { renderExifFramePreview } from "../api";
+  import FilmStrip from "../browser/FilmStrip.svelte";
+  import type { RequestKind } from "../browser/requestQueue";
   import { describeError, toast } from "../toasts.svelte";
-  import type { ExifFrameConfig } from "../types";
+  import type { ExifFrameConfig, ImageEntry } from "../types";
 
   interface Props {
     config: ExifFrameConfig | null;
     bgColor: "white" | "black";
+    /** 見本の写真（App の `samplePath`） */
     imagePath: string | null;
+    /** フォルダーが開かれているか。見本が無い理由の文言を分ける（D-12） */
+    folderOpen: boolean;
+    /** 見本のストリップに並べる写真（`visibleImages`） */
+    images: ImageEntry[];
+    thumbnailFor: (path: string, size: number) => string | undefined;
+    onRequestThumbnail: (path: string, size: number, kind: RequestKind, index: number) => void;
+    /** ストリップで見本を選ぶ。見本だけを動かす（選択・フォーカスは動かさない） */
+    onPickSample: (path: string) => void;
   }
 
-  let { config, bgColor, imagePath }: Props = $props();
+  let {
+    config,
+    bgColor,
+    imagePath,
+    folderOpen,
+    images,
+    thumbnailFor,
+    onRequestThumbnail,
+    onPickSample,
+  }: Props = $props();
+
+  /** 表示中の絵の縦横比。img の枠を絵に沿わせて中央いっぱいに広げるのに使う */
+  let ratio = $state(1);
 
   let src = $state("");
   let loading = $state(false);
@@ -43,7 +66,7 @@
         src = preview.data_url;
         // アセット由来の警告（カスタム model_map の不備など）は返ってくるので
         // 従来どおり toast する。フレーム描画由来の警告は Rust 側で捨てている
-        // （プレビューは長辺 400px 固定で偽陽性になるため。spec §5-3）
+        // （プレビューは実出力より小さい長辺で描くので偽陽性になるため。spec §5-3）
         for (const warning of preview.warnings) {
           if (reportedWarnings.has(warning)) continue;
           reportedWarnings.add(warning);
@@ -61,33 +84,63 @@
 </script>
 
 <div class="preview">
-  {#if !imagePath}
-    <!-- フレームモードに写真グリッドは出ないので「グリッドで選べ」とは書かない。
-         選び直しの導線は右パネルの「写真を選ぶ」 -->
-    <p class="status">見本にする写真がありません。右の「見本写真」から選んでください。</p>
-  {:else if loading && !src}
-    <p class="status">読み込み中...</p>
-  {:else if src}
-    <img {src} alt="Exif フレームのプレビュー" class:stale={loading} />
-  {:else}
-    <p class="status">プレビューを生成できませんでした。</p>
+  <div class="stage" data-frame-stage>
+    {#if !folderOpen}
+      <p class="status">変換か情報でフォルダーを開くと、見本を選べます</p>
+    {:else if !imagePath}
+      <p class="status">下のストリップから見本の写真を選んでください</p>
+    {:else if loading && !src}
+      <p class="status">読み込み中...</p>
+    {:else if src}
+      <img
+        {src}
+        alt="Exif フレームのプレビュー"
+        class:stale={loading}
+        style:--ratio={ratio}
+        onload={(e) => {
+          const { naturalWidth: w, naturalHeight: h } = e.currentTarget as HTMLImageElement;
+          if (w > 0 && h > 0) ratio = w / h;
+        }}
+      />
+    {:else}
+      <p class="status">プレビューを生成できませんでした。</p>
+    {/if}
+  </div>
+  {#if folderOpen && images.length > 0}
+    <FilmStrip
+      {images}
+      currentPath={imagePath}
+      {thumbnailFor}
+      {onRequestThumbnail}
+      onPick={onPickSample}
+      label="見本の写真"
+    />
   {/if}
 </div>
 
 <style>
   .preview {
     display: flex;
-    align-items: center;
-    justify-content: center;
+    flex-direction: column;
     height: 100%;
-    padding: var(--space-5);
     background: var(--md-sys-color-surface);
   }
 
+  /* 絵を置く領域。余白を引いた内寸が cq 単位の基準になる（container-type: size） */
+  .stage {
+    flex: 1;
+    min-height: 0;
+    margin: var(--space-5);
+    container-type: size;
+    display: grid;
+    place-items: center;
+  }
+
+  /* 領域いっぱいに縦横比を保って広げる。幅か高さのどちらかが内寸と一致する */
   img {
-    max-width: 100%;
-    max-height: 100%;
-    object-fit: contain;
+    width: min(100cqw, calc(100cqh * var(--ratio)));
+    aspect-ratio: var(--ratio);
+    height: auto;
     border-radius: var(--md-sys-shape-corner-sm);
     box-shadow: var(--md-sys-elevation-shadow-2);
     transition: opacity var(--md-sys-motion-duration-short)

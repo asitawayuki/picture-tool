@@ -6,6 +6,8 @@
  * 別バージョンのアプリが書いた、途中で壊れた、のいずれもありうる）。
  */
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   COLUMN_KEYS,
   COLUMN_SPECS,
@@ -14,6 +16,8 @@ import {
   parseCollapsed,
   parseWidths,
   serializeWidths,
+  WIDTHS_STORAGE_KEY,
+  type ColumnKey,
 } from "./columns";
 
 describe("clampWidth", () => {
@@ -95,5 +99,43 @@ describe("COLUMN_SPECS", () => {
       expect(spec.default).toBeLessThanOrEqual(spec.max);
       expect(spec.min).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("COLUMN_SPECS の max", () => {
+  /**
+   * 「minWidth のウィンドウで左右を max まで広げても、グリッドに 1 列分が残る」（`columns.ts` の doc）。
+   * 窓の最小幅は Tauri の設定から読む（写すと、設定を変えたときに検査だけ古くなる）。
+   * 組み合わせは spec §1-2 のカラム構成（振り分けは左カラムを出さない）
+   */
+  const conf = JSON.parse(
+    readFileSync(join(import.meta.dir, "../../../../gui/tauri.conf.json"), "utf8")
+  ) as { app: { windows: { minWidth: number }[] } };
+  const minWindow = conf.app.windows[0].minWidth;
+  /** 1 列分。サムネイルの目標幅の既定（200px）と同じ */
+  const ONE_COLUMN = 200;
+  const PAIRS: [ColumnKey | null, ColumnKey][] = [
+    ["folder", "convert"],
+    ["folder", "metadata"],
+    ["presets", "frame"],
+    [null, "sort"],
+  ];
+
+  test("前提条件: 窓の最小幅を読めている", () => {
+    expect(minWindow).toBeGreaterThan(0);
+  });
+
+  for (const [left, right] of PAIRS) {
+    test(`${left ?? "（左なし）"} + ${right} を max にしてもグリッドに 1 列分が残る`, () => {
+      const leftMax = left === null ? 0 : COLUMN_SPECS[left].max;
+      expect(minWindow - leftMax - COLUMN_SPECS[right].max).toBeGreaterThanOrEqual(ONE_COLUMN);
+    });
+  }
+});
+
+describe("WIDTHS_STORAGE_KEY", () => {
+  test("既定幅を作り直すので v1 の保存値は読まない（キーが v1 と違う）", () => {
+    expect(WIDTHS_STORAGE_KEY).not.toBe("picture-tool.layout.widths.v1");
+    expect(WIDTHS_STORAGE_KEY).toBe("picture-tool.layout.widths.v2");
   });
 });

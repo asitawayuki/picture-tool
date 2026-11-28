@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { sortPlan } from "../dto.contract";
 import type { KeepReason, SortItem, SortPlan } from "../types";
-import { keepReasonLabel, summarize } from "./sortLabels";
+import { keepReasonLabel, listSummary, summarize } from "./sortLabels";
 
 function move(folder: string, overwrite = false): SortItem {
   return {
@@ -41,6 +41,24 @@ describe("summarize（右パネルの要約: {photos} 枚 → {folders} フォ�
 
   test("空の計画は全部 0", () => {
     expect(summarize(planOf([]))).toEqual({ photos: 0, folders: 0, overwrites: 0, kept: 0 });
+  });
+});
+
+describe("listSummary（一覧の上の要約: N 件 · 移す a · 残す b · 上書き c）", () => {
+  test("移す 3（うち上書き 1）・残す 2 の計画は total 5・move 3・keep 2・overwrite 1", () => {
+    const plan = planOf([
+      move("261123"),
+      move("261123", true),
+      move("261124"),
+      keep({ kind: "no_capture_date" }),
+      keep({ kind: "unreadable", message: "x" }),
+    ]);
+    expect(listSummary(plan)).toEqual({ total: 5, move: 3, keep: 2, overwrite: 1 });
+  });
+
+  test("全部残す計画は move 0・overwrite 0", () => {
+    const plan = planOf([keep({ kind: "hdr_without_pair" }), keep({ kind: "no_capture_date" })]);
+    expect(listSummary(plan)).toEqual({ total: 2, move: 0, keep: 2, overwrite: 0 });
   });
 });
 

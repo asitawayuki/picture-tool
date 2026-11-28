@@ -28,7 +28,7 @@ pub struct ProcessingState {
     /// だけで、そのフォルダー配下の全 JPEG のメタデータが追加の同意なしに
     /// 書き換え可能になってしまう（それぞれのダイアログが承認したことだけを承認する）。
     pub metadata_roots: WritableRoots,
-    /// メタデータの下書きに未保存の変更があるか。
+    /// メタデータの下書き、またはフレームの下書きに未保存の変更があるか。
     /// フロントが `set_unsaved_state` で更新し、終了時の確認だけがこれを読む
     pub unsaved: AtomicBool,
     /// 終了確認のダイアログを表示中か。

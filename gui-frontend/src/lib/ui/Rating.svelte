@@ -110,7 +110,7 @@
   }
 
   .star.filled {
-    color: var(--md-sys-color-primary);
+    color: var(--md-sys-color-rating);
   }
 
   .star:disabled {

@@ -15,6 +15,9 @@ import { clearStorageOnce, installTauriStub } from "./stub";
  * 位置を動かすときは外側の `.scroller` を掴むこと。
  */
 const scrollerOf = (page: import("@playwright/test").Page) => page.locator(".scroller");
+/** 1 枚表示の本体（D-16）。モーダルの「画像プレビュー」を置き換えた名前付きの領域 */
+const loupeOf = (page: import("@playwright/test").Page) =>
+  page.getByRole("region", { name: "1 枚表示" });
 
 test.describe("写真グリッド", () => {
   test.beforeEach(async ({ page }) => {
@@ -51,7 +54,7 @@ test.describe("写真グリッド", () => {
     expect(new Set(kinds)).toEqual(new Set(["option"]));
   });
 
-  test("Space は選択、Enter はプレビュー（現行から変わる。spec §4-1）", async ({ page }) => {
+  test("Space は選択、Enter は 1 枚表示（spec §2）", async ({ page }) => {
     const grid = page.getByRole("listbox", { name: "写真" });
     await grid.getByRole("option").first().click();
     await expect(page.getByRole("button", { name: "1 枚を変換" })).toBeVisible();
@@ -60,7 +63,9 @@ test.describe("写真グリッド", () => {
     await expect(page.getByRole("button", { name: "0 枚を変換" })).toBeVisible();
 
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("dialog", { name: "画像プレビュー" })).toBeVisible();
+    await expect(loupeOf(page)).toBeVisible();
+    // 1 枚表示はグリッドの場所で切り替わる（モーダルではない）。一覧は外れる
+    await expect(grid).toHaveCount(0);
   });
 
   test("矢印キーでフォーカスが動き、下キーは 1 行分動く", async ({ page }) => {
@@ -120,13 +125,13 @@ test.describe("写真グリッド", () => {
     );
   });
 
-  test("プレビューのフィルムストリップが現在位置を示し、クリックで送れる", async ({
+  test("1 枚表示のフィルムストリップが現在位置を示し、クリックで送れる", async ({
     page,
   }) => {
     const grid = page.getByRole("listbox", { name: "写真" });
     await grid.getByRole("option").first().dblclick();
 
-    const viewer = page.getByRole("dialog", { name: "画像プレビュー" });
+    const viewer = loupeOf(page);
     await expect(viewer).toBeVisible();
     await expect(viewer.getByText("1 / 3000")).toBeVisible();
 
@@ -147,22 +152,25 @@ test.describe("写真グリッド", () => {
     // グリッドのサムネイルが届くたびにストリップの $effect が再走し、
     // 捨てられた要求が出し直されるため（実測で確認済み）
     const grid = page.getByRole("listbox", { name: "写真" });
-    await grid.getByRole("option").first().dblclick();
-
-    const viewer = page.getByRole("dialog", { name: "画像プレビュー" });
-    await expect(viewer).toBeVisible();
-    // ストリップの要求が捌ける前にグリッドを動かす（＝破棄の機会を作る）
+    // ストリップの要求が捌ける前に、グリッドの要求を末尾へ動かしておく（＝破棄の機会を作る）。
+    // 1 枚表示ではグリッドが外れるので、グリッドを動かすのは開く直前にする
+    await grid.getByRole("option").first().click();
     await scrollerOf(page).evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await expect(grid.getByRole("option").last()).toHaveAttribute("aria-posinset", "3000");
+    await page.getByRole("radiogroup", { name: "表示" }).getByText("1 枚", { exact: true }).click();
+
+    const viewer = loupeOf(page);
+    await expect(viewer).toBeVisible();
 
     await expect(
       viewer.getByRole("button", { name: /^1 枚目/ }).locator("img")
     ).toHaveAttribute("src", /^data:image\/jpeg;base64,.+/);
   });
 
-  test("プレビューは ← → で送れ、Esc で閉じる", async ({ page }) => {
+  test("1 枚表示は ← → で送れ、Esc で一覧へ戻る", async ({ page }) => {
     const grid = page.getByRole("listbox", { name: "写真" });
     await grid.getByRole("option").first().dblclick();
-    const viewer = page.getByRole("dialog", { name: "画像プレビュー" });
+    const viewer = loupeOf(page);
 
     await page.keyboard.press("ArrowRight");
     await expect(viewer.getByText("2 / 3000")).toBeVisible();
@@ -171,9 +179,10 @@ test.describe("写真グリッド", () => {
 
     await page.keyboard.press("Escape");
     await expect(viewer).toHaveCount(0);
+    await expect(grid).toBeVisible();
   });
 
-  test("プレビューを連打で送っても、フル画像は止まった先の写真だけ取りに行く", async ({ page }) => {
+  test("1 枚表示を連打で送っても、フル画像は止まった先の写真だけ取りに行く", async ({ page }) => {
     // フル画像は 1 枚数百 ms のデコードなので、通過しただけの写真まで取りに行くと
     // 止まった先の 1 枚がその後ろに並んで遅れる
     const fullImageRequests = () =>
@@ -184,30 +193,43 @@ test.describe("写真グリッド", () => {
       );
     const grid = page.getByRole("listbox", { name: "写真" });
     await grid.getByRole("option").first().dblclick();
-    const viewer = page.getByRole("dialog", { name: "画像プレビュー" });
+    const viewer = loupeOf(page);
     // 前提条件: 開いた 1 枚目は取りに行っている
     await expect.poll(fullImageRequests).toEqual(["/photos/0.jpg"]);
 
     // キーリピート相当（約 30 ms 間隔で 10 回）。間隔を空けるのは、同じタスク内で
-    // 送ると $effect がまとめて 1 回しか走らず、何も検査できないため
-    await page.evaluate(async () => {
-      for (let i = 0; i < 10; i++) {
-        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    // 送ると $effect がまとめて 1 回しか走らず、何も検査できないため。
+    // **送り先は本体の要素。** 1 枚表示は window では受けないので、window に送ると
+    // 何も起きず、取りに行かないまま通ってしまう
+    const press = () =>
+      viewer.evaluate((el) =>
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
+      );
+    // 前提条件: 本体へ送ったキーで実際に送られる
+    await press();
+    await expect(viewer.getByText("2 / 3000")).toBeVisible();
+    // 単発の送りは止まった先として取りに行く。待ってから連打に入る（待たないと
+    // 1.jpg を取りに行くかどうかが連打の開始の早さで変わる）
+    await expect.poll(fullImageRequests).toEqual(["/photos/0.jpg", "/photos/1.jpg"]);
+    await viewer.evaluate(async (el) => {
+      for (let i = 0; i < 9; i++) {
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
         await new Promise((r) => setTimeout(r, 30));
       }
     });
     await expect(viewer.getByText("11 / 3000")).toBeVisible();
 
     await expect.poll(fullImageRequests).toContain("/photos/10.jpg");
-    expect(await fullImageRequests()).toEqual(["/photos/0.jpg", "/photos/10.jpg"]);
+    // 連打で通過した 2〜9.jpg は取りに行かない
+    expect(await fullImageRequests()).toEqual(["/photos/0.jpg", "/photos/1.jpg", "/photos/10.jpg"]);
   });
 
-  test("プレビューの矩形ドラッグで拡大し、クリックで解除する", async ({ page }) => {
+  test("1 枚表示の矩形ドラッグで拡大し、クリックで解除する", async ({ page }) => {
     // ズームは Task 14 で「移設したが触っていない」唯一の部分。
     // 壊れていたら写し間違いなので、ここだけは実際にドラッグして見る
     const grid = page.getByRole("listbox", { name: "写真" });
     await grid.getByRole("option").first().dblclick();
-    const viewer = page.getByRole("dialog", { name: "画像プレビュー" });
+    const viewer = loupeOf(page);
     const image = viewer.locator("img.preview-image");
     await expect(image).toBeVisible();
 

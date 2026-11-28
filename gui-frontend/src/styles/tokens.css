@@ -19,7 +19,8 @@
  * :root:not([data-theme="dark"]) がメディアクエリ側を降ろすこの形なら
  * 両方向の上書きが成立する。
  *
- * 本刷新で使うのは OS 追従の経路だけ（手動切替は入れない）。
+ * 手動切替（theme.svelte.ts）は data-theme を明示的に書く。メディアクエリ側は
+ * data-theme が無いときの OS 追従の経路で、:not([data-theme="dark"]) がそれを降ろす。
  */
 :root,
 :root[data-theme="dark"] {
@@ -44,6 +45,10 @@
   --md-sys-color-inverse-surface: var(--_dark-inverse-surface);
   --md-sys-color-inverse-on-surface: var(--_dark-inverse-on-surface);
   --md-sys-color-scrim: var(--_dark-scrim);
+  --md-sys-color-selection: var(--_dark-selection);
+  --md-sys-color-on-selection: var(--_dark-on-selection);
+  --md-sys-color-rating: var(--_dark-rating);
+  --md-sys-color-caution: var(--_dark-caution);
   color-scheme: dark;
 }
 
@@ -70,6 +75,10 @@
     --md-sys-color-inverse-surface: var(--_light-inverse-surface);
     --md-sys-color-inverse-on-surface: var(--_light-inverse-on-surface);
     --md-sys-color-scrim: var(--_light-scrim);
+    --md-sys-color-selection: var(--_light-selection);
+    --md-sys-color-on-selection: var(--_light-on-selection);
+    --md-sys-color-rating: var(--_light-rating);
+    --md-sys-color-caution: var(--_light-caution);
     color-scheme: light;
   }
 }
@@ -96,6 +105,10 @@
   --md-sys-color-inverse-surface: var(--_light-inverse-surface);
   --md-sys-color-inverse-on-surface: var(--_light-inverse-on-surface);
   --md-sys-color-scrim: var(--_light-scrim);
+  --md-sys-color-selection: var(--_light-selection);
+  --md-sys-color-on-selection: var(--_light-on-selection);
+  --md-sys-color-rating: var(--_light-rating);
+  --md-sys-color-caution: var(--_light-caution);
   color-scheme: light;
 }
 
@@ -105,14 +118,10 @@
   --md-sys-shape-corner-sm: 8px;    /* テキストフィールド、サムネイル */
   --md-sys-shape-corner-md: 12px;   /* カード、パネル */
   --md-sys-shape-corner-lg: 16px;   /* ダイアログ */
-  --md-sys-shape-corner-full: 999px; /* ボタン、セグメント、選択インジケータ */
-
-  /* ---- 構造的な寸法（spec §3-1） ----
-   * 部品固有の内部寸法は各コンポーネントに直接書く（Global Constraints）が、
-   * rail 幅だけは NavigationRail・AppShell の当たり判定・Toast の左端が
-   * 同じ値を見ている必要があるのでここに置く。
-   */
-  --rail-width: 80px;
+  --md-sys-shape-corner-full: 999px; /* チェックの円、トグルのつまみ */
+  --shape-control: 6px;       /* ボタン・セグメントの外枠（darkroom spec §3-2） */
+  --shape-segment-inner: 4px; /* セグメントの中の選択面。外枠より 2px 内側に浮く */
+  --shape-thumb: 3px;         /* サムネイル。写真を角で削らない */
 
   /* ---- 余白（spec §1-4）: 4px グリッドの 6 段 ---- */
   --space-1: 4px;

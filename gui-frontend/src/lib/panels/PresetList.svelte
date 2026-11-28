@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tooltip } from "../ui/tooltip";
   import IconButton from "../ui/IconButton.svelte";
   import type { ExifFrameConfig } from "../types";
   import { BUNDLED_PRESET_NAME } from "./frameDraft.svelte";
@@ -6,14 +7,16 @@
   interface Props {
     presets: ExifFrameConfig[];
     editingName: string;
+    /** 未保存の変更があるプリセット名。印を出す。なければ null */
+    unsavedName: string | null;
     onSelect: (name: string) => void;
-    /** ダブルクリックでの改名。名前を変えるだけで、旧名の削除は保存時 */
+    /** ダブルクリックと ✎ での改名。名前を変えるだけで、旧名の削除は保存時 */
     onRename: (name: string) => void;
     onCreate: () => void;
     onDelete: (name: string) => void;
   }
 
-  let { presets, editingName, onSelect, onRename, onCreate, onDelete }: Props = $props();
+  let { presets, editingName, unsavedName, onSelect, onRename, onCreate, onDelete }: Props = $props();
 
   let renaming = $state<string | null>(null);
   let renameValue = $state("");
@@ -40,7 +43,7 @@
 <div class="preset-list">
   <div class="head">
     <span>プリセット</span>
-    <IconButton label="新規プリセット" icon="＋" onclick={onCreate} />
+    <IconButton label="新規プリセット" icon="add" onclick={onCreate} />
   </div>
 
   <ul>
@@ -70,10 +73,18 @@
           >
             {preset.name}
           </button>
+          {#if preset.name === unsavedName}
+            <span class="unsaved-mark" role="img" aria-label="未保存" use:tooltip={"未保存の変更があります"}>●</span>
+          {/if}
           {#if preset.name !== BUNDLED_PRESET_NAME}
             <IconButton
+              label="{preset.name} の名前を変更"
+              icon="edit"
+              onclick={() => startRename(preset.name)}
+            />
+            <IconButton
               label="{preset.name} を削除"
-              icon="🗑"
+              icon="delete"
               onclick={() => onDelete(preset.name)}
             />
           {/if}
@@ -82,7 +93,6 @@
     {/each}
   </ul>
 
-  <p class="hint">項目をダブルクリックで改名できます。</p>
 </div>
 
 <style>
@@ -123,7 +133,7 @@
     text-align: left;
     padding: var(--space-2) var(--space-3);
     border: none;
-    border-radius: var(--md-sys-shape-corner-full);
+    border-radius: var(--shape-control);
     background: none;
     color: var(--md-sys-color-on-surface);
     font: var(--md-sys-typescale-body-md);
@@ -134,8 +144,12 @@
   }
 
   .item.active {
-    background: var(--md-sys-color-primary-container);
-    color: var(--md-sys-color-on-primary-container);
+    background: var(--md-sys-color-selection);
+    color: var(--md-sys-color-on-selection);
+  }
+
+  .unsaved-mark {
+    color: var(--md-sys-color-caution);
   }
 
   .rename {
@@ -147,11 +161,5 @@
     background: var(--md-sys-color-surface-container-highest);
     color: var(--md-sys-color-on-surface);
     font: var(--md-sys-typescale-body-md);
-  }
-
-  .hint {
-    margin: 0;
-    font: var(--md-sys-typescale-body-sm);
-    color: var(--md-sys-color-on-surface-variant);
   }
 </style>

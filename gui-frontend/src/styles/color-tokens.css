@@ -27,6 +27,10 @@
   --_light-inverse-surface: #303030;
   --_light-inverse-on-surface: #f1f1f1;
   --_light-scrim: #000000;
+  --_light-selection: #e4e1e9;
+  --_light-on-selection: #1b1b21;
+  --_light-rating: #846700;
+  --_light-caution: #7d4400;
 
   /* ダーク */
   --_dark-primary: #c0c1ff;
@@ -50,4 +54,8 @@
   --_dark-inverse-surface: #e2e2e2;
   --_dark-inverse-on-surface: #303030;
   --_dark-scrim: #000000;
+  --_dark-selection: #464554;
+  --_dark-on-selection: #e3e0f2;
+  --_dark-rating: #f4c000;
+  --_dark-caution: #ffb779;
 }

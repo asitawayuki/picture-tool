@@ -13,12 +13,12 @@ async function open(page: Page, options: StubOptions = {}) {
   await page.goto("/");
 }
 
-function rail(page: Page) {
+function modes(page: Page) {
   return page.getByRole("navigation", { name: "モード" });
 }
 
 async function openSort(page: Page) {
-  await rail(page).getByRole("button", { name: "振り分け" }).click();
+  await modes(page).getByRole("button", { name: "振り分け" }).click();
 }
 
 const list = (page: Page) => page.getByRole("table", { name: "振り分けの一覧" });
@@ -53,6 +53,26 @@ test.describe("振り分けモード", () => {
     await expect(rows.filter({ hasText: "20261124-DSC05538.jxl" }).getByText("名前が衝突")).toBeVisible();
   });
 
+  test("header summarizes the plan", async ({ page }) => {
+    await open(page);
+    await openSort(page);
+    const center = page.locator('[data-region="center"]');
+    const header = center.locator("header");
+
+    await expect(header.getByText("5 件 · 移す 3 · 残す 2 · 上書き 1")).toBeVisible();
+    await expect(header.getByRole("button", { name: "読み直す" })).toBeEnabled();
+
+    // 前提: 受け箱のパスはインスペクターにある（無いと下の「出ない」が何も見ていない）
+    const inbox = page.locator('[data-region="right"]').getByText("/home/user/LrC", { exact: true });
+    await expect(inbox).toBeVisible();
+    await expect(center.getByText("/home/user/LrC", { exact: true })).toHaveCount(0);
+
+    // 普通に移す行の状態列は「移動」、上書きの行は「上書き」
+    const rows = list(page).getByRole("rowgroup").last().getByRole("row");
+    await expect(rows.filter({ hasText: "20261123-DSC05534.jxl" }).getByRole("cell").last()).toHaveText("移動");
+    await expect(rows.filter({ hasText: "20261124-DSC05536.jxl" }).getByRole("cell").last()).toHaveText("上書き");
+  });
+
   test("表示名が同じ写真が 2 枚あっても、一覧と結果に 2 行ずつ出る", async ({ page }) => {
     await open(page, { sortDuplicateNames: true });
     await openSort(page);
@@ -82,7 +102,7 @@ test.describe("振り分けモード", () => {
     await open(page, { sortRegistered: false });
     await openSort(page);
     await expect(runButton(page)).toBeDisabled();
-    await expect(page.getByText("受け箱とルートを登録", { exact: false }).first()).toBeVisible();
+    await expect(page.getByText("受け箱とルートを登録すると実行できます")).toBeVisible();
 
     // 登録すれば（前提の裏返し）実行できる。両方そろうまで無効のまま
     const panel = page.locator('[data-region="right"]');
@@ -90,6 +110,7 @@ test.describe("振り分けモード", () => {
     await expect(runButton(page)).toBeDisabled();
     await panel.getByRole("button", { name: "ルートを選択..." }).click();
     await expect(runButton(page)).toBeEnabled();
+    await expect(page.getByText("受け箱とルートを登録すると実行できます")).toHaveCount(0);
     await expect(list(page).getByRole("rowgroup").last().getByRole("row")).toHaveCount(5);
   });
 
@@ -154,12 +175,14 @@ test.describe("振り分けモード", () => {
     await runButton(page).click();
     await expect(page.getByRole("dialog", { name: "振り分け中..." })).toBeVisible();
 
-    await rail(page).getByRole("button", { name: "変換" }).dispatchEvent("click");
-    await expect(rail(page).getByRole("button", { name: "変換" })).toHaveAttribute(
+    await modes(page).getByRole("button", { name: "変換" }).dispatchEvent("click");
+    await expect(modes(page).getByRole("button", { name: "変換" })).toHaveAttribute(
       "aria-current",
       "page"
     );
     await expect(page.getByRole("button", { name: "1 枚を変換" })).toBeDisabled();
+    // 振り分けの実行中は理由の行が出る（進捗ではなく変換側の理由）
+    await expect(page.getByText("振り分けの実行中は変換できません")).toBeVisible();
   });
 
   test("変換の実行中は振り分けを開始できない", async ({ page }) => {
@@ -167,17 +190,18 @@ test.describe("振り分けモード", () => {
     await readyConvert(page);
     await openSort(page);
     await expect(runButton(page)).toBeEnabled();
-    await rail(page).getByRole("button", { name: "変換" }).click();
+    await modes(page).getByRole("button", { name: "変換" }).click();
 
     await page.getByRole("button", { name: "1 枚を変換" }).click();
     await expect(page.getByRole("dialog", { name: "変換中..." })).toBeVisible();
 
-    await rail(page).getByRole("button", { name: "振り分け" }).dispatchEvent("click");
-    await expect(rail(page).getByRole("button", { name: "振り分け" })).toHaveAttribute(
+    await modes(page).getByRole("button", { name: "振り分け" }).dispatchEvent("click");
+    await expect(modes(page).getByRole("button", { name: "振り分け" })).toHaveAttribute(
       "aria-current",
       "page"
     );
     await expect(runButton(page)).toBeDisabled();
+    await expect(page.getByText("変換の実行中は振り分けできません")).toBeVisible();
   });
 
   test("振り分けモードでは左カラムが出ない", async ({ page }) => {

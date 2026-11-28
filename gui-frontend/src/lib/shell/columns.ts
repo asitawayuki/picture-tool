@@ -25,23 +25,29 @@ export interface ColumnSpec {
 }
 
 /**
- * 既定値は spec §3-1 のレイアウト表から。
+ * 既定値は暗室リデザインで実測して決め直した（spec §7-2。表は計画の実施メモ Task 6）。
+ * 1100×800 と 1440×800 で、変換・情報のグリッドのヘッダーの部品が自然幅を保ち、
+ * グリッドが 2 列以上（サムネイル 200px）、インスペクターのフッターがスクロールせずに見えること。
+ * 1440 では、変換（左 200 ＋ 右 280）は検索欄までが 1 段に並び、情報（左 200 ＋ 右 300）は
+ * サイズのスライダーまで並ぶ。
+ *
  * min は「そのカラムが役目を果たせる最小」、max は「グリッドを潰さない最大」。
- * minWidth 1100 のウィンドウで rail 80 + 左 max + 右 max を引いても
- * グリッドに 1 列分（内側 200px 弱）が残るように取ってある。
+ * minWidth 1100 のウィンドウで 左 max + 右 max を引いても、グリッドに 1 列分（200px）が
+ * 残るように取ってある（`columns.test.ts` が組み合わせごとに検査する）。
  */
 export const COLUMN_SPECS: Record<ColumnKey, ColumnSpec> = {
-  folder: { default: 240, min: 180, max: 400 },
+  folder: { default: 200, min: 180, max: 400 },
   presets: { default: 220, min: 160, max: 360 },
-  convert: { default: 320, min: 260, max: 480 },
-  metadata: { default: 360, min: 280, max: 520 },
+  convert: { default: 280, min: 260, max: 480 },
+  metadata: { default: 300, min: 280, max: 500 },
   frame: { default: 360, min: 280, max: 520 },
   sort: { default: 320, min: 260, max: 480 },
 };
 
 export type ColumnWidths = Record<ColumnKey, number>;
 
-export const WIDTHS_STORAGE_KEY = "picture-tool.layout.widths.v1";
+/** v2: 暗室リデザインで既定幅を作り直す（D-14）。v1 の保存値は読まず、全員が一度だけ既定幅に戻る */
+export const WIDTHS_STORAGE_KEY = "picture-tool.layout.widths.v2";
 export const RIGHT_COLLAPSED_STORAGE_KEY = "picture-tool.layout.right-collapsed.v1";
 
 export function defaultWidths(): ColumnWidths {

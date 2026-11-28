@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "../ui/Icon.svelte";
   import { onMount } from "svelte";
   import { listDirectory, listDrives, loadFavorites, saveFavorites } from "../api";
   import { toast, describeError } from "../toasts.svelte";
@@ -122,7 +123,7 @@
 
 <div class="folder-tree">
   {#if favorites.length > 0}
-    <div class="section-header">⭐ お気に入り</div>
+    <div class="section-header"><Icon name="star" size={14} />お気に入り</div>
     <div class="favorites">
       {#each favoriteNodes as node}
         {@render treeNode(node, 0)}
@@ -130,7 +131,7 @@
     </div>
   {/if}
 
-  <div class="section-header">💾 ドライブ</div>
+  <div class="section-header"><Icon name="save" size={14} />ドライブ</div>
   <div class="tree-content">
     {#each roots as node}
       {@render treeNode(node, 0)}
@@ -150,13 +151,13 @@
     >
       <span class="icon" aria-hidden="true">
         {#if node.loading}
-          ⏳
+          <Icon name="loading" size={14} />
         {:else if node.error}
-          ⚠
+          <Icon name="warning" size={14} />
         {:else if node.expanded}
-          📂
+          <Icon name="folder-open" size={14} />
         {:else}
-          📁
+          <Icon name="folder" size={14} />
         {/if}
       </span>
       <span class="name">{node.entry.name}</span>
@@ -169,7 +170,7 @@
       aria-label="{node.entry.name} を{isFavorite ? 'お気に入りから削除' : 'お気に入りに追加'}"
       onclick={() => toggleFavorite(node.entry.path)}
     >
-      {isFavorite ? "★" : "☆"}
+      <Icon name="star" size={14} filled={isFavorite} />
     </button>
   </div>
 
@@ -194,6 +195,9 @@
   }
 
   .section-header {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
     padding: var(--space-2) var(--space-3);
     color: var(--md-sys-color-on-surface-variant);
     font: var(--md-sys-typescale-body-sm);
@@ -220,16 +224,16 @@
   .tree-row {
     display: flex;
     align-items: center;
-    border-radius: var(--md-sys-shape-corner-full);
+    border-radius: var(--shape-control);
   }
 
   .tree-row.selected {
-    background: var(--md-sys-color-primary-container);
-    color: var(--md-sys-color-on-primary-container);
+    background: var(--md-sys-color-selection);
+    color: var(--md-sys-color-on-selection);
   }
 
   .tree-row.selected .tree-item {
-    color: var(--md-sys-color-on-primary-container);
+    color: var(--md-sys-color-on-selection);
   }
 
   .tree-item {
@@ -252,7 +256,7 @@
     background: none;
     border: none;
     color: var(--md-sys-color-on-surface-variant);
-    font: var(--md-sys-typescale-body-md);
+    display: flex;
     line-height: 1;
     padding: var(--space-1) var(--space-2);
     cursor: pointer;
@@ -280,7 +284,7 @@
 
   .icon {
     flex-shrink: 0;
-    font-size: 14px;
+    display: flex;
   }
 
   .name {

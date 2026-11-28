@@ -25,7 +25,7 @@ import {
  */
 const SOURCE_HEX = "#6366F1";
 
-/** spec §1-1 の表で「使う」と決めた 21 ロール。これ以外は定義しない。 */
+/** spec §1-1 の表で「使う」と決めた 21 ロール（MaterialDynamicColors の組を写す）。 */
 const ROLES: [string, { getArgb(scheme: DynamicScheme): number }][] = [
   ["primary", MaterialDynamicColors.primary],
   ["on-primary", MaterialDynamicColors.onPrimary],
@@ -50,6 +50,43 @@ const ROLES: [string, { getArgb(scheme: DynamicScheme): number }][] = [
   ["scrim", MaterialDynamicColors.scrim],
 ];
 
+/**
+ * 自前の 4 ロール（darkroom 刷新 spec §3-1。同 §1-1 の「secondary / tertiary は定義しない」を
+ * この用途に限って解除したもの）。M3 の標準ロールでは表せない 3 段目までを持つ。
+ *
+ * - selection / on-selection: 広い選択面（選択中の行・セグメント・オンのチップ）。primary と同じ色相で
+ *   chroma を落とす。写真の横に彩度の高い広い面を出さない（F10）。chroma は
+ *   primary-container の半分以下であることを contrast.test.ts が縛る
+ * - rating: ★。黄系。記号だけなので面の上で 3:1
+ * - caution: 未保存の印・「未選択」・「上書き」。琥珀系。文字にも使うので面の上で 4.5:1
+ *
+ * トーンは明暗で別に決める（暗い面の上では明るく、明るい面の上では暗く）。
+ */
+// ライトの primary-container（tone 90）は chroma が元々低い（約 16）ので、半分以下に収めるには 6 まで落とす
+const SELECTION_CHROMA = { dark: 12, light: 6 };
+const RATING = { hue: 90, chroma: 80 };
+const CAUTION = { hue: 60, chroma: 75 };
+
+function customRoles(isDark: boolean): [string, number][] {
+  const primary = Hct.fromInt(argbFromHex(SOURCE_HEX));
+  const selection = TonalPalette.fromHueAndChroma(primary.hue, SELECTION_CHROMA[isDark ? "dark" : "light"]);
+  const rating = TonalPalette.fromHueAndChroma(RATING.hue, RATING.chroma);
+  const caution = TonalPalette.fromHueAndChroma(CAUTION.hue, CAUTION.chroma);
+  return isDark
+    ? [
+        ["selection", selection.tone(30)],
+        ["on-selection", selection.tone(90)],
+        ["rating", rating.tone(80)],
+        ["caution", caution.tone(80)],
+      ]
+    : [
+        ["selection", selection.tone(90)],
+        ["on-selection", selection.tone(10)],
+        ["rating", rating.tone(45)],
+        ["caution", caution.tone(35)],
+      ];
+}
+
 function buildScheme(isDark: boolean): DynamicScheme {
   const source = Hct.fromInt(argbFromHex(SOURCE_HEX));
   return new DynamicScheme({
@@ -59,9 +96,9 @@ function buildScheme(isDark: boolean): DynamicScheme {
     isDark,
     // primary だけ source の chroma を保つ
     primaryPalette: TonalPalette.fromHueAndChroma(source.hue, source.chroma),
-    // secondary / tertiary は spec §1-1 で「定義しない」と決めたロールにしか
-    // 使われないが、DynamicScheme は必ず全パレットを持つ。無彩色にしておけば
-    // 誤って参照しても色が漏れない。
+    // secondary / tertiary の M3 標準ロールは使わない。DynamicScheme は必ず全パレットを
+    // 持つので、無彩色にして誤参照でも色が漏れないようにする。選択面などの自前ロールは
+    // customRoles() が作る。
     secondaryPalette: TonalPalette.fromHueAndChroma(source.hue, 0),
     tertiaryPalette: TonalPalette.fromHueAndChroma(source.hue, 0),
     // 面と線は完全な無彩色（spec §1-2）
@@ -75,9 +112,11 @@ function buildScheme(isDark: boolean): DynamicScheme {
 function block(isDark: boolean): string {
   const scheme = buildScheme(isDark);
   const prefix = isDark ? "dark" : "light";
-  return ROLES.map(
-    ([name, color]) => `  --_${prefix}-${name}: ${hexFromArgb(color.getArgb(scheme))};`
-  ).join("\n");
+  const all: [string, number][] = [
+    ...ROLES.map(([name, color]): [string, number] => [name, color.getArgb(scheme)]),
+    ...customRoles(isDark),
+  ];
+  return all.map(([name, argb]) => `  --_${prefix}-${name}: ${hexFromArgb(argb)};`).join("\n");
 }
 
 const css = `/* 生成物。編集しないこと。
