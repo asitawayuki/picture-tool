@@ -65,3 +65,20 @@ export function sortBlocker(s: {
   if (summarize(s.plan).photos === 0) return say("振り分けられる写真がありません");
   return null;
 }
+
+/**
+ * フレームの「保存」。理由の行を出すのは「保存できない状態」だけで、
+ * 保存中・変更なしは無効でも行を出さない。
+ */
+export function frameBlocker(s: {
+  saving: boolean;
+  nameEmpty: boolean;
+  conflict: boolean;
+  dirty: boolean;
+}): Blocker | null {
+  if (s.saving) return silent;
+  if (s.nameEmpty) return say("プリセット名を入力してください");
+  if (s.conflict) return say("同じ名前のプリセットが既にあります");
+  if (!s.dirty) return silent;
+  return null;
+}

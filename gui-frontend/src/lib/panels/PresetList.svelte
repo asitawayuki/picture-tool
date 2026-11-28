@@ -6,6 +6,8 @@
   interface Props {
     presets: ExifFrameConfig[];
     editingName: string;
+    /** 未保存の変更があるプリセット名。印を出す。なければ null */
+    unsavedName: string | null;
     onSelect: (name: string) => void;
     /** ダブルクリックでの改名。名前を変えるだけで、旧名の削除は保存時 */
     onRename: (name: string) => void;
@@ -13,7 +15,7 @@
     onDelete: (name: string) => void;
   }
 
-  let { presets, editingName, onSelect, onRename, onCreate, onDelete }: Props = $props();
+  let { presets, editingName, unsavedName, onSelect, onRename, onCreate, onDelete }: Props = $props();
 
   let renaming = $state<string | null>(null);
   let renameValue = $state("");
@@ -70,6 +72,9 @@
           >
             {preset.name}
           </button>
+          {#if preset.name === unsavedName}
+            <span class="unsaved-mark" role="img" aria-label="未保存" title="未保存の変更があります">●</span>
+          {/if}
           {#if preset.name !== BUNDLED_PRESET_NAME}
             <IconButton
               label="{preset.name} を削除"
@@ -136,6 +141,10 @@
   .item.active {
     background: var(--md-sys-color-selection);
     color: var(--md-sys-color-on-selection);
+  }
+
+  .unsaved-mark {
+    color: var(--md-sys-color-caution);
   }
 
   .rename {

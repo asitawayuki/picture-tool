@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { clearStorageOnce, installTauriStub, selectSegment } from "./stub";
+import { clearStorageOnce, installTauriStub, selectSegment, toggleSwitch } from "./stub";
 
 /**
  * spec §5-3（フレームパネル）と spec §6 段階 7 の完了の目印
@@ -145,7 +145,7 @@ test.describe("フレームモード", () => {
     await rename.fill("default");
     await rename.press("Enter");
 
-    await expect(page.getByText("同じ名前のプリセットが既にあります。")).toBeVisible();
+    await expect(page.getByText("同じ名前のプリセットが既にあります")).toBeVisible();
     await expect(page.getByRole("button", { name: "名前を変えて保存" })).toBeDisabled();
   });
 
@@ -159,8 +159,12 @@ test.describe("フレームモード", () => {
     await expect(page.getByRole("button", { name: "preset-1", exact: true })).toHaveCount(0);
 
     // 編集中のプリセットを消したので、下書きはディスク上に無い実体を指している。
-    // ここで保存すると、消したはずのプリセットが書き戻される
+    // ここで保存すると、消したはずのプリセットが書き戻される。
+    // 「保存」は変更があるときだけ押せるので、先に 1 つ編集する
+    await page.getByRole("button", { name: "日時" }).click();
     await page.getByRole("button", { name: /^(保存|新規保存)$/ }).click();
+    // 前提条件: 保存が実際に通ったこと（default への保存。通らなければ「復活しない」は自明）
+    await expect(page.getByText("プリセット「default」を保存しました")).toBeVisible();
     await expect(page.getByRole("button", { name: "preset-1", exact: true })).toHaveCount(0);
   });
 });
@@ -197,5 +201,245 @@ test.describe("フレームモードの警告", () => {
       .toBeGreaterThanOrEqual(2);
 
     await expect(shown).toHaveCount(1);
+  });
+});
+
+/**
+ * spec §5-3「未保存の扱い（F1）」。フレームの編集が、別のプリセットへの切替・＋で黙って消えない。
+ * 「ディスク上のプリセットが 2 つ」ある状態（default と preset-1）を作ってから始める。
+ */
+test.describe("フレームの未保存の扱い", () => {
+  const modes = (page: Page) => page.getByRole("navigation", { name: "モード" });
+  const unsavedMarks = (page: Page) =>
+    page.locator('[data-region="left"]').getByRole("img", { name: "未保存" });
+  const guard = (page: Page) =>
+    page.getByRole("alertdialog", { name: "保存していない変更があります" });
+  const preset = (page: Page, name: string) =>
+    page.locator('[data-region="left"]').getByRole("button", { name, exact: true });
+  // ダイアログが背面を隠している間も読めるよう includeHidden にする
+  const dateChip = (page: Page) =>
+    page.getByRole("button", { name: "日時", includeHidden: true });
+
+  /** default と preset-1 を作り、default を編集中（未編集）の状態にする */
+  async function withTwoPresets(page: Page) {
+    await page.getByRole("button", { name: "新規プリセット" }).click();
+    await page.getByRole("button", { name: "新規保存" }).click();
+    await expect(preset(page, "preset-1")).toBeVisible();
+    await preset(page, "default").click();
+    await expect(preset(page, "default")).toHaveAttribute("aria-current", "true");
+    // 前提条件: 編集前は「日時」が切で、未保存の印が 0 件
+    await expect(dateChip(page)).toHaveAttribute("aria-pressed", "false");
+    await expect(unsavedMarks(page)).toHaveCount(0);
+    await expect(guard(page)).toHaveCount(0);
+  }
+
+  test.beforeEach(async ({ page }) => {
+    await installTauriStub(page, { imageCount: 12 });
+    await clearStorageOnce(page);
+    await page.goto("/");
+    await enterFrameMode(page);
+  });
+
+  test("switching preset with edits asks first", async ({ page }) => {
+    await withTwoPresets(page);
+    await dateChip(page).click();
+    await expect(unsavedMarks(page)).toHaveCount(1);
+
+    await preset(page, "preset-1").click();
+    await expect(guard(page)).toBeVisible();
+    // まだ移っていない
+    await expect(preset(page, "default")).toHaveAttribute("aria-current", "true");
+
+    await guard(page).getByRole("button", { name: "破棄して移動" }).click();
+    await expect(guard(page)).toHaveCount(0);
+    await expect(preset(page, "preset-1")).toHaveAttribute("aria-current", "true");
+
+    // 破棄したので、戻ると「日時」は切に戻っている
+    await preset(page, "default").click();
+    await expect(preset(page, "default")).toHaveAttribute("aria-current", "true");
+    await expect(dateChip(page)).toHaveAttribute("aria-pressed", "false");
+    await expect(unsavedMarks(page)).toHaveCount(0);
+  });
+
+  test("save and leave keeps the edit", async ({ page }) => {
+    await withTwoPresets(page);
+    await dateChip(page).click();
+    await preset(page, "preset-1").click();
+    await guard(page).getByRole("button", { name: "保存して移動" }).click();
+
+    await expect(guard(page)).toHaveCount(0);
+    await expect(preset(page, "preset-1")).toHaveAttribute("aria-current", "true");
+
+    await preset(page, "default").click();
+    await expect(preset(page, "default")).toHaveAttribute("aria-current", "true");
+    await expect(dateChip(page)).toHaveAttribute("aria-pressed", "true");
+    // 保存済みなので印は無く、押し直しでダイアログも出ない
+    await expect(unsavedMarks(page)).toHaveCount(0);
+  });
+
+  test("plus also asks first", async ({ page }) => {
+    await withTwoPresets(page);
+    // 破棄
+    await dateChip(page).click();
+    await page.getByRole("button", { name: "新規プリセット" }).click();
+    await expect(guard(page)).toBeVisible();
+    await guard(page).getByRole("button", { name: "破棄して移動" }).click();
+    await expect(page.getByRole("button", { name: "新規保存" })).toBeVisible();
+    // 新規の下書きから戻ると dirty なのでまた聞かれる。破棄して default へ
+    await preset(page, "default").click();
+    await guard(page).getByRole("button", { name: "破棄して移動" }).click();
+    await expect(dateChip(page)).toHaveAttribute("aria-pressed", "false");
+
+    // 保存
+    await dateChip(page).click();
+    await page.getByRole("button", { name: "新規プリセット" }).click();
+    await guard(page).getByRole("button", { name: "保存して移動" }).click();
+    await expect(guard(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "新規保存" })).toBeVisible();
+    await preset(page, "default").click();
+    await guard(page).getByRole("button", { name: "破棄して移動" }).click();
+    await expect(dateChip(page)).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("editing preset clicked again does nothing", async ({ page }) => {
+    await withTwoPresets(page);
+    await dateChip(page).click();
+    // 前提条件: 編集済み（dirty）でなければ「聞かれない」は自明
+    await expect(unsavedMarks(page)).toHaveCount(1);
+    await preset(page, "default").click();
+    await expect(guard(page)).toHaveCount(0);
+    await expect(dateChip(page)).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("no dialog when moving between modes", async ({ page }) => {
+    await withTwoPresets(page);
+    await dateChip(page).click();
+    // 前提条件: dirty であること
+    await expect(unsavedMarks(page)).toHaveCount(1);
+
+    await modes(page).getByRole("button", { name: "変換" }).click();
+    await expect(page.getByRole("heading", { name: "変換モード" })).toBeVisible();
+    await expect(guard(page)).toHaveCount(0);
+
+    await modes(page).getByRole("button", { name: "フレーム" }).click();
+    await expect(dateChip(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(unsavedMarks(page)).toHaveCount(1);
+    await expect(guard(page)).toHaveCount(0);
+  });
+
+  test("save is enabled only when dirty", async ({ page }) => {
+    const save = page.getByRole("button", { name: "保存", exact: true });
+    // 前提条件: ボタンが描かれていて、何も触っていない
+    await expect(save).toBeVisible();
+    await expect(save).toBeDisabled();
+    await dateChip(page).click();
+    await expect(save).toBeEnabled();
+    // 元に戻せば変更なし
+    await dateChip(page).click();
+    await expect(save).toBeDisabled();
+  });
+
+  test("frame-only dirty reaches set_unsaved_state", async ({ page }) => {
+    const lastUnsaved = () =>
+      page.evaluate(() => {
+        const calls = (window as any).__stubCalls as { cmd: string; args: any }[];
+        const hits = calls.filter((c) => c.cmd === "set_unsaved_state");
+        return hits.length === 0 ? null : hits[hits.length - 1].args.unsaved;
+      });
+    await withTwoPresets(page);
+    // 前提条件: 触る前は false（＝「常に true」ではない）。情報の下書きは触らない
+    await expect.poll(lastUnsaved).toBe(false);
+
+    await dateChip(page).click();
+    await expect.poll(lastUnsaved).toBe(true);
+
+    await preset(page, "preset-1").click();
+    await guard(page).getByRole("button", { name: "破棄して移動" }).click();
+    await expect.poll(lastUnsaved).toBe(false);
+  });
+
+  test("convert shows the frame draft note", async ({ page }) => {
+    const note = page.getByText("フレームで未保存の変更があります（変換には保存済みの内容が使われます）");
+    await modes(page).getByRole("button", { name: "変換" }).click();
+    await selectSegment(page, "Pad");
+    await toggleSwitch(page, "Exif フレームを付ける");
+    // 前提条件: 選択が見えていて、編集前は注記が無い
+    await expect(page.getByLabel("プリセット")).toHaveValue("default");
+    await expect(note).toHaveCount(0);
+
+    await modes(page).getByRole("button", { name: "フレーム" }).click();
+    await dateChip(page).click();
+    await modes(page).getByRole("button", { name: "変換" }).click();
+    await expect(note).toBeVisible();
+
+    await modes(page).getByRole("button", { name: "フレーム" }).click();
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await modes(page).getByRole("button", { name: "変換" }).click();
+    await expect(page.getByLabel("プリセット")).toHaveValue("default");
+    await expect(note).toHaveCount(0);
+  });
+});
+
+test.describe("フレームの保存に失敗する", () => {
+  test("failed save keeps the dialog and the draft", async ({ page }) => {
+    await installTauriStub(page, { imageCount: 4, failSavePreset: true });
+    await clearStorageOnce(page);
+    await page.goto("/");
+    await enterFrameMode(page);
+
+    const guard = page.getByRole("alertdialog", { name: "保存していない変更があります" });
+    const chip = page.getByRole("button", { name: "日時", includeHidden: true });
+    // ＋で新規の下書きを作り、編集する（保存が通らないので下書きは新規でしか作れない）
+    await page.getByRole("button", { name: "新規プリセット" }).click();
+    await chip.click();
+    await expect(chip).toHaveAttribute("aria-pressed", "true");
+    await expect(guard).toHaveCount(0);
+
+    await page
+      .locator('[data-region="left"]')
+      .getByRole("button", { name: "default", exact: true })
+      .click();
+    await guard.getByRole("button", { name: "保存して移動" }).click();
+
+    // 失敗は toast で伝わり、ダイアログは残る
+    await expect(
+      page.getByRole("region", { name: "通知" }).getByText(/プリセットの保存に失敗しました/)
+    ).toBeVisible();
+    await expect(guard).toBeVisible();
+    // 移っていない・下書きも残っている
+    await expect(chip).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.getByRole("button", { name: "新規保存", includeHidden: true })
+    ).toBeVisible();
+
+    // キャンセルで閉じても下書きは残る
+    await guard.getByRole("button", { name: "キャンセル" }).click();
+    await expect(guard).toHaveCount(0);
+    await expect(chip).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+test.describe("一覧の読み込み前にフレームへ入る", () => {
+  test("no false dirty when entering before presets load", async ({ page }) => {
+    await installTauriStub(page, { imageCount: 4, holdPresets: true });
+    await clearStorageOnce(page);
+    await page.goto("/");
+    await enterFrameMode(page);
+
+    const left = page.locator('[data-region="left"]');
+    // 前提条件: 一覧はまだ空（既定値から起こした下書きの経路に入っている）
+    await expect(page.getByRole("button", { name: "新規保存" })).toBeVisible();
+    await expect(left.getByRole("button", { name: "default", exact: true })).toHaveCount(0);
+
+    await page.evaluate(() => (window as any).__releaseHeld());
+    // 前提条件: 応答後の一覧に同名の default がある
+    await expect(left.getByRole("button", { name: "default", exact: true })).toBeVisible();
+
+    await expect(left.getByRole("img", { name: "未保存" })).toHaveCount(0);
+    await expect(page.getByText("同じ名前のプリセットが既にあります")).toHaveCount(0);
+    // 起こし直されて、ディスク上の default を編集している扱いになる
+    await expect(page.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+    await page.getByRole("button", { name: "日時" }).click();
+    await expect(page.getByRole("button", { name: "保存", exact: true })).toBeEnabled();
   });
 });

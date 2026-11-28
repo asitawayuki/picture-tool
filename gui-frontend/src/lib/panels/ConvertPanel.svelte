@@ -18,6 +18,8 @@
     blocker: Blocker | null;
     exifFrameEnabled: boolean;
     presetNames: string[];
+    /** 選んでいるプリセットがフレームモードで未保存の編集中（変換には保存済みの内容が使われる） */
+    frameUnsaved: boolean;
     selectedPresetName: string;
     onPickOutputFolder: () => void;
     onBlockerAction: (action: BlockerAction) => void;
@@ -33,6 +35,7 @@
     blocker,
     exifFrameEnabled = $bindable(),
     presetNames,
+    frameUnsaved,
     selectedPresetName = $bindable(),
     onPickOutputFolder,
     onBlockerAction,
@@ -164,6 +167,12 @@
               options={presetNames.map((name) => ({ value: name, label: name }))}
             />
           </div>
+          {#if frameUnsaved}
+            <p class="frame-unsaved">
+              <span class="caution" role="img" aria-label="未保存">●</span>
+              フレームで未保存の変更があります（変換には保存済みの内容が使われます）
+            </p>
+          {/if}
           <div class="sub">
             <Button variant="text" onclick={onEditFrame}>プリセットを編集...</Button>
           </div>
@@ -248,6 +257,12 @@
     font: var(--md-sys-typescale-body-sm);
     color: var(--md-sys-color-on-surface-variant);
     overflow-wrap: anywhere;
+  }
+
+  .frame-unsaved {
+    margin: var(--space-2) 0 0;
+    font: var(--md-sys-typescale-body-sm);
+    color: var(--md-sys-color-on-surface-variant);
   }
 
   .caution {

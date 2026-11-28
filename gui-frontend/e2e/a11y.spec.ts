@@ -132,7 +132,10 @@ test.describe("総点検（spec §7-3）", () => {
       .getByRole("button", { name: "フレーム" })
       .click();
 
+    // 「保存」は変更があるときだけ押せるので、先に 1 つ編集する
     const save = page.getByRole("button", { name: "保存", exact: true });
+    const chip = page.getByRole("button", { name: "日時" });
+    await chip.click();
     await save.click();
 
     const toast = page.getByRole("region", { name: "通知" }).getByRole("status").first();
@@ -144,7 +147,8 @@ test.describe("総点検（spec §7-3）", () => {
       a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
     expect(overlaps).toBe(false);
 
-    // 覆っていないなら、消えるのを待たずにもう一度押せる
+    // 覆っていないなら、消えるのを待たずにもう一度押せる（保存で変更なしに戻ったので、編集し直してから）
+    await chip.click();
     await save.click({ timeout: 2000 });
   });
 

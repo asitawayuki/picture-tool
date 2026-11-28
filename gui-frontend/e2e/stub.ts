@@ -84,6 +84,10 @@ export interface StubOptions {
   holdWrite?: boolean;
   /** `list_images` を `window.__releaseHeld()` が呼ばれるまで返さない（フォルダーの読み込み中の画面を検査する） */
   holdList?: boolean;
+  /** 最初の `list_presets` を `window.__releaseHeld()` が呼ばれるまで返さない（一覧の読み込み前にフレームへ入る検査用） */
+  holdPresets?: boolean;
+  /** `save_preset` を必ず失敗させる（保存して移動の失敗経路の検査用） */
+  failSavePreset?: boolean;
   /** 一覧のうち、この index の写真を PNG にする（JPEG 以外には書き込めない画面の検査用） */
   pngIndexes?: number[];
   /**
@@ -116,6 +120,8 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       holdProcess: boolean;
       holdWrite: boolean;
       holdList: boolean;
+      holdPresets: boolean;
+      failSavePreset: boolean;
       pngIndexes: number[];
       sortDuplicateNames: boolean;
       template: Template;
@@ -134,6 +140,8 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       holdProcess,
       holdWrite,
       holdList,
+      holdPresets,
+      failSavePreset,
       pngIndexes,
       sortDuplicateNames,
       template,
@@ -285,6 +293,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       : { ...template.sortSettingsUnregistered };
 
     const presets = [template.preset];
+    let presetsHeld = holdPresets;
     /** 保存済みメタデータ。パスごとに保持し、保存 → 読み直しを繋げる */
     const stored = new Map<string, unknown>();
     let granted = false;
@@ -416,8 +425,16 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       // プリセットは読み書きの往復を検査したい（Task 16 の改名）ので、
       // 配列を実際に書き換える。引数名は api.ts に合わせること
       // （save_preset は { config }、delete_preset は { name }）
-      list_presets: () => presets,
+      list_presets: async () => {
+        // 最初の 1 回だけ止める。保存後の読み直しまで止めると保存が終わらない
+        if (presetsHeld) {
+          presetsHeld = false;
+          await hold();
+        }
+        return presets;
+      },
       save_preset: (a) => {
+        if (failSavePreset) throw new Error("disk full");
         const i = presets.findIndex((p) => p.name === a.config.name);
         if (i >= 0) presets[i] = a.config;
         else presets.push(a.config);
@@ -501,6 +518,8 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       holdProcess: options.holdProcess ?? false,
       holdWrite: options.holdWrite ?? false,
       holdList: options.holdList ?? false,
+      holdPresets: options.holdPresets ?? false,
+      failSavePreset: options.failSavePreset ?? false,
       pngIndexes: options.pngIndexes ?? [],
       sortDuplicateNames: options.sortDuplicateNames ?? false,
       template: TEMPLATE,

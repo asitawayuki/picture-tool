@@ -13,6 +13,7 @@
   import { loupePosition, neighborPath } from "./lib/browser/loupeNav";
   import {
     convertBlocker,
+    frameBlocker as frameBlockerOf,
     metadataBlocker as metadataBlockerOf,
     sortBlocker as sortBlockerOf,
     type Blocker,
@@ -79,6 +80,9 @@
   // 未保存のまま離れようとしたときに保留する操作。
   // 3 経路（写真の切替 / モードの移動 / フォルダーの変更）をここへ集める
   let pendingLeave = $state<(() => void) | null>(null);
+  /** フレームの下書きが未保存のまま離れようとしたときに保留している操作（別のプリセット・＋）。
+   *  モードの移動では保留しない（下書きはモードを跨いで保たれる） */
+  let pendingFrameLeave = $state<(() => void) | null>(null);
 
   // 変換モード専用の選択。フォルダーを変えたらクリアする（spec §3-2）
   const selectedPaths = new SvelteSet<string>();
@@ -202,6 +206,17 @@
           dirty: metadata.isDirty,
         })
   );
+  // フレームの「保存」の可否と理由も 1 つの式から導く（D-3）。変更が無ければ無効
+  let frameBlock = $derived<Blocker | null>(
+    frame.draft === null
+      ? { message: null, action: null }
+      : frameBlockerOf({
+          saving: frame.saving,
+          nameEmpty: frame.draft.name.trim() === "",
+          conflict: frame.nameConflict,
+          dirty: frame.isDirty,
+        })
+  );
   // ヘッダーの `保存` が自分で押されたときだけ文言を替える
   let headerSavePressed = $state(false);
   // 「次へ」は**画面に出ている並び**を辿る。絞り込みの外へ飛ぶと、送った先が
@@ -236,7 +251,7 @@
   // 黙って閉じてしまう（このガードが防ぎたいことそのもの）ので、
   // 本番では最低限コンソールに痕跡を残す（利用者に見せるほどではないので toast は出さない）
   $effect(() => {
-    const dirty = metadata.isDirty;
+    const dirty = metadata.isDirty || frame.isDirty;
     untrack(() => {
       void setUnsavedState(dirty).catch((e) => {
         if (import.meta.env.DEV) return;
@@ -283,7 +298,7 @@
     const unsubscribeSort = sort.subscribeProgress();
     // OS のテーマ追従。Linux では Rust が portal を見ている（gui/src/theme.rs）
     const unwatchTheme = theme.start();
-    presets.reload();
+    void presets.reload().then(() => frame.reselectIfPristineFallback(presets.selectedName));
     // キャッシュ上限を実測で決める（Task 15 / spec §7-2）ための窓口。
     // import.meta.env.DEV で囲んであるので本番バンドルには残らない
     if (import.meta.env.DEV) {
@@ -331,6 +346,30 @@
     // トーストからしか分からず、未保存の変更を抱えたまま元の画面に戻される
     if (!didSave) return;
     pendingLeave = null;
+    action?.();
+  }
+
+  function frameGuarded(action: () => void) {
+    if (frame.isDirty) {
+      pendingFrameLeave = action;
+      return;
+    }
+    action();
+  }
+
+  function handleFrameDiscardAndLeave() {
+    const action = pendingFrameLeave;
+    pendingFrameLeave = null;
+    action?.();
+  }
+
+  async function handleFrameSaveAndLeave() {
+    // 保留中の操作は await の前に固定する（`handleSaveAndLeave` と同じ理由）
+    const action = pendingFrameLeave;
+    const didSave = await frame.save();
+    // 失敗したらダイアログは閉じず、移動もしない。移ると編集が消える
+    if (!didSave) return;
+    pendingFrameLeave = null;
     action?.();
   }
 
@@ -585,9 +624,13 @@
       <PresetList
         presets={presets.presets}
         editingName={frame.editingName}
-        onSelect={frame.select}
+        unsavedName={frame.isDirty && frame.editingName !== "" ? frame.editingName : null}
+        onSelect={(name) => {
+          // 編集中のプリセットの押し直しは何もしない（D-13）
+          if (name !== frame.editingName) frameGuarded(() => frame.select(name));
+        }}
         onRename={frame.rename}
-        onCreate={frame.createNew}
+        onCreate={() => frameGuarded(frame.createNew)}
         onDelete={frame.remove}
       />
     {:else if mode === "sort"}
@@ -702,6 +745,7 @@
         blocker={convertBlock}
         bind:exifFrameEnabled={convert.exifFrameEnabled}
         presetNames={presets.presets.map((p) => p.name)}
+        frameUnsaved={frame.isDirty && presets.selectedName === frame.editingName}
         bind:selectedPresetName={presets.selectedName}
         onPickOutputFolder={() => convert.pickOutput(currentFolder)}
         onBlockerAction={handleConvertBlockerAction}
@@ -744,11 +788,10 @@
           bind:bgColor={convert.config.bg_color}
           isNew={frame.isNew}
           isRenamed={frame.isRenamed}
-          nameConflict={frame.nameConflict}
-          canSave={frame.canSave}
+          blocker={frameBlock}
           canDelete={frame.canDelete}
           sampleName={images.find((img) => img.path === focusedPath)?.name ?? null}
-          onSave={frame.save}
+          onSave={() => void frame.save()}
           onDelete={() => frame.remove(frame.editingName)}
           onPickSample={() => handleModeChange("convert")}
         />
@@ -811,6 +854,17 @@
       convert.dismissResult();
       void refreshFolder();
     }}
+  />
+{/if}
+
+{#if pendingFrameLeave !== null}
+  <UnsavedChangesDialog
+    name={frame.draft?.name ?? ""}
+    canSave={frame.canSave}
+    saving={frame.saving}
+    onCancel={() => (pendingFrameLeave = null)}
+    onDiscard={handleFrameDiscardAndLeave}
+    onSave={handleFrameSaveAndLeave}
   />
 {/if}
 

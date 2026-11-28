@@ -7,6 +7,8 @@
   import Slider from "../ui/Slider.svelte";
   import TextField from "../ui/TextField.svelte";
   import { listAvailableFonts } from "../api";
+  import BlockerLine from "./BlockerLine.svelte";
+  import type { Blocker } from "./blockers";
   import { describeError, toast } from "../toasts.svelte";
   import type { DisplayItems, ExifPosition, ExifFrameConfig, FontInfo } from "../types";
 
@@ -16,9 +18,8 @@
     isNew: boolean;
     /** 一覧でダブルクリックして名前を変えた状態。保存で旧名が消える */
     isRenamed: boolean;
-    /** 既存の別プリセットと名前がぶつかっている */
-    nameConflict: boolean;
-    canSave: boolean;
+    /** 「保存」が押せない理由。null なら押せる（App の `frameBlocker`） */
+    blocker: Blocker | null;
     canDelete: boolean;
     /** 見本にしている写真のファイル名。未選択なら null */
     sampleName: string | null;
@@ -33,8 +34,7 @@
     bgColor = $bindable(),
     isNew,
     isRenamed,
-    nameConflict,
-    canSave,
+    blocker,
     canDelete,
     sampleName,
     onSave,
@@ -174,15 +174,14 @@
   </div>
 
   <div class="action">
-    {#if nameConflict}
-      <p class="conflict" role="alert">同じ名前のプリセットが既にあります。</p>
-    {/if}
+    <!-- フレームの理由にはリンクが無いので、行動の受け口は空 -->
+    <BlockerLine {blocker} onAction={() => {}} />
     {#if canDelete}
       <Button variant="text" danger onclick={onDelete}>削除</Button>
     {/if}
     <!-- 押した結果が違うので文言を分ける。「新規保存」は増える、
          「名前を変えて保存」は旧名が消える、「保存」は上書きする -->
-    <Button variant="filled" full disabled={!canSave} onclick={onSave}>
+    <Button variant="filled" full disabled={blocker !== null} onclick={onSave}>
       {isNew ? "新規保存" : isRenamed ? "名前を変えて保存" : "保存"}
     </Button>
   </div>
@@ -259,12 +258,6 @@
     background: var(--md-sys-color-selection);
     border-color: transparent;
     color: var(--md-sys-color-on-selection);
-  }
-
-  .conflict {
-    margin: 0;
-    font: var(--md-sys-typescale-body-sm);
-    color: var(--md-sys-color-error);
   }
 
   /* ConvertPanel と違い、ここは警告文・削除・保存の最大 3 つが積まれる。

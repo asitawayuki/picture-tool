@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { KeepReason, SortItem, SortPlan } from "../types";
-import { BLOCKER_ACTION_LABELS, convertBlocker, metadataBlocker, sortBlocker } from "./blockers";
+import { BLOCKER_ACTION_LABELS, convertBlocker, frameBlocker, metadataBlocker, sortBlocker } from "./blockers";
 
 // 期待値は spec §4-1 の表の文言をそのまま書く
 
@@ -118,4 +118,34 @@ describe("sortBlocker（振り分け「振り分けを実行」）", () => {
 
 test("リンクの文言", () => {
   expect(BLOCKER_ACTION_LABELS).toEqual({ "pick-output": "出力先を選択…", grant: "許可する…" });
+});
+
+describe("frameBlocker（フレーム「保存」）", () => {
+  const ready = { saving: false, nameEmpty: false, conflict: false, dirty: true };
+
+  test("変更があり、名前が使えれば押せる", () => expect(frameBlocker(ready)).toBeNull());
+  test("保存中は押せないが理由の行は出さない", () =>
+    expect(frameBlocker({ ...ready, saving: true })).toEqual({ message: null, action: null }));
+  test("名前が空", () =>
+    expect(frameBlocker({ ...ready, nameEmpty: true })).toEqual({
+      message: "プリセット名を入力してください",
+      action: null,
+    }));
+  test("別のプリセットと名前が同じ", () =>
+    expect(frameBlocker({ ...ready, conflict: true })).toEqual({
+      message: "同じ名前のプリセットが既にあります",
+      action: null,
+    }));
+  test("変更がなければ押せないが理由の行は出さない", () =>
+    expect(frameBlocker({ ...ready, dirty: false })).toEqual({ message: null, action: null }));
+
+  test("優先順: 保存中 > 名前が空 > 衝突 > 変更なし", () => {
+    const all = { saving: true, nameEmpty: true, conflict: true, dirty: false };
+    expect(frameBlocker(all)?.message).toBeNull();
+    expect(frameBlocker({ ...all, saving: false })?.message).toBe("プリセット名を入力してください");
+    expect(frameBlocker({ ...all, saving: false, nameEmpty: false })?.message).toBe(
+      "同じ名前のプリセットが既にあります"
+    );
+    expect(frameBlocker({ ...all, saving: false, nameEmpty: false, conflict: false })?.message).toBeNull();
+  });
 });
