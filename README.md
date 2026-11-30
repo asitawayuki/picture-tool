@@ -56,6 +56,12 @@ cargo build --release
 `dav1d-sys` の build.rs が panic して `The pkg-config command could not be found` と出たときは、まず次の 2 つを確かめてください。
 環境変数が設定されていない（この場合はシステムの dav1d を探しに行く）か、pkg-config が PATH に無いかのどちらかです。
 
+CI（`windows-2022`）で分かった注意点（2026-11-30）:
+- **Visual Studio 2026（MSVC 14.52）では dav1d 1.5.4 がビルドできない**（`include/compat/msvc/stdatomic.h` が
+  `'__has_include_next' is not defined` で止まる）。Visual Studio 2022 の MSVC を使う
+- PATH に MinGW の gcc があると meson がそれを選び、Rust（MSVC）とのリンクで `___chkstk_ms` などが未解決になる。
+  そのときは MSVC の開発者環境で `CC=cl` を設定してビルドする（CI はこの形）
+
 ビルドが「pkg-config が dav1d を見つけない」という趣旨のエラーで止まったときは、その表示を信用せず、
 **ビルドログを遡って git や meson の失敗を探してください**。`dav1d-sys` のビルドスクリプトは外部コマンドの
 終了コードを見ないため、git clone や meson が失敗しても先へ進み、最後にこの見当違いのエラーで止まります。
@@ -268,7 +274,7 @@ picture-tool-rust/
 - 既知の制限（振り分け）: HDR（PQ / HLG）の JPEG XL は、対の JPEG が無ければ受け箱に残し、理由を表示する（SDR への変換は作っていない）。
   HDR・広色域の JPEG XL が色管理されないこと自体は、上の項のとおり変わらない
 - 既知の制限（振り分け）: macOS では、振り分けの上書き（古い版をゴミ箱へ送る・ゴミ箱の無い場所で拒否する）を確かめていない。
-  Windows でも実機では未確認（CI は Ubuntu のみ。Windows 向けのコードは型検査と clippy だけを通した）
+  Windows でも実機では未確認（CI の Windows ジョブで単体テストは通るが、本物のごみ箱とネイティブのダイアログは確かめていない）
 - 既知の制限: ICC プロファイルを持つ JPEG XL / AVIF は sRGB へ変換しない（上の HDR・広色域の項と同じ）。
   原色が sRGB で階調曲線だけがリニアな ICC は、sRGB として扱い変換しない
 - 既知の制限: 品質 50 未満の JPEG は 4:2:0 のクロマサブサンプリングで書き出す。
