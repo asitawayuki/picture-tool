@@ -20,8 +20,7 @@
     onRun: () => void;
   }
 
-  let { settings, plan, blocker, onOptionsChange, onPickFolder, onRun }: Props =
-    $props();
+  let { settings, plan, blocker, onOptionsChange, onPickFolder, onRun }: Props = $props();
 
   const HOURS = Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: `${h} 時` }));
 
@@ -76,7 +75,8 @@
 
   <div class="action">
     <BlockerLine {blocker} onAction={() => {}} />
-    <Button variant="filled" full disabled={blocker !== null} onclick={onRun}>振り分けを実行</Button>
+    <Button variant="filled" full disabled={blocker !== null} onclick={onRun}>振り分けを実行</Button
+    >
   </div>
 </div>
 

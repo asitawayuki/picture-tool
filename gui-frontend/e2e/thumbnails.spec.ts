@@ -31,8 +31,8 @@ test.describe("サムネイル取得", () => {
 
     const sizesBefore = await page.evaluate(() =>
       ((window as any).__thumbnailRequests as { maxDimension: number }[]).map(
-        (r) => r.maxDimension
-      )
+        (r) => r.maxDimension,
+      ),
     );
     // 前提条件: 1 度は取りに行っていること。0 件だと「増えた」が判定できない
     expect(sizesBefore.length).toBeGreaterThan(0);
@@ -42,22 +42,24 @@ test.describe("サムネイル取得", () => {
     // 低解像度を引き伸ばしたままにしない。
     // **スライダーは情報モードで触る。** 1440 の変換では右寄せの枠が狭く、D-15 の 1 段目で
     // サイズが畳まれる（計画の実施メモ Task 6）。目標幅は App が持ち、モードをまたいで同じ値
-    await page.getByRole("navigation", { name: "モード" }).getByRole("button", { name: "情報" }).click();
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "情報" })
+      .click();
     await page.getByLabel("サイズ", { exact: true }).fill("512");
 
     await expect
       .poll(async () =>
         page.evaluate(
-          () =>
-            ((window as any).__thumbnailRequests as { maxDimension: number }[]).length
-        )
+          () => ((window as any).__thumbnailRequests as { maxDimension: number }[]).length,
+        ),
       )
       .toBeGreaterThan(sizesBefore.length);
 
     const sizesAfter = await page.evaluate(() =>
       ((window as any).__thumbnailRequests as { maxDimension: number }[]).map(
-        (r) => r.maxDimension
-      )
+        (r) => r.maxDimension,
+      ),
     );
     expect(Math.max(...sizesAfter)).toBeGreaterThan(maxBefore);
   });
@@ -72,7 +74,7 @@ test.describe("サムネイル取得", () => {
         page.evaluate(() => {
           const stats = (window as any).__thumbnailStats;
           return stats ? stats().entries : 0;
-        })
+        }),
       )
       .toBeGreaterThan(0);
 
@@ -90,18 +92,18 @@ test.describe("サムネイル取得", () => {
     // 前提条件: 移動先は別パスなのでキャッシュが当たらず、実際に取りに行くこと
     await expect
       .poll(async () =>
-        page.evaluate(() =>
-          ((window as any).__thumbnailRequests as { path: string }[]).filter((r) =>
-            r.path.startsWith("/archive/")
-          ).length
-        )
+        page.evaluate(
+          () =>
+            ((window as any).__thumbnailRequests as { path: string }[]).filter((r) =>
+              r.path.startsWith("/archive/"),
+            ).length,
+        ),
       )
       .toBeGreaterThan(0);
 
-    await expect(page.getByRole("option", { name: "photo-0000.jpg" }).locator("img")).toHaveAttribute(
-      "src",
-      /^data:image\/jpeg;base64,.+/
-    );
+    await expect(
+      page.getByRole("option", { name: "photo-0000.jpg" }).locator("img"),
+    ).toHaveAttribute("src", /^data:image\/jpeg;base64,.+/);
   });
 });
 
@@ -128,7 +130,7 @@ test.describe("サムネイル取得の失敗", () => {
     // 「1 回だけ通知」は抑止が効いた証拠にならない）
     await expect(errors).toHaveCount(1);
     const requested = await page.evaluate(
-      () => (window as unknown as { __thumbnailRequests: unknown[] }).__thumbnailRequests.length
+      () => (window as unknown as { __thumbnailRequests: unknown[] }).__thumbnailRequests.length,
     );
     expect(requested).toBe(4);
   });

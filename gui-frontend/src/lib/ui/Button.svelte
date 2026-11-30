@@ -29,14 +29,7 @@
   }: Props = $props();
 </script>
 
-<button
-  class="btn state-layer {variant}"
-  class:danger
-  class:full
-  {type}
-  {disabled}
-  {onclick}
->
+<button class="btn state-layer {variant}" class:danger class:full {type} {disabled} {onclick}>
   {#if icon}<Icon name={icon} size={16} />{/if}
   {@render children()}
 </button>

@@ -16,12 +16,7 @@
     /** 選択の印を出す写真（変換モード）。渡さなければ印を出さない */
     selectedPaths?: Set<string>;
     thumbnailFor: (path: string, size: number) => string | undefined;
-    onRequestThumbnail: (
-      path: string,
-      size: number,
-      kind: RequestKind,
-      index: number
-    ) => void;
+    onRequestThumbnail: (path: string, size: number, kind: RequestKind, index: number) => void;
     onPick: (path: string) => void;
     /** ストリップの領域の名前（`aria-label`） */
     label: string;
@@ -45,7 +40,7 @@
   let stripElement: HTMLDivElement | undefined = $state();
 
   let currentIndex = $derived(
-    currentPath === null ? -1 : images.findIndex((img) => img.path === currentPath)
+    currentPath === null ? -1 : images.findIndex((img) => img.path === currentPath),
   );
 
   // 現在位置の前後だけを pinned で要求する。グリッドの可視範囲に入らないので
@@ -70,11 +65,7 @@
     if (!current) return;
     current.scrollIntoView({ block: "nearest", inline: "center" });
     const active = document.activeElement;
-    if (
-      active instanceof HTMLElement &&
-      stripElement?.contains(active) &&
-      active !== current
-    ) {
+    if (active instanceof HTMLElement && stripElement?.contains(active) && active !== current) {
       current.focus({ preventScroll: true });
     }
   });

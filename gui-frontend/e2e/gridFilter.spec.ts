@@ -99,9 +99,7 @@ test.describe("グリッドの絞り込みと並び順", () => {
     ]);
   });
 
-  test("絞り込みで隠れた選択は枚数が画面に出て、変換対象からは減らない", async ({
-    page,
-  }) => {
+  test("絞り込みで隠れた選択は枚数が画面に出て、変換対象からは減らない", async ({ page }) => {
     const options = gridOf(page).getByRole("option");
     await options.nth(0).click(); // photo-0000
     await options.nth(1).click(); // photo-0001
@@ -194,9 +192,7 @@ test.describe("グリッドの絞り込みと並び順", () => {
     const scroller = page.locator(".scroller");
     await scroller.evaluate((el) => (el.scrollTop = el.scrollHeight));
     // 前提条件: 実際に下までスクロールできている（0 のままだと自明に成立する）
-    await expect
-      .poll(() => scroller.evaluate((el) => el.scrollTop))
-      .toBeGreaterThan(0);
+    await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
 
     await page.getByLabel("評価").selectOption("min4");
     // 前提条件: 実際に絞り込まれている。これが無いと「絞り込み自体が効いていない」
@@ -372,35 +368,41 @@ async function openAt(page: Page, width: number, mode: HeaderMode) {
   await page.getByRole("button", { name: "photos", exact: false }).first().click();
   await gridOf(page).getByRole("option").first().click();
   if (mode === "情報") {
-    await page.getByRole("navigation", { name: "モード" }).getByRole("button", { name: "情報" }).click();
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "情報" })
+      .click();
   }
   await expect(headerOf(page)).toBeVisible();
 }
 
 /** 出ている部品の実幅・自然幅・左右の端と、文字の部品の行の高さ */
 const measureHeader = (page: Page) =>
-  headerOf(page).evaluate((header, names) => {
-    const h = header.getBoundingClientRect();
-    const parts = names.map((name) => {
-      const el = header.querySelector<HTMLElement>(`[data-part="${name}"]`);
-      if (el === null) return { name, shown: false as const };
-      const r = el.getBoundingClientRect();
-      if (getComputedStyle(el).display === "none" || r.width === 0) {
-        return { name, shown: false as const };
-      }
-      return {
-        name,
-        shown: true as const,
-        width: r.width,
-        natural: el.scrollWidth,
-        height: r.height,
-        lineHeight: parseFloat(getComputedStyle(el).lineHeight),
-        left: r.left,
-        right: r.right,
-      };
-    });
-    return { left: h.left, right: h.right, height: h.height, parts };
-  }, HEADER_PARTS as unknown as string[]);
+  headerOf(page).evaluate(
+    (header, names) => {
+      const h = header.getBoundingClientRect();
+      const parts = names.map((name) => {
+        const el = header.querySelector<HTMLElement>(`[data-part="${name}"]`);
+        if (el === null) return { name, shown: false as const };
+        const r = el.getBoundingClientRect();
+        if (getComputedStyle(el).display === "none" || r.width === 0) {
+          return { name, shown: false as const };
+        }
+        return {
+          name,
+          shown: true as const,
+          width: r.width,
+          natural: el.scrollWidth,
+          height: r.height,
+          lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+          left: r.left,
+          right: r.right,
+        };
+      });
+      return { left: h.left, right: h.right, height: h.height, parts };
+    },
+    HEADER_PARTS as unknown as string[],
+  );
 
 test.describe("グリッドのヘッダー（1 段・既定幅）", () => {
   /**
@@ -432,7 +434,10 @@ test.describe("グリッドのヘッダー（1 段・既定幅）", () => {
       // （全部畳まれて 0 件だと、下の検査は何も見ずに通る）
       expect(shownNames).toContain("view");
       expect(shownNames).toContain("count");
-      expect(FILTER_PARTS.some((name) => shownNames.includes(name)), "絞り込みの部品が 1 つも出ていない").toBe(true);
+      expect(
+        FILTER_PARTS.some((name) => shownNames.includes(name)),
+        "絞り込みの部品が 1 つも出ていない",
+      ).toBe(true);
       if (mode === "変換") {
         // 前提条件: 選択の文と全解除が出ている（ここが一番長く、縮みやすい）
         expect(shownNames).toContain("selected");
@@ -448,14 +453,16 @@ test.describe("グリッドのヘッダー（1 段・既定幅）", () => {
       }
       // 1 段に並ぶ箱どうしが重ならない（出ているものだけを左から順に）
       const row = ROW_ORDER.map((name) => shown.find((p) => p.name === name)).filter(
-        (p) => p !== undefined && p.shown
+        (p) => p !== undefined && p.shown,
       );
       // 前提条件: 切り替え・枚数群・絞り込みの 3 つは並んでいる
       expect(row.length).toBeGreaterThanOrEqual(3);
       for (let at = 1; at < row.length; at += 1) {
         const [prev, next] = [row[at - 1], row[at]];
         if (!prev?.shown || !next?.shown) continue;
-        expect(prev.right, `${prev.name} と ${next.name} が重なった`).toBeLessThanOrEqual(next.left + 0.5);
+        expect(prev.right, `${prev.name} と ${next.name} が重なった`).toBeLessThanOrEqual(
+          next.left + 0.5,
+        );
       }
       // 文字の部品は 1 行（折り返すと高さが増えるだけで scrollWidth には出ない）
       for (const p of shown) {
@@ -484,7 +491,9 @@ test.describe("グリッドのヘッダー（1 段・既定幅）", () => {
   }
 
   for (const { width, mode } of LAYOUTS) {
-    test(`grid has at least two columns at default widths（${width}・${mode}）`, async ({ page }) => {
+    test(`grid has at least two columns at default widths（${width}・${mode}）`, async ({
+      page,
+    }) => {
       await openAt(page, width, mode);
       const tops = await gridOf(page)
         .getByRole("option")

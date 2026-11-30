@@ -40,12 +40,14 @@
   let debounceTimer: ReturnType<typeof setTimeout>;
   let requestToken = 0;
   /** プレビューは設定を触るたびに再生成されるため、同じ警告を毎回出さないよう記録する */
+  // 画面に出さない内部の記録なので、リアクティブにしない
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
   const reportedWarnings = new Set<string>();
 
   $effect(() => {
     // 依存は $effect の同期フェーズで読む必要がある。
     // 非同期コールバック内でしか参照しないと依存として追跡されない
-    const snapshot = config === null ? null : ($state.snapshot(config));
+    const snapshot = config === null ? null : $state.snapshot(config);
     const bg = bgColor;
     const path = imagePath;
     if (!path || !snapshot) return;
@@ -143,8 +145,7 @@
     height: auto;
     border-radius: var(--md-sys-shape-corner-sm);
     box-shadow: var(--md-sys-elevation-shadow-2);
-    transition: opacity var(--md-sys-motion-duration-short)
-      var(--md-sys-motion-easing-standard);
+    transition: opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
   }
 
   /* 再生成中も直前の絵を出したままにする。消すとちらつく */

@@ -104,7 +104,9 @@
             >（{hiddenSelectedCount} 枚は非表示）</span
           >{/if}
       </span>
-      <span class="clear" data-part="clear"><Button variant="text" onclick={onClearSelection}>全解除</Button></span>
+      <span class="clear" data-part="clear"
+        ><Button variant="text" onclick={onClearSelection}>全解除</Button></span
+      >
     {/if}
   </div>
 
@@ -115,7 +117,15 @@
 
     {#if viewMode === "grid"}
       <div class="size" data-part="size">
-        <Slider bind:value={tileWidth} label="サイズ" min={96} max={512} step={8} suffix="px" {disabled} />
+        <Slider
+          bind:value={tileWidth}
+          label="サイズ"
+          min={96}
+          max={512}
+          step={8}
+          suffix="px"
+          {disabled}
+        />
       </div>
     {/if}
   </div>

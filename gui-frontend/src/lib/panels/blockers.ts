@@ -23,7 +23,10 @@ export const BLOCKER_ACTION_LABELS: Record<BlockerAction, string> = {
 };
 
 const silent: Blocker = { message: null, action: null };
-const say = (message: string, action: BlockerAction | null = null): Blocker => ({ message, action });
+const say = (message: string, action: BlockerAction | null = null): Blocker => ({
+  message,
+  action,
+});
 
 export function convertBlocker(s: {
   processing: boolean;

@@ -52,7 +52,11 @@ describe("nextTheme", () => {
 
   test("3 回押すと元に戻る（どの状態からも全状態へ到達できる）", () => {
     for (const start of THEME_PREFERENCES) {
-      const seen = [nextTheme(start), nextTheme(nextTheme(start)), nextTheme(nextTheme(nextTheme(start)))];
+      const seen = [
+        nextTheme(start),
+        nextTheme(nextTheme(start)),
+        nextTheme(nextTheme(nextTheme(start))),
+      ];
       expect(seen[2]).toBe(start);
       expect(new Set(seen).size).toBe(3);
     }

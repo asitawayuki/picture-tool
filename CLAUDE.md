@@ -9,7 +9,7 @@ Instagram投稿用の画像一括変換ツール。Cargo Workspace（`core` / `c
 ## 検証
 
 ```bash
-make check   # CI と同等（lint / stylelint / cargo-deny / cargo test / typecheck / bun test）。変更したら必ず通す
+make check   # CI と同等（lint / stylelint / ESLint・Prettier / cargo-deny / cargo test / typecheck / bun test）。変更したら必ず通す
 ```
 
 `make check` に入らないもの:

@@ -155,29 +155,29 @@
   let selectedImages = $derived(
     sortImages(
       images.filter((img) => selectedPaths.has(img.path)),
-      gridSort
-    )
+      gridSort,
+    ),
   );
   let hiddenSelected = $derived(hiddenSelectedCount(visibleImages, selectedPaths));
   let editingImage = $derived(
-    editingPath === null ? null : (images.find((img) => img.path === editingPath) ?? null)
+    editingPath === null ? null : (images.find((img) => img.path === editingPath) ?? null),
   );
   /**
    * 1 枚表示に出す写真（spec §2-1）。変換は `focusedPath`、情報は `editingPath`。
    * 絞り込みから外れても出し続ける（「未評価だけ」で★を付けて保存すると、その写真自身が外れる）
    */
   let loupePath = $derived(
-    mode === "convert" ? focusedPath : mode === "metadata" ? editingPath : null
+    mode === "convert" ? focusedPath : mode === "metadata" ? editingPath : null,
   );
   let loupeImage = $derived(
-    loupePath === null ? null : (images.find((img) => img.path === loupePath) ?? null)
+    loupePath === null ? null : (images.find((img) => img.path === loupePath) ?? null),
   );
   let showLoupe = $derived(viewMode === "loupe" && loupeImage !== null);
   let loupePrev = $derived(
-    loupePath === null ? null : neighborPath(images, visibleImages, gridSort, loupePath, -1)
+    loupePath === null ? null : neighborPath(images, visibleImages, gridSort, loupePath, -1),
   );
   let loupeNext = $derived(
-    loupePath === null ? null : neighborPath(images, visibleImages, gridSort, loupePath, 1)
+    loupePath === null ? null : neighborPath(images, visibleImages, gridSort, loupePath, 1),
   );
   // 選択（App）と変換の設定（convert）にまたがるのでここで導く
   let convertBlock = $derived(
@@ -186,7 +186,7 @@
       sorting: sort.running,
       selectedCount: selectedImages.length,
       outputFolder: convert.outputFolder,
-    })
+    }),
   );
   let canProcess = $derived(convertBlock === null);
   // 変換の実行中かどうかは App が渡す（sort.canRun は変換側を知らない。D-3）
@@ -196,7 +196,7 @@
       running: sort.running,
       converting: convert.processing,
       plan: sort.plan,
-    })
+    }),
   );
 
   let editingFolder = $derived(editingPath === null ? "" : parentFolder(editingPath));
@@ -212,7 +212,7 @@
           canWrite: canWriteEditing,
           saving: metadata.saving,
           dirty: metadata.isDirty,
-        })
+        }),
   );
   // フレームの「保存」の可否と理由も 1 つの式から導く（D-3）。変更が無ければ無効
   let frameBlock = $derived<Blocker | null>(
@@ -223,7 +223,7 @@
           nameEmpty: frame.draft.name.trim() === "",
           conflict: frame.nameConflict,
           dirty: frame.isDirty,
-        })
+        }),
   );
   // ヘッダーの `保存` が自分で押されたときだけ文言を替える
   let headerSavePressed = $state(false);
@@ -233,9 +233,7 @@
   let nextImagePath = $derived.by(() => {
     if (editingPath === null) return null;
     const index = visibleImages.findIndex((img) => img.path === editingPath);
-    return index >= 0 && index + 1 < visibleImages.length
-      ? visibleImages[index + 1].path
-      : null;
+    return index >= 0 && index + 1 < visibleImages.length ? visibleImages[index + 1].path : null;
   });
 
   // 編集対象が変わったら読み込む
@@ -283,6 +281,8 @@
   // dirty」だから。effect の中から絞り込み設定を書く実装が入ると、この pre effect は
   // 既に訪問済みで次フラッシュ送りになり、余白の縮みに負ける形が復活する
   $effect.pre(() => {
+    // 読むだけで依存を張る（値は使わない）
+    /* eslint-disable @typescript-eslint/no-unused-expressions */
     searchQuery;
     gridSort.key;
     gridSort.desc;
@@ -290,6 +290,7 @@
     // 保存 → その場で★を書き換え → グリッドから消える、でもスクロールが飛ぶ
     ratingFilter.min;
     ratingFilter.includeUnrated;
+    /* eslint-enable @typescript-eslint/no-unused-expressions */
     untrack(() => {
       gridScrollTop = 0;
       // **state だけでは足りない。** scrollTop の state を見て DOM を動かす
@@ -597,9 +598,7 @@
         // グリッドの★がディスクに無い値になる
         const savedPath = metadata.path!;
         const stars = metadata.values.rating === 0 ? null : metadata.values.rating;
-        images = images.map((img) =>
-          img.path === savedPath ? { ...img, rating: stars } : img
-        );
+        images = images.map((img) => (img.path === savedPath ? { ...img, rating: stars } : img));
       }
       return didSave;
     } catch (e) {
@@ -841,7 +840,8 @@
     </Button>
   {:else if mode === "metadata"}
     <Button variant="filled" disabled={metadataBlock !== null} onclick={handleHeaderSave}
-      >{metadata.saving && headerSavePressed ? "保存しています…" : "保存"}</Button>
+      >{metadata.saving && headerSavePressed ? "保存しています…" : "保存"}</Button
+    >
   {/if}
 {/snippet}
 

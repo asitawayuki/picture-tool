@@ -33,7 +33,10 @@ test.describe("中央の空の状態", () => {
       await expect(control).toBeDisabled();
     }
     // サイズは 1440 の変換では D-15 の 1 段目で畳まれるので、情報モードで見る
-    await page.getByRole("navigation", { name: "モード" }).getByRole("button", { name: "情報" }).click();
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "情報" })
+      .click();
     const size = header(page).getByLabel("サイズ", { exact: true });
     await expect(size).toBeVisible();
     await expect(size).toBeDisabled();
@@ -72,9 +75,10 @@ test.describe("中央の空の状態", () => {
       .poll(() =>
         page.evaluate(
           () =>
-            ((window as any).__stubCalls as { cmd: string }[]).filter((c) => c.cmd === "list_images")
-              .length
-        )
+            ((window as any).__stubCalls as { cmd: string }[]).filter(
+              (c) => c.cmd === "list_images",
+            ).length,
+        ),
       )
       .toBeGreaterThan(0);
     await expect(center(page).getByText(STARTUP)).toHaveCount(0);
@@ -122,7 +126,10 @@ test.describe("中央の空の状態", () => {
     await page.evaluate(() => ((window as any).__holdLists = true));
     // 結果のダイアログの裏で別のフォルダーを開く（読み込みを待たせる）。ダイアログがモーダルなので
     // 実際のクリックは届かない ── 順序だけを作るために DOM のイベントで押す
-    await page.getByRole("button", { name: "archive", exact: false }).first().dispatchEvent("click");
+    await page
+      .getByRole("button", { name: "archive", exact: false })
+      .first()
+      .dispatchEvent("click");
     // 前提条件: 読み込みが始まって止まっている（中央は読み込み中で何も出さない）
     await expect.poll(held).toBe(1);
     await expect(tiles(page)).toHaveCount(0);
@@ -170,7 +177,9 @@ test.describe("中央の空の状態", () => {
       .click();
 
     const panel = page.locator('[data-region="right"]');
-    await expect(panel.getByText("グリッドで写真を 1 枚選んでください", { exact: true })).toBeVisible();
+    await expect(
+      panel.getByText("グリッドで写真を 1 枚選んでください", { exact: true }),
+    ).toBeVisible();
     await expect(panel.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
     // 前提条件の対: 1 枚選ぶと保存ボタンが出る（「いつも 0 件」で緑にならないように）
     await tiles(page).first().click();

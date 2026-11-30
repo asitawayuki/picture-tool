@@ -17,7 +17,7 @@ import { readStorage, writeStorage } from "./storage";
  * 黙って捨てる）。失って困る情報ではないのでトーストも出さない（spec §3-1 / §8）。
  */
 export function createLayout() {
-  let widths = $state<ColumnWidths>(parseWidths(readStorage(WIDTHS_STORAGE_KEY)));
+  const widths = $state<ColumnWidths>(parseWidths(readStorage(WIDTHS_STORAGE_KEY)));
   let collapsed = $state(parseCollapsed(readStorage(RIGHT_COLLAPSED_STORAGE_KEY)));
 
   return {

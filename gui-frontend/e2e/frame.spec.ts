@@ -49,7 +49,7 @@ test.describe("フレームモード", () => {
     await selectSegment(page, "Quality");
     await modes.getByRole("button", { name: "フレーム" }).click();
     await expect(
-      right.getByText("変換モードが Quality のため、フレームは出力されません")
+      right.getByText("変換モードが Quality のため、フレームは出力されません"),
     ).toBeVisible();
     await modes.getByRole("button", { name: "変換" }).click();
     await selectSegment(page, "Pad");
@@ -85,7 +85,9 @@ test.describe("フレームモード", () => {
   test("double click still renames", async ({ page }) => {
     await page.getByRole("button", { name: "新規プリセット" }).click();
     await page.getByRole("button", { name: "新規保存" }).click();
-    const item = page.locator('[data-region="left"]').getByRole("button", { name: "preset-1", exact: true });
+    const item = page
+      .locator('[data-region="left"]')
+      .getByRole("button", { name: "preset-1", exact: true });
     await expect(item).toBeVisible();
     await item.dblclick();
     await expect(page.getByRole("textbox", { name: "プリセット名" })).toBeVisible();
@@ -93,12 +95,18 @@ test.describe("フレームモード", () => {
 
   test("inspector headings: background is separate from the preset list", async ({ page }) => {
     const right = page.locator('[data-region="right"]');
-    for (const name of ["背景色（変換と共通）", "配置", "表示項目", "フォント", "カスタムテキスト"]) {
+    for (const name of [
+      "背景色（変換と共通）",
+      "配置",
+      "表示項目",
+      "フォント",
+      "カスタムテキスト",
+    ]) {
       await expect(right.getByRole("heading", { name })).toBeVisible();
     }
     // プリセットの見出しは左。背景色は右にだけある
     await expect(
-      page.locator('[data-region="left"]').getByRole("heading", { name: "背景色（変換と共通）" })
+      page.locator('[data-region="left"]').getByRole("heading", { name: "背景色（変換と共通）" }),
     ).toHaveCount(0);
   });
 
@@ -106,7 +114,9 @@ test.describe("フレームモード", () => {
     { width: 1440, height: 800 },
     { width: 1300, height: 1000 },
   ]) {
-    test(`preview fills the center at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
+    test(`preview fills the center at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }, testInfo) => {
       await page.setViewportSize(viewport);
       const img = page.getByRole("img", { name: "Exif フレームのプレビュー" });
       await expect(img).toBeVisible();
@@ -117,7 +127,7 @@ test.describe("フレームモード", () => {
           img.evaluate((el: HTMLImageElement) => {
             const r = el.getBoundingClientRect();
             return Math.abs(r.width / r.height - el.naturalWidth / el.naturalHeight) < 0.01;
-          })
+          }),
         )
         .toBe(true);
       const [i, st] = await Promise.all([
@@ -129,7 +139,9 @@ test.describe("フレームモード", () => {
       // 中に収まり、幅か高さが内寸と 2px 以内で一致する
       expect(i.width).toBeLessThanOrEqual(st.width + 1);
       expect(i.height).toBeLessThanOrEqual(st.height + 1);
-      expect(Math.min(Math.abs(i.width - st.width), Math.abs(i.height - st.height))).toBeLessThanOrEqual(2);
+      expect(
+        Math.min(Math.abs(i.width - st.width), Math.abs(i.height - st.height)),
+      ).toBeLessThanOrEqual(2);
       await page.screenshot({
         animations: "disabled",
         path: testInfo.outputPath(`frame-${viewport.width}x${viewport.height}.png`),
@@ -189,10 +201,11 @@ test.describe("フレームモード", () => {
     await page.evaluate(() => {
       const seen: string[] = [];
       (window as unknown as { __seenText: string[] }).__seenText = seen;
-      new MutationObserver(() => seen.push(document.body.innerText)).observe(
-        document.body,
-        { childList: true, subtree: true, characterData: true }
-      );
+      new MutationObserver(() => seen.push(document.body.innerText)).observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
     });
 
     const modes = page.getByRole("navigation", { name: "モード" });
@@ -204,7 +217,7 @@ test.describe("フレームモード", () => {
     await expect(page.getByRole("img", { name: "Exif フレームのプレビュー" })).toBeVisible();
 
     const seen = await page.evaluate(
-      () => (window as unknown as { __seenText: string[] }).__seenText
+      () => (window as unknown as { __seenText: string[] }).__seenText,
     );
     // 前提条件: 記録が空でないこと。空なら「出なかった」は自明に成立する
     expect(seen.length).toBeGreaterThan(0);
@@ -308,13 +321,11 @@ test.describe("フレームの見本（フォルダーの状態）", () => {
     await options.nth(2).click();
     await modes(page).getByRole("button", { name: "フレーム" }).click();
     await expect
-      .poll(() =>
-        page.evaluate(() => ((window as any).__framePreviewRequests ?? []).at(-1)?.path)
-      )
+      .poll(() => page.evaluate(() => ((window as any).__framePreviewRequests ?? []).at(-1)?.path))
       .toBe("/photos/2.jpg");
     await expect(page.getByRole("button", { name: "3 枚目 photo-0002.jpg" })).toHaveAttribute(
       "aria-current",
-      "true"
+      "true",
     );
   });
 
@@ -330,7 +341,9 @@ test.describe("フレームの見本（フォルダーの状態）", () => {
 
     await modes(page).getByRole("button", { name: "変換" }).click();
     await page.getByRole("button", { name: "archive", exact: false }).first().click();
-    await expect(page.getByRole("listbox", { name: "写真" }).getByRole("option").first()).toBeVisible();
+    await expect(
+      page.getByRole("listbox", { name: "写真" }).getByRole("option").first(),
+    ).toBeVisible();
     const before = (await requests()).length;
     await modes(page).getByRole("button", { name: "フレーム" }).click();
 
@@ -348,7 +361,9 @@ test.describe("フレームの見本（フォルダーの状態）", () => {
     // フォルダーを開いた後は、見本が無いだけの文言に変わり、ストリップが出る
     await modes(page).getByRole("button", { name: "変換" }).click();
     await page.getByRole("button", { name: "photos", exact: false }).first().click();
-    await expect(page.getByRole("listbox", { name: "写真" }).getByRole("option").first()).toBeVisible();
+    await expect(
+      page.getByRole("listbox", { name: "写真" }).getByRole("option").first(),
+    ).toBeVisible();
     await modes(page).getByRole("button", { name: "フレーム" }).click();
     await expect(page.getByText("下のストリップから見本の写真を選んでください")).toBeVisible();
     await expect(page.getByLabel("見本の写真")).toBeVisible();
@@ -403,8 +418,7 @@ test.describe("フレームの未保存の扱い", () => {
   const preset = (page: Page, name: string) =>
     page.locator('[data-region="left"]').getByRole("button", { name, exact: true });
   // ダイアログが背面を隠している間も読めるよう includeHidden にする
-  const dateChip = (page: Page) =>
-    page.getByRole("button", { name: "日時", includeHidden: true });
+  const dateChip = (page: Page) => page.getByRole("button", { name: "日時", includeHidden: true });
 
   /** default と preset-1 を作り、default を編集中（未編集）の状態にする */
   async function withTwoPresets(page: Page) {
@@ -545,7 +559,9 @@ test.describe("フレームの未保存の扱い", () => {
   });
 
   test("convert shows the frame draft note", async ({ page }) => {
-    const note = page.getByText("フレームで未保存の変更があります（変換には保存済みの内容が使われます）");
+    const note = page.getByText(
+      "フレームで未保存の変更があります（変換には保存済みの内容が使われます）",
+    );
     await modes(page).getByRole("button", { name: "変換" }).click();
     await selectSegment(page, "Pad");
     await toggleSwitch(page, "Exif フレームを付ける");
@@ -589,14 +605,12 @@ test.describe("フレームの保存に失敗する", () => {
 
     // 失敗は toast で伝わり、ダイアログは残る
     await expect(
-      page.getByRole("region", { name: "通知" }).getByText(/プリセットの保存に失敗しました/)
+      page.getByRole("region", { name: "通知" }).getByText(/プリセットの保存に失敗しました/),
     ).toBeVisible();
     await expect(guard).toBeVisible();
     // 移っていない・下書きも残っている
     await expect(chip).toHaveAttribute("aria-pressed", "true");
-    await expect(
-      page.getByRole("button", { name: "新規保存", includeHidden: true })
-    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "新規保存", includeHidden: true })).toBeVisible();
 
     // キャンセルで閉じても下書きは残る
     await guard.getByRole("button", { name: "キャンセル" }).click();

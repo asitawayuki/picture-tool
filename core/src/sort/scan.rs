@@ -393,6 +393,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        any(windows, target_os = "macos"),
+        ignore = "大文字小文字を区別しないファイルシステムでは、大文字小文字だけ違う名前を同じフォルダーに置けない"
+    )]
     #[test]
     fn case_only_different_jxls_sharing_one_jpeg_are_kept_as_ambiguous() {
         let d = dirs();
@@ -578,6 +582,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        any(windows, target_os = "macos"),
+        ignore = "大文字小文字を区別しないファイルシステムでは、大文字小文字だけ違う名前を同じフォルダーに置けない"
+    )]
     #[test]
     fn case_only_different_names_with_the_same_destination_are_all_kept() {
         let d = dirs();
@@ -604,6 +612,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        any(windows, target_os = "macos"),
+        ignore = "大文字小文字を区別しないファイルシステムでは、大文字小文字だけ違う名前を同じフォルダーに置けない"
+    )]
     #[test]
     fn case_only_different_names_on_different_days_both_move() {
         let d = dirs();
@@ -663,6 +675,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        any(windows, target_os = "macos"),
+        ignore = "大文字小文字を区別しないファイルシステムでは、大文字小文字だけ違う名前を同じフォルダーに置けない"
+    )]
     #[test]
     fn items_are_sorted_by_lowercase_name_then_by_name() {
         let d = dirs();

@@ -10,7 +10,13 @@
   import BlockerLine from "./BlockerLine.svelte";
   import type { Blocker } from "./blockers";
   import { describeError, toast } from "../toasts.svelte";
-  import type { DisplayItems, ProcessingConfig, ExifPosition, ExifFrameConfig, FontInfo } from "../types";
+  import type {
+    DisplayItems,
+    ProcessingConfig,
+    ExifPosition,
+    ExifFrameConfig,
+    FontInfo,
+  } from "../types";
 
   interface Props {
     config: ExifFrameConfig;
@@ -91,7 +97,9 @@
          値は変換モードと共有なので、ここから直接 pad にできる -->
     {#if convertMode !== "pad"}
       <div class="note">
-        <p>変換モードが {convertMode === "crop" ? "Crop" : "Quality"} のため、フレームは出力されません</p>
+        <p>
+          変換モードが {convertMode === "crop" ? "Crop" : "Quality"} のため、フレームは出力されません
+        </p>
         <Button variant="outlined" onclick={onUsePad}>Pad にする</Button>
       </div>
     {/if}
@@ -120,8 +128,8 @@
             class:on={config.items[item.key]}
             type="button"
             aria-pressed={config.items[item.key]}
-            onclick={() => (config.items[item.key] = !config.items[item.key])}
-          >{item.label}</button>
+            onclick={() => (config.items[item.key] = !config.items[item.key])}>{item.label}</button
+          >
         {/each}
       </div>
     </Section>
@@ -134,8 +142,7 @@
            null と "" の変換だけをここで吸収する -->
       <Select
         bind:value={
-          () => config.font.font_path ?? "",
-          (v) => (config.font.font_path = v === "" ? null : v)
+          () => config.font.font_path ?? "", (v) => (config.font.font_path = v === "" ? null : v)
         }
         label="フォント"
         options={fontOptions}
@@ -189,8 +196,7 @@
     flex-direction: column;
     height: 100%;
     /* モードの切替は 150ms のフェードのみ（spec §3-3） */
-    animation: fade-in var(--md-sys-motion-duration-short)
-      var(--md-sys-motion-easing-standard);
+    animation: fade-in var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
   }
 
   @keyframes fade-in {
