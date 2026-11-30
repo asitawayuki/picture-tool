@@ -815,6 +815,10 @@ mod tests {
         item
     }
 
+    #[cfg_attr(
+        any(windows, target_os = "macos"),
+        ignore = "大文字小文字を区別しないファイルシステムでは、大文字小文字だけ違う名前を同じフォルダーに置けない"
+    )]
     #[test]
     fn an_approved_overwrite_sends_every_case_variant_to_the_trash() {
         let d = dirs();
@@ -833,6 +837,10 @@ mod tests {
         assert_photo_survives(&d, "a.jxl", &jxl);
     }
 
+    #[cfg_attr(
+        any(windows, target_os = "macos"),
+        ignore = "大文字小文字を区別しないファイルシステムでは、大文字小文字だけ違う名前を同じフォルダーに置けない"
+    )]
     #[test]
     fn a_failure_partway_through_the_case_variants_names_what_remains() {
         let d = dirs();
