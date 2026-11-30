@@ -100,7 +100,9 @@ jobs:
   # Windows でだけ動くコード（振り分けのごみ箱の試験など）と、libdav1d の内部ビルドを毎回通す。
   # Rust の lint とテストだけを見る（フロントエンドの検査は OS に依らないので check ジョブに任せる）
   windows:
-    runs-on: windows-latest
+    # VS 2022 に固定する。windows-latest（VS 18 / MSVC 14.52）では dav1d 1.5.4 の
+    # include/compat/msvc/stdatomic.h が '__has_include_next' is not defined で通らない（2026-11-30）
+    runs-on: windows-2022
 
     env:
       SYSTEM_DEPS_DAV1D_BUILD_INTERNAL: always
@@ -148,18 +150,12 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
-      # TEMP-DIAG: libdav1d のリンクの調査用（原因が分かったら消す）
-      - name: Diagnose dav1d link
+      # dav1d-sys の build.rs は git・meson・ninja の失敗を無視して進み、最後に「dav1d.lib が無い」などの
+      # 見当違いのリンクエラーで止まる。本当の原因が見えるよう、失敗したときに meson と ninja の出力を出す
+      - name: Show libdav1d build logs on failure
         if: failure()
         shell: pwsh
         run: |
-          $root = "target\debug\build\dav1d-sys"
-          Get-ChildItem -Recurse $root -File -Include output,stderr,*.pc,*.lib,*.a | Where-Object { $_.FullName -notmatch '\\dav1d\\(src|tools|tests|examples|doc)\\' } | ForEach-Object {
-            "== $($_.FullName) ($($_.Length) bytes)"
-            if ($_.Name -in @('output','stderr') -or $_.Extension -eq '.pc') { Get-Content $_.FullName -TotalCount 60 }
-          }
-          Get-ChildItem -Recurse $root -File -Include stdout,meson-log.txt | ForEach-Object {
+          Get-ChildItem -Recurse target\debug\build\dav1d-sys -File -Include stdout,stderr,meson-log.txt -ErrorAction SilentlyContinue | ForEach-Object {
             "== $($_.FullName)"; Get-Content $_.FullName -Tail 80
           }
-          meson --version
-          pkg-config --version
