@@ -104,9 +104,16 @@ jobs:
 
     env:
       SYSTEM_DEPS_DAV1D_BUILD_INTERNAL: always
+      # ランナーの PATH には MinGW の gcc もあり、meson がそれで libdav1d を作ると Rust（MSVC）とリンクできない
+      # （___chkstk_ms・__mingw_vfprintf が未解決）。下の msvc-dev-cmd で MSVC の環境を入れ、cl を名指しする
+      CC: cl
+      CXX: cl
 
     steps:
       - uses: actions/checkout@v7
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
 
       # libdav1d の内部ビルドに要るもの（README の「Windows での AVIF デコーダのビルド」）。
       # git と MSVC はランナーに入っている。NASM のインストーラは PATH を通さないので足す
