@@ -158,5 +158,8 @@ jobs:
             "== $($_.FullName) ($($_.Length) bytes)"
             if ($_.Name -in @('output','stderr') -or $_.Extension -eq '.pc') { Get-Content $_.FullName -TotalCount 60 }
           }
+          Get-ChildItem -Recurse $root -File -Include stdout,meson-log.txt | ForEach-Object {
+            "== $($_.FullName)"; Get-Content $_.FullName -Tail 80
+          }
           meson --version
           pkg-config --version
