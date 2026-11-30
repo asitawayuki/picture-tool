@@ -1,0 +1,44 @@
+# 依存の更新の PR を Dependabot に作らせる。PR では CI（make check と同じ検査）が走る。
+# - cooldown: 公開から 14 日たった版だけを候補にする（乗っ取られた版を掴む危険を減らす。
+#   既知の脆弱性の修正（security updates）には効かず、すぐに PR が来る）
+# - groups: マイナー・パッチはエコシステムごとに 1 本の PR にまとめる。メジャーは 1 件ずつ
+#   （上げる前に重複を見る: cargo tree -i <crate>）
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: bun
+    directory: /gui-frontend
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      bun-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # rust-toolchain.toml の channel。上げると clippy の新しい指摘で落ちることがあり、その PR で直す
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
