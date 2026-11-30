@@ -33,7 +33,7 @@ export function createConvertRun() {
   let cancelRequested = false;
 
   let outputFolder = $state("");
-  let config = $state<ProcessingConfig>({
+  const config = $state<ProcessingConfig>({
     mode: "crop",
     bg_color: "white",
     quality: 90,

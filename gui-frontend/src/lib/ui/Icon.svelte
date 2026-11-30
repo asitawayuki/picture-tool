@@ -24,6 +24,8 @@
   stroke-linejoin="round"
   aria-hidden="true"
 >
+  <!-- 静的な線の並び。並べ替えも状態も無いので鍵が要らない -->
+  <!-- eslint-disable-next-line svelte/require-each-key -->
   {#each ICONS[name] as d}
     <path {d} />
   {/each}

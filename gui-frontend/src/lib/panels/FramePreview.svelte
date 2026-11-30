@@ -40,6 +40,8 @@
   let debounceTimer: ReturnType<typeof setTimeout>;
   let requestToken = 0;
   /** プレビューは設定を触るたびに再生成されるため、同じ警告を毎回出さないよう記録する */
+  // 画面に出さない内部の記録なので、リアクティブにしない
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
   const reportedWarnings = new Set<string>();
 
   $effect(() => {

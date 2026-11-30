@@ -283,6 +283,8 @@
   // dirty」だから。effect の中から絞り込み設定を書く実装が入ると、この pre effect は
   // 既に訪問済みで次フラッシュ送りになり、余白の縮みに負ける形が復活する
   $effect.pre(() => {
+    // 読むだけで依存を張る（値は使わない）
+    /* eslint-disable @typescript-eslint/no-unused-expressions */
     searchQuery;
     gridSort.key;
     gridSort.desc;
@@ -290,6 +292,7 @@
     // 保存 → その場で★を書き換え → グリッドから消える、でもスクロールが飛ぶ
     ratingFilter.min;
     ratingFilter.includeUnrated;
+    /* eslint-enable @typescript-eslint/no-unused-expressions */
     untrack(() => {
       gridScrollTop = 0;
       // **state だけでは足りない。** scrollTop の state を見て DOM を動かす

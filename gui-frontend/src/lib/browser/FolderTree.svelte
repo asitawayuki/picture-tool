@@ -125,6 +125,8 @@
   {#if favorites.length > 0}
     <div class="section-header"><Icon name="star" size={14} />お気に入り</div>
     <div class="favorites">
+      <!-- 一覧は読み直しで丸ごと差し替わるので、鍵で行を使い回す必要が無い -->
+      <!-- eslint-disable-next-line svelte/require-each-key -->
       {#each favoriteNodes as node}
         {@render treeNode(node, 0)}
       {/each}
@@ -133,6 +135,7 @@
 
   <div class="section-header"><Icon name="save" size={14} />ドライブ</div>
   <div class="tree-content">
+    <!-- eslint-disable-next-line svelte/require-each-key -->
     {#each roots as node}
       {@render treeNode(node, 0)}
     {/each}
