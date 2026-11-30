@@ -206,10 +206,12 @@ make build-gui      # GUIのみ（フロントエンド含む）
 make dev            # GUI開発サーバー
 make release        # リリースビルド + Tauri のバンドル/インストーラ生成
 make clean          # クリーンアップ
+make fmt            # 整形（cargo fmt + Prettier）
 
-make check          # CI と同等の検証を一括実行（下の6つ）
+make check          # CI と同等の検証を一括実行（下の7つ）
 make lint           # cargo fmt --check + clippy -D warnings
 make lint-css       # 生の色が src/styles/ の外に無いか（stylelint）
+make lint-frontend  # フロントエンドの ESLint + Prettier の書式検査
 make deny           # 依存の脆弱性・ライセンス・取得元（cargo-deny。`cargo install --locked cargo-deny`）
 make test           # cargo test --workspace
 make typecheck      # フロントエンドの型検査（svelte-check）

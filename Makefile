@@ -1,4 +1,4 @@
-.PHONY: build build-cli build-gui build-frontend dev test test-core lint lint-css deny fmt typecheck test-frontend check clean install release
+.PHONY: build build-cli build-gui build-frontend dev test test-core lint lint-css lint-frontend deny fmt typecheck test-frontend check clean install release
 
 # ローカルに固定インストールした Tauri CLI（gui-frontend の devDependency）
 TAURI := $(CURDIR)/gui-frontend/node_modules/.bin/tauri
@@ -39,13 +39,18 @@ lint:
 lint-css:
 	cd gui-frontend && bun run lint:css
 
+# フロントエンドの lint（ESLint）と書式の検査（Prettier）。直すときは `make fmt`
+lint-frontend:
+	cd gui-frontend && bun run lint && bun run format:check
+
 # 依存の既知の脆弱性・ライセンス・取得元（deny.toml）。`cargo install --locked cargo-deny` が要る
 deny:
 	cargo deny check
 
-# フォーマット適用
+# フォーマット適用（Rust とフロントエンド）
 fmt:
 	cargo fmt --all
+	cd gui-frontend && bun run format
 
 # フロントエンドの型検査
 typecheck:
@@ -57,7 +62,7 @@ test-frontend:
 	cd gui-frontend && bun test
 
 # CI と同等の検証を一括実行
-check: lint lint-css deny test typecheck test-frontend
+check: lint lint-css lint-frontend deny test typecheck test-frontend
 
 # フロントエンド依存インストール
 install:

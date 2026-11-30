@@ -65,6 +65,13 @@ jobs:
         working-directory: gui-frontend
         run: bun run lint:css
 
+      # 不具合の元になる書き方（ESLint）と書式（Prettier）。直すのは `make fmt`
+      - name: Lint frontend
+        working-directory: gui-frontend
+        run: |
+          bun run lint
+          bun run format:check
+
       # 純粋ロジックの単体テスト。走査範囲は bunfig.toml で src/ に限定してある。
       # Playwright（e2e）はブラウザバイナリを入れていないので CI では走らせない
       - name: Test frontend
