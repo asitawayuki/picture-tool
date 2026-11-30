@@ -74,30 +74,49 @@ for (const m of source.matchAll(/--_(light|dark)-([a-z-]+):\s*(#[0-9a-f]{6});/g)
   values[m[1] as "light" | "dark"][m[2]] = m[3];
 }
 
-for (const scheme of ["light", "dark"] as const) describe(`${scheme} スキーム`, () => {
-  // 前提条件: そもそも値が読めていないと、以下の検査は「対象が無い」だけで
-  // 素通りしうる。21 ロールが揃っていることを先に確かめる。
-  test("spec §1-1 の 21 ロールと §3-1 の 4 ロール（計 25）がすべて定義されている", () => {
-    expect(Object.keys(values[scheme]).sort()).toEqual(
-      [
-        "error", "error-container", "inverse-on-surface", "inverse-surface",
-        "on-error", "on-error-container", "on-primary", "on-primary-container",
-        "on-surface", "on-surface-variant", "outline", "outline-variant",
-        "primary", "primary-container", "scrim", "surface",
-        "surface-container", "surface-container-high", "surface-container-highest",
-        "surface-container-low", "surface-container-lowest",
-        "selection", "on-selection", "rating", "caution",
-      ].sort()
-    );
-  });
-
-  for (const { fg, bg, min } of pairsUnderTest()) {
-    test(`${fg} / ${bg} が ${min}:1 以上`, () => {
-      const ratio = contrastRatio(values[scheme][fg], values[scheme][bg]);
-      expect(ratio).toBeGreaterThanOrEqual(min);
+for (const scheme of ["light", "dark"] as const)
+  describe(`${scheme} スキーム`, () => {
+    // 前提条件: そもそも値が読めていないと、以下の検査は「対象が無い」だけで
+    // 素通りしうる。21 ロールが揃っていることを先に確かめる。
+    test("spec §1-1 の 21 ロールと §3-1 の 4 ロール（計 25）がすべて定義されている", () => {
+      expect(Object.keys(values[scheme]).sort()).toEqual(
+        [
+          "error",
+          "error-container",
+          "inverse-on-surface",
+          "inverse-surface",
+          "on-error",
+          "on-error-container",
+          "on-primary",
+          "on-primary-container",
+          "on-surface",
+          "on-surface-variant",
+          "outline",
+          "outline-variant",
+          "primary",
+          "primary-container",
+          "scrim",
+          "surface",
+          "surface-container",
+          "surface-container-high",
+          "surface-container-highest",
+          "surface-container-low",
+          "surface-container-lowest",
+          "selection",
+          "on-selection",
+          "rating",
+          "caution",
+        ].sort(),
+      );
     });
-  }
-});
+
+    for (const { fg, bg, min } of pairsUnderTest()) {
+      test(`${fg} / ${bg} が ${min}:1 以上`, () => {
+        const ratio = contrastRatio(values[scheme][fg], values[scheme][bg]);
+        expect(ratio).toBeGreaterThanOrEqual(min);
+      });
+    }
+  });
 
 describe("面は無彩色である（spec §1-2）", () => {
   // 「背景の色被りが写真の色判断を狂わせる」を防ぐのが目的なので、

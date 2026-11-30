@@ -24,29 +24,10 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 export const ICONS = {
-  convert: [
-    "M8 3 4 7l4 4",
-    "M4 7h16",
-    "m16 21 4-4-4-4",
-    "M20 17H4",
-  ], // lucide: arrow-left-right
-  info: [
-    "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0",
-    "M12 16v-4",
-    "M12 8h.01",
-  ], // lucide: info
-  frame: [
-    "M22 6L2 6",
-    "M22 18L2 18",
-    "M6 2L6 22",
-    "M18 2L18 22",
-  ], // lucide: frame
-  sort: [
-    "M16 3h5v5",
-    "M8 3H3v5",
-    "M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3",
-    "m15 9 6-6",
-  ], // lucide: split
+  convert: ["M8 3 4 7l4 4", "M4 7h16", "m16 21 4-4-4-4", "M20 17H4"], // lucide: arrow-left-right
+  info: ["M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0", "M12 16v-4", "M12 8h.01"], // lucide: info
+  frame: ["M22 6L2 6", "M22 18L2 18", "M6 2L6 22", "M18 2L18 22"], // lucide: frame
+  sort: ["M16 3h5v5", "M8 3H3v5", "M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3", "m15 9 6-6"], // lucide: split
   "theme-system": [
     "M4 3H20a2 2 0 0 1 2 2V15a2 2 0 0 1 -2 2H4a2 2 0 0 1 -2 -2V5a2 2 0 0 1 2 -2Z",
     "M8 21L16 21",
@@ -63,9 +44,7 @@ export const ICONS = {
     "m6.34 17.66-1.41 1.41",
     "m19.07 4.93-1.41 1.41",
   ], // lucide: sun
-  "theme-dark": [
-    "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z",
-  ], // lucide: moon
+  "theme-dark": ["M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"], // lucide: moon
   "panel-open": [
     "M5 3H19a2 2 0 0 1 2 2V19a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V5a2 2 0 0 1 2 -2Z",
     "M15 3v18",
@@ -90,10 +69,7 @@ export const ICONS = {
     "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7",
     "M7 3v4a1 1 0 0 0 1 1h7",
   ], // lucide: save
-  add: [
-    "M5 12h14",
-    "M12 5v14",
-  ], // lucide: plus
+  add: ["M5 12h14", "M12 5v14"], // lucide: plus
   delete: [
     "M3 6h18",
     "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6",
@@ -105,36 +81,14 @@ export const ICONS = {
     "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z",
     "m15 5 4 4",
   ], // lucide: pencil
-  close: [
-    "M18 6 6 18",
-    "m6 6 12 12",
-  ], // lucide: x
-  "chevron-left": [
-    "m15 18-6-6 6-6",
-  ], // lucide: chevron-left
-  "chevron-right": [
-    "m9 18 6-6-6-6",
-  ], // lucide: chevron-right
-  "chevron-down": [
-    "m6 9 6 6 6-6",
-  ], // lucide: chevron-down
-  "arrow-up": [
-    "m5 12 7-7 7 7",
-    "M12 19V5",
-  ], // lucide: arrow-up
-  "arrow-down": [
-    "M12 5v14",
-    "m19 12-7 7-7-7",
-  ], // lucide: arrow-down
-  search: [
-    "M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0",
-    "m21 21-4.3-4.3",
-  ], // lucide: search
-  filter: [
-    "M3 6h18",
-    "M7 12h10",
-    "M10 18h4",
-  ], // lucide: list-filter
+  close: ["M18 6 6 18", "m6 6 12 12"], // lucide: x
+  "chevron-left": ["m15 18-6-6 6-6"], // lucide: chevron-left
+  "chevron-right": ["m9 18 6-6-6-6"], // lucide: chevron-right
+  "chevron-down": ["m6 9 6 6 6-6"], // lucide: chevron-down
+  "arrow-up": ["m5 12 7-7 7 7", "M12 19V5"], // lucide: arrow-up
+  "arrow-down": ["M12 5v14", "m19 12-7 7-7-7"], // lucide: arrow-down
+  search: ["M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0", "m21 21-4.3-4.3"], // lucide: search
+  filter: ["M3 6h18", "M7 12h10", "M10 18h4"], // lucide: list-filter
   grid: [
     "M4 3H9a1 1 0 0 1 1 1V9a1 1 0 0 1 -1 1H4a1 1 0 0 1 -1 -1V4a1 1 0 0 1 1 -1Z",
     "M15 3H20a1 1 0 0 1 1 1V9a1 1 0 0 1 -1 1H15a1 1 0 0 1 -1 -1V4a1 1 0 0 1 1 -1Z",
@@ -147,9 +101,7 @@ export const ICONS = {
     "M11 8L11 14",
     "M8 11L14 11",
   ], // lucide: zoom-in
-  check: [
-    "M20 6 9 17l-5-5",
-  ], // lucide: check
+  check: ["M20 6 9 17l-5-5"], // lucide: check
   image: [
     "M5 3H19a2 2 0 0 1 2 2V19a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V5a2 2 0 0 1 2 -2Z",
     "M7 9a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",
@@ -160,9 +112,7 @@ export const ICONS = {
     "M12 9v4",
     "M12 17h.01",
   ], // lucide: triangle-alert
-  loading: [
-    "M21 12a9 9 0 1 1-6.219-8.56",
-  ], // lucide: loader-circle
+  loading: ["M21 12a9 9 0 1 1-6.219-8.56"], // lucide: loader-circle
 } as const satisfies Record<string, readonly string[]>;
 
 export type IconName = keyof typeof ICONS;

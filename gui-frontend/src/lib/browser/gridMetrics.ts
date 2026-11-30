@@ -35,7 +35,7 @@ export interface GridMetrics {
 export function computeGridMetrics(
   containerWidth: number,
   targetTileWidth: number,
-  itemCount: number
+  itemCount: number,
 ): GridMetrics {
   const inner = Math.max(0, containerWidth - GRID_PADDING * 2);
   const target = Math.max(1, targetTileWidth);
@@ -45,7 +45,7 @@ export function computeGridMetrics(
   const totalRows = Math.ceil(itemCount / columns);
   const thumbnailSize = Math.min(
     MAX_THUMB_SIZE,
-    Math.max(MIN_THUMB_SIZE, Math.ceil(tileWidth / SIZE_STEP) * SIZE_STEP)
+    Math.max(MIN_THUMB_SIZE, Math.ceil(tileWidth / SIZE_STEP) * SIZE_STEP),
   );
   return { columns, tileWidth, rowHeight, totalRows, thumbnailSize };
 }
@@ -64,7 +64,7 @@ export function computeVisibleRange(
   metrics: GridMetrics,
   scrollTop: number,
   viewportHeight: number,
-  itemCount: number
+  itemCount: number,
 ): VisibleRange {
   const { columns, rowHeight, totalRows } = metrics;
 
@@ -84,11 +84,11 @@ export function computeVisibleRange(
   // 古い scrollTop が残る。抑えないと paddingTop が総高を超えて画面が飛ぶ
   const firstRow = Math.min(
     totalRows - 1,
-    Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN_ROWS)
+    Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN_ROWS),
   );
   const lastRow = Math.min(
     totalRows - 1,
-    Math.floor((scrollTop + viewportHeight) / rowHeight) + OVERSCAN_ROWS
+    Math.floor((scrollTop + viewportHeight) / rowHeight) + OVERSCAN_ROWS,
   );
 
   return {
@@ -111,7 +111,7 @@ export function scrollTopToReveal(
   metrics: GridMetrics,
   index: number,
   scrollTop: number,
-  viewportHeight: number
+  viewportHeight: number,
 ): number {
   const { columns, rowHeight, totalRows } = metrics;
   if (index < 0 || columns <= 0 || !Number.isFinite(rowHeight) || rowHeight <= 0) {
@@ -135,7 +135,7 @@ export function scrollTopToReveal(
 export function tileLabel(
   name: string,
   stars: number | null | undefined,
-  unsaved: boolean
+  unsaved: boolean,
 ): string {
   const parts = [name];
   if (stars) parts.push(`★${stars}`);

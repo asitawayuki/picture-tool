@@ -27,10 +27,14 @@
    * 依頼したのに成功にも失敗にも現れないものはキャンセルによる未処理。
    */
   let failed = $derived(
-    response.failures.map((f) => ({ name: baseName(f.input_path), path: f.input_path, error: f.error }))
+    response.failures.map((f) => ({
+      name: baseName(f.input_path),
+      path: f.input_path,
+      error: f.error,
+    })),
   );
   let accountedPaths = $derived(
-    new Set([...results.map((r) => r.input_path), ...response.failures.map((f) => f.input_path)])
+    new Set([...results.map((r) => r.input_path), ...response.failures.map((f) => f.input_path)]),
   );
   let unprocessed = $derived(requested.filter((img) => !accountedPaths.has(img.path)));
 
@@ -41,16 +45,16 @@
   let warnings = $derived([
     ...response.warnings.map((message) => ({ file: "", message })),
     ...results.flatMap((r) =>
-      r.warnings.map((message) => ({ file: baseName(r.input_path), message }))
+      r.warnings.map((message) => ({ file: baseName(r.input_path), message })),
     ),
   ]);
 
   let hasIssues = $derived(
-    failed.length > 0 || unprocessed.length > 0 || oversized.length > 0 || warnings.length > 0
+    failed.length > 0 || unprocessed.length > 0 || oversized.length > 0 || warnings.length > 0,
   );
 </script>
 
-<Dialog title="変換結果" onClose={onClose}>
+<Dialog title="変換結果" {onClose}>
   <div class="summary">
     <Card level={2} padding="var(--space-3)">
       <span class="value">{results.length}</span>
@@ -92,7 +96,9 @@
     {#if unprocessed.length > 0}
       <Card
         level={1}
-        title="{cancelled ? 'キャンセルにより未処理' : '結果が返らなかったファイル'} ({unprocessed.length})"
+        title="{cancelled
+          ? 'キャンセルにより未処理'
+          : '結果が返らなかったファイル'} ({unprocessed.length})"
       >
         <ul>
           {#each unprocessed as img (img.path)}

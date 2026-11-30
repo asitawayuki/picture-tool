@@ -46,7 +46,7 @@ test.describe("エラー経路（スタブ無し）", () => {
       await modes.getByRole("button", { name: label }).click();
       await expect(modes.getByRole("button", { name: label })).toHaveAttribute(
         "aria-current",
-        "page"
+        "page",
       );
     }
     expect(pageErrors).toEqual([]);
@@ -55,8 +55,12 @@ test.describe("エラー経路（スタブ無し）", () => {
   test("変換と振り分けの進捗の購読の失敗は、別の文のトーストで 1 件ずつ出る", async ({ page }) => {
     await page.goto("/");
     const toasts = page.getByRole("region", { name: "通知" });
-    await expect(toasts.getByRole("alert").filter({ hasText: "変換の進捗の購読に失敗しました" })).toHaveCount(1);
-    await expect(toasts.getByRole("alert").filter({ hasText: "振り分けの進捗の購読に失敗しました" })).toHaveCount(1);
+    await expect(
+      toasts.getByRole("alert").filter({ hasText: "変換の進捗の購読に失敗しました" }),
+    ).toHaveCount(1);
+    await expect(
+      toasts.getByRole("alert").filter({ hasText: "振り分けの進捗の購読に失敗しました" }),
+    ).toHaveCount(1);
   });
 
   test("フォルダーを開けなかったら、0 枚とは言わず開けなかったと出し続ける", async ({ page }) => {
@@ -68,7 +72,9 @@ test.describe("エラー経路（スタブ無し）", () => {
     const center = page.locator('[data-region="center"]');
     // 前提条件: 読み込みは試みられて失敗した（トーストが出ている）
     const toasts = page.getByRole("region", { name: "通知" });
-    await expect(toasts.getByRole("alert").filter({ hasText: "フォルダーを開けませんでした" })).toBeVisible();
+    await expect(
+      toasts.getByRole("alert").filter({ hasText: "フォルダーを開けませんでした" }),
+    ).toBeVisible();
     // トーストが消えた後も中央に残る
     await expect(center.getByText("フォルダーを開けませんでした", { exact: true })).toBeVisible();
     await expect(center.getByText("このフォルダーには写真がありません")).toHaveCount(0);

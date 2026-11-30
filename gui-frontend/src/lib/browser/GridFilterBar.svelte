@@ -99,7 +99,7 @@
   function handleKeydown(event: KeyboardEvent) {
     if (event.key !== "Escape" || !(searchOpen || allOpen)) return;
     const toggle = root?.querySelector<HTMLElement>(
-      allOpen ? ".all-toggle button" : ".search-toggle button"
+      allOpen ? ".all-toggle button" : ".search-toggle button",
     );
     searchOpen = false;
     allOpen = false;
@@ -158,7 +158,13 @@
         />
       </span>
       <span data-part="rating">
-        <Select label="評価" labelHidden bind:value={ratingPreset} options={RATING_OPTIONS} {disabled} />
+        <Select
+          label="評価"
+          labelHidden
+          bind:value={ratingPreset}
+          options={RATING_OPTIONS}
+          {disabled}
+        />
       </span>
     </div>
   </div>

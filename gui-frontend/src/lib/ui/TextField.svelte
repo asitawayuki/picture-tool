@@ -78,8 +78,7 @@
     const el = event.currentTarget as HTMLInputElement;
     const raw = el.value.trim();
     const parsed = Number(raw);
-    let next: number | null =
-      raw === "" || !Number.isFinite(parsed) ? null : parsed;
+    let next: number | null = raw === "" || !Number.isFinite(parsed) ? null : parsed;
     if (normalize) next = normalize(next);
     value = next as T;
     // 正規化の結果が現在値と同じでも DOM は元の入力のままなので、明示的に戻す
@@ -101,8 +100,7 @@
         aria-describedby={description ? describedById : undefined}
         value={value === null ? "" : String(value)}
         oninput={handleInput}
-        onchange={() => onchange?.()}
-      ></textarea>
+        onchange={() => onchange?.()}></textarea>
     {:else if type === "number"}
       <input
         {id}

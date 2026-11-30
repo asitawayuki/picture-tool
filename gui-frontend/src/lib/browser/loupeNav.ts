@@ -15,7 +15,7 @@ export function neighborPath(
   visible: readonly ImageEntry[],
   sort: GridSort,
   current: string,
-  direction: 1 | -1
+  direction: 1 | -1,
 ): string | null {
   const index = visible.findIndex((image) => image.path === current);
   if (index >= 0) return visible[index + direction]?.path ?? null;
@@ -33,7 +33,7 @@ export function neighborPath(
 /** 「n / N」。current が visible に無ければ null（＝「絞り込みの外」） */
 export function loupePosition(
   visible: readonly ImageEntry[],
-  current: string
+  current: string,
 ): { index: number; total: number } | null {
   const index = visible.findIndex((image) => image.path === current);
   return index < 0 ? null : { index, total: visible.length };

@@ -87,7 +87,9 @@ test.describe("1 枚表示（spec §2）", () => {
     await expect(grid).toBeVisible();
   });
 
-  test("Enter, Esc, then an arrow moves the grid focus (focus returns to the tile)", async ({ page }) => {
+  test("Enter, Esc, then an arrow moves the grid focus (focus returns to the tile)", async ({
+    page,
+  }) => {
     await openPhotos(page, 12);
     const grid = gridOf(page);
     const loupe = loupeOf(page);
@@ -309,8 +311,8 @@ test.describe("1 枚表示に出す写真（spec §2-1）", () => {
     await expect
       .poll(() =>
         page.evaluate(
-          () => document.activeElement?.closest('[role="region"][aria-label="1 枚表示"]') !== null
-        )
+          () => document.activeElement?.closest('[role="region"][aria-label="1 枚表示"]') !== null,
+        ),
       )
       .toBe(true);
 
@@ -377,7 +379,9 @@ test.describe("1 枚表示に出す写真（spec §2-1）", () => {
     await page.goto("/");
     await page.getByRole("button", { name: "photos", exact: false }).first().click();
 
-    await gridOf(page).getByRole("option", { name: /photo-0000/ }).click();
+    await gridOf(page)
+      .getByRole("option", { name: /photo-0000/ })
+      .click();
     await page.getByRole("button", { name: "フォルダーを選択..." }).click();
     await pressViewToggle(page, "1 枚");
     const loupe = loupeOf(page);
@@ -393,7 +397,9 @@ test.describe("1 枚表示に出す写真（spec §2-1）", () => {
     await expect(gridOf(page).getByRole("option", { name: /photo-0001/ })).toBeVisible();
     await expect(gridOf(page).getByRole("option", { name: /photo-0000/ })).toHaveCount(0);
     // 一覧に「戻った」こと（上の「フォルダーを変えると」と同じ理由）
-    await gridOf(page).getByRole("option", { name: /photo-0001/ }).click();
+    await gridOf(page)
+      .getByRole("option", { name: /photo-0001/ })
+      .click();
     await expect(gridOf(page)).toBeVisible();
     await expect(loupe).toHaveCount(0);
   });
@@ -413,9 +419,9 @@ test.describe("1 枚表示に出す写真（spec §2-1）", () => {
         page.evaluate(
           () =>
             ((window as any).__stubCalls as { cmd: string }[]).filter(
-              (c) => c.cmd === "list_images"
-            ).length
-        )
+              (c) => c.cmd === "list_images",
+            ).length,
+        ),
       )
       .toBe(2);
     await expect(loupeOf(page)).toBeVisible();
@@ -448,7 +454,11 @@ test.describe("1 枚表示に出す写真（spec §2-1）", () => {
     await pressViewToggle(page, "1 枚");
     await expect(loupeOf(page).locator(".position")).toHaveText("3 / 12");
     await page.getByRole("button", { name: "1 枚を変換" }).click();
-    await page.getByRole("dialog", { name: "変換結果" }).getByRole("button", { name: "閉じる" }).last().click();
+    await page
+      .getByRole("dialog", { name: "変換結果" })
+      .getByRole("button", { name: "閉じる" })
+      .last()
+      .click();
 
     await modesOf(page).getByRole("button", { name: "フレーム" }).click();
     // 前提条件: 読み直しはまだ返っていない（フレームに居る間に返す）
@@ -456,8 +466,8 @@ test.describe("1 枚表示に出す写真（spec §2-1）", () => {
       await page.evaluate(
         () =>
           ((window as any).__stubCalls as { cmd: string }[]).filter((c) => c.cmd === "list_images")
-            .length
-      )
+            .length,
+      ),
     ).toBe(1);
     await page.evaluate(() => (window as any).__releaseRefresh());
     await expect
@@ -465,9 +475,9 @@ test.describe("1 枚表示に出す写真（spec §2-1）", () => {
         page.evaluate(
           () =>
             ((window as any).__stubCalls as { cmd: string }[]).filter(
-              (c) => c.cmd === "list_images"
-            ).length
-        )
+              (c) => c.cmd === "list_images",
+            ).length,
+        ),
       )
       .toBe(2);
 

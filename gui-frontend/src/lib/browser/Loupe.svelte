@@ -1,3 +1,10 @@
+<script module lang="ts">
+  /** 写真の左右に ‹ › を置く幅（ボタン 48px ＋ 余白）。写真はこの内側に収める */
+  const NAV_GUTTER = 64;
+  /** 写真の上下の余白 */
+  const STAGE_PADDING = 12;
+</script>
+
 <!--
   1 枚表示（spec §2・§2-2・§2-3。D-10・D-16）。グリッドの場所（中央の列のヘッダーの下）に出す。
   モーダル（`role="dialog"`・フォーカストラップ・scrim・閉じるボタン）は持たない。
@@ -29,12 +36,7 @@
     selectionMode: "multi" | "single";
     selectedPaths: Set<string>;
     thumbnailFor: (path: string, size: number) => string | undefined;
-    onRequestThumbnail: (
-      path: string,
-      size: number,
-      kind: RequestKind,
-      index: number
-    ) => void;
+    onRequestThumbnail: (path: string, size: number, kind: RequestKind, index: number) => void;
     onToggleSelect: (image: ImageEntry) => void;
     /** ストリップのクリック。移動だけで選択は変えない */
     onPick: (path: string) => void;
@@ -398,7 +400,8 @@
   <div class="info-bar">
     <span class="name">{image.name}</span>
     <span>
-      {image.width} × {image.height} · {formatSize(image.size_bytes)}{#if exifInfo?.date_taken} · {exifInfo.date_taken}{/if}
+      {image.width} × {image.height} · {formatSize(image.size_bytes)}{#if exifInfo?.date_taken}
+        · {exifInfo.date_taken}{/if}
     </span>
     <span class="position"
       >{#if position}{position.index + 1} / {position.total}{:else}絞り込みの外{/if}</span
@@ -417,13 +420,6 @@
     />
   </div>
 </div>
-
-<script module lang="ts">
-  /** 写真の左右に ‹ › を置く幅（ボタン 48px ＋ 余白）。写真はこの内側に収める */
-  const NAV_GUTTER = 64;
-  /** 写真の上下の余白 */
-  const STAGE_PADDING = 12;
-</script>
 
 <style>
   .loupe {

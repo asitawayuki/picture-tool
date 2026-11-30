@@ -37,9 +37,7 @@
   let favoriteNodes = $state<TreeNode[]>([]);
 
   function buildFavoriteNodes(paths: string[]): TreeNode[] {
-    return paths.map((path) =>
-      makeNode({ name: getFolderName(path), path })
-    );
+    return paths.map((path) => makeNode({ name: getFolderName(path), path }));
   }
 
   async function initFavorites() {
@@ -66,9 +64,7 @@
   async function loadRoots() {
     try {
       const drives = await listDrives();
-      roots = drives.map((drive) =>
-        makeNode({ name: drive, path: drive })
-      );
+      roots = drives.map((drive) => makeNode({ name: drive, path: drive }));
       if (roots.length > 0) {
         await expandNode(roots[0]);
       }

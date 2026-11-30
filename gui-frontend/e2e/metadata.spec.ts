@@ -50,7 +50,9 @@ test.describe("メタデータモード", () => {
       tops.push([name, (await loc.boundingBox())!.y]);
     }
     for (let i = 1; i < tops.length; i++) {
-      expect(tops[i][1], `${tops[i][0]} は ${tops[i - 1][0]} より下`).toBeGreaterThan(tops[i - 1][1]);
+      expect(tops[i][1], `${tops[i][0]} は ${tops[i - 1][0]} より下`).toBeGreaterThan(
+        tops[i - 1][1],
+      );
     }
     // 取り除いたカードが残っていないこと（前提: 上で panel が描画済み）
     await expect(panel.getByText("書き込みの許可")).toHaveCount(0);
@@ -158,7 +160,7 @@ test.describe("メタデータモード", () => {
     await page.getByLabel("タイトル").fill("夕暮れの港");
     // 前提条件: 未保存の変更はある（＝「変更が無いから disabled」ではない）
     await expect(
-      page.locator('[data-region="right"]').getByText("未保存の変更があります")
+      page.locator('[data-region="right"]').getByText("未保存の変更があります"),
     ).toBeVisible();
     await expect(page.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
   });
@@ -183,9 +185,7 @@ test.describe("メタデータモード", () => {
     await expect(page.getByLabel("タイトル")).toHaveValue("夕暮れの港");
   });
 
-  test("拒否すると承認済みの表示にならず、保存もできないまま（spec §衝突2）", async ({
-    page,
-  }) => {
+  test("拒否すると承認済みの表示にならず、保存もできないまま（spec §衝突2）", async ({ page }) => {
     // beforeEach とは別条件なのでこのテスト内で貼り直す
     await installTauriStub(page, { imageCount: 4, denyGrant: true });
     await page.goto("/");
@@ -206,13 +206,13 @@ test.describe("メタデータモード", () => {
     // 拒否されても承認済みの表示にはならず、許可ボタンも消えない
     await expect(page.locator('[data-region="right"]').getByText("書き込み許可済み")).toBeHidden();
     await expect(
-      page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" })
+      page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }),
     ).toBeVisible();
 
     // 前提条件: 未保存の変更はある
     await page.getByLabel("タイトル").fill("夕暮れの港");
     await expect(
-      page.locator('[data-region="right"]').getByText("未保存の変更があります")
+      page.locator('[data-region="right"]').getByText("未保存の変更があります"),
     ).toBeVisible();
     await expect(page.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
   });
@@ -234,9 +234,7 @@ test.describe("メタデータモード", () => {
     await expect(panel.getByText("未保存の変更があります")).toBeHidden();
   });
 
-  test("食い違い警告が編集欄の脇に出る（spec §食い違いは警告として返す）", async ({
-    page,
-  }) => {
+  test("食い違い警告が編集欄の脇に出る（spec §食い違いは警告として返す）", async ({ page }) => {
     // beforeEach とは別条件なのでこのテスト内で貼り直す
     await installTauriStub(page, {
       imageCount: 4,
@@ -251,7 +249,7 @@ test.describe("メタデータモード", () => {
       .click();
 
     await expect(
-      page.locator('[data-region="right"]').getByText("他のアプリが書いた別の値", { exact: false })
+      page.locator('[data-region="right"]').getByText("他のアプリが書いた別の値", { exact: false }),
     ).toBeVisible();
   });
 
@@ -259,14 +257,10 @@ test.describe("メタデータモード", () => {
     await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
     await page.getByLabel("タイトル").fill("一枚目");
     await page.getByRole("button", { name: "保存して次の写真へ" }).click();
-    await expect(
-      page.locator('[data-region="right"]').getByText("photo-0001.jpg")
-    ).toBeVisible();
+    await expect(page.locator('[data-region="right"]').getByText("photo-0001.jpg")).toBeVisible();
   });
 
-  test("タイトル・コメント・★は編集でき、未保存として見える（spec §5-2）", async ({
-    page,
-  }) => {
+  test("タイトル・コメント・★は編集でき、未保存として見える（spec §5-2）", async ({ page }) => {
     const panel = page.locator('[data-region="right"]');
     // 前提条件: 触る前は未保存表示が無いこと。最初から出ていたら
     // 「編集すると出る」は自明に成立する
@@ -309,9 +303,7 @@ test.describe("メタデータモード", () => {
     await grid.getByRole("option").nth(2).click();
     await expect(grid.getByRole("option").nth(2)).toHaveAttribute("aria-selected", "true");
     await expect(grid.getByRole("option").nth(0)).toHaveAttribute("aria-selected", "false");
-    await expect(
-      page.locator('[data-region="right"]').getByText("photo-0002.jpg")
-    ).toBeVisible();
+    await expect(page.locator('[data-region="right"]').getByText("photo-0002.jpg")).toBeVisible();
   });
 
   /**
@@ -357,7 +349,10 @@ test.describe("メタデータモード", () => {
       await page.getByRole("button", { name: "保存して次の写真へ" }).click();
     }
     // 選択中のタイルが描画されていて、画面内に見えていること
-    const selected = page.getByRole("listbox", { name: "写真" }).getByRole("option").and(page.locator('[aria-selected="true"]'));
+    const selected = page
+      .getByRole("listbox", { name: "写真" })
+      .getByRole("option")
+      .and(page.locator('[aria-selected="true"]'));
     await expect(selected).toHaveCount(1);
     await expect(selected).toBeInViewport();
   });
@@ -367,7 +362,7 @@ test.describe("メタデータモード", () => {
     await page.getByRole("listbox", { name: "写真" }).getByRole("option").nth(1).click();
 
     await expect(
-      page.getByRole("alertdialog", { name: "保存していない変更があります" })
+      page.getByRole("alertdialog", { name: "保存していない変更があります" }),
     ).toBeVisible();
     // 前提条件: まだ移動していない
     await expect(page.locator('[data-region="right"]').getByText("photo-0000.jpg")).toBeVisible();
@@ -393,7 +388,7 @@ test.describe("メタデータモード", () => {
       .getByRole("button", { name: "変換" })
       .click();
     await expect(
-      page.getByRole("alertdialog", { name: "保存していない変更があります" })
+      page.getByRole("alertdialog", { name: "保存していない変更があります" }),
     ).toBeVisible();
   });
 
@@ -422,7 +417,7 @@ test.describe("メタデータモード", () => {
     await page.getByLabel("タイトル").fill("書きかけ");
     await page.getByRole("button", { name: "archive", exact: false }).first().click();
     await expect(
-      page.getByRole("alertdialog", { name: "保存していない変更があります" })
+      page.getByRole("alertdialog", { name: "保存していない変更があります" }),
     ).toBeVisible();
 
     await page.getByRole("button", { name: "キャンセル" }).click();
@@ -475,9 +470,7 @@ test.describe("メタデータモード", () => {
    * その上で「成功トーストが 1 回しか出ない」を見ることで、2 回目の早期 return が
    * 「保存できた」に化けていないかを検査する。
    */
-  test("裁定R1: 保存して移動を連打しても成功トーストは書き込めた分しか出ない", async ({
-    page,
-  }) => {
+  test("裁定R1: 保存して移動を連打しても成功トーストは書き込めた分しか出ない", async ({ page }) => {
     await page.locator('[data-region="right"]').getByRole("button", { name: "許可する…" }).click();
     await page.getByLabel("タイトル").fill("書きかけ");
     await page.getByRole("listbox", { name: "写真" }).getByRole("option").nth(1).click();
@@ -555,16 +548,17 @@ test.describe("メタデータモード", () => {
       page.evaluate(
         (p) =>
           ((window as any).__stubCalls as { cmd: string; args: any }[]).filter(
-            (c) => c.cmd === "get_exif_info" && c.args.path === p
+            (c) => c.cmd === "get_exif_info" && c.args.path === p,
           ).length,
-        path
+        path,
       );
     const panelThumbnail = (path: string) =>
       page.evaluate(
         (p) =>
-          (((window as any).__thumbnailRequests ?? []) as { path: string; maxDimension: number }[])
-            .some((r) => r.path === p && r.maxDimension === 160),
-        path
+          (
+            ((window as any).__thumbnailRequests ?? []) as { path: string; maxDimension: number }[]
+          ).some((r) => r.path === p && r.maxDimension === 160),
+        path,
       );
     const path = "/photos/5.jpg"; // スタブは photo-0005.jpg を /photos/5.jpg として返す
     // 前提条件: まだ一度も開いていない写真（パネルのサムネイルも撮影情報も未取得）

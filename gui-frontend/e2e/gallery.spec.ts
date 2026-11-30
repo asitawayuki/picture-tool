@@ -41,9 +41,7 @@ test.describe("部品ギャラリー", () => {
       await page.evaluate((t) => {
         document.documentElement.dataset.theme = t;
       }, theme);
-      return page.locator(".gallery").evaluate(
-        (el) => getComputedStyle(el).backgroundColor
-      );
+      return page.locator(".gallery").evaluate((el) => getComputedStyle(el).backgroundColor);
     };
 
     const light = await surfaceOf("light");
@@ -166,8 +164,14 @@ function hasHue(css: string): boolean {
 }
 
 const DISABLED_BUTTONS = [
-  "filled disabled", "tonal disabled", "outlined disabled", "text disabled",
-  "filled danger disabled", "tonal danger disabled", "outlined danger disabled", "text danger disabled",
+  "filled disabled",
+  "tonal disabled",
+  "outlined disabled",
+  "text disabled",
+  "filled danger disabled",
+  "tonal danger disabled",
+  "outlined danger disabled",
+  "text danger disabled",
 ];
 const DISABLED_ICON_BUTTONS = ["無効", "無効（オン）", "無効（塗り）", "無効（塗り・オン）"];
 
@@ -187,18 +191,34 @@ for (const theme of ["dark", "light"] as const) {
 
     // 前提条件: 有効な filled / danger / オンの IconButton は色相を持つ。無彩色だと
     // 「無効が無彩色」は何も言っていない
-    expect(hasHue((await style(buttons.getByRole("button", { name: "filled", exact: true }))).background)).toBe(true);
-    expect(hasHue((await style(buttons.getByRole("button", { name: "filled danger", exact: true }))).background)).toBe(true);
-    expect(hasHue((await style(icons.getByRole("button", { name: "切替（塗り）" }))).color)).toBe(false); // 未押下は灰
+    expect(
+      hasHue(
+        (await style(buttons.getByRole("button", { name: "filled", exact: true }))).background,
+      ),
+    ).toBe(true);
+    expect(
+      hasHue(
+        (await style(buttons.getByRole("button", { name: "filled danger", exact: true })))
+          .background,
+      ),
+    ).toBe(true);
+    expect(hasHue((await style(icons.getByRole("button", { name: "切替（塗り）" }))).color)).toBe(
+      false,
+    ); // 未押下は灰
     await icons.getByRole("button", { name: "切替（塗り）" }).click();
-    expect(hasHue((await style(icons.getByRole("button", { name: "切替（塗り）" }))).background)).toBe(true);
-    expect(hasHue((await style(icons.getByRole("button", { name: "切替", exact: true }))).color)).toBe(true); // 押下済み .standard.on
+    expect(
+      hasHue((await style(icons.getByRole("button", { name: "切替（塗り）" }))).background),
+    ).toBe(true);
+    expect(
+      hasHue((await style(icons.getByRole("button", { name: "切替", exact: true }))).color),
+    ).toBe(true); // 押下済み .standard.on
 
     for (const name of DISABLED_BUTTONS) {
       const b = buttons.getByRole("button", { name, exact: true });
       await expect(b).toBeDisabled();
       const v = await style(b);
-      for (const c of [v.color, v.background, v.border]) expect(hasHue(c), `${name}: ${c}`).toBe(false);
+      for (const c of [v.color, v.background, v.border])
+        expect(hasHue(c), `${name}: ${c}`).toBe(false);
       if (name.startsWith("filled") || name.startsWith("tonal")) {
         // 前提条件: 塗りは透明ではなく灰色で出ている
         expect(v.background, name).not.toMatch(/, 0\)$|\/ 0\)$/);
@@ -239,8 +259,12 @@ for (const theme of ["dark", "light"] as const) {
 
     const partial = "表示（1 枚が無効）";
     // 前提条件: 片方だけ無効で、有効な選択済みの面は色相を持つ（無彩色なら下の検査は何も言わない）
-    await expect(specimen.getByRole("radiogroup", { name: partial }).getByRole("radio", { name: "1 枚" })).toBeDisabled();
-    await expect(specimen.getByRole("radiogroup", { name: partial }).getByRole("radio", { name: "一覧" })).toBeEnabled();
+    await expect(
+      specimen.getByRole("radiogroup", { name: partial }).getByRole("radio", { name: "1 枚" }),
+    ).toBeDisabled();
+    await expect(
+      specimen.getByRole("radiogroup", { name: partial }).getByRole("radio", { name: "一覧" }),
+    ).toBeEnabled();
     expect(hasHue((await style(segment(partial, "一覧"))).background)).toBe(true);
 
     const off = await style(segment(partial, "1 枚"));
@@ -249,10 +273,13 @@ for (const theme of ["dark", "light"] as const) {
     expect(await style(segment(partial, "一覧"))).not.toEqual(off);
 
     const whole = "表示（全体が無効）";
-    await expect(specimen.getByRole("radiogroup", { name: whole }).getByRole("radio", { name: "一覧" })).toBeDisabled();
+    await expect(
+      specimen.getByRole("radiogroup", { name: whole }).getByRole("radio", { name: "一覧" }),
+    ).toBeDisabled();
     for (const text of ["一覧", "1 枚"]) {
       const v = await style(segment(whole, text));
-      for (const c of [v.color, v.background]) expect(hasHue(c), `${whole} ${text}: ${c}`).toBe(false);
+      for (const c of [v.color, v.background])
+        expect(hasHue(c), `${whole} ${text}: ${c}`).toBe(false);
     }
   });
 }
@@ -261,7 +288,9 @@ const TOOLTIP = "[data-tooltip]";
 
 test("tooltip appears on hover and keyboard focus", async ({ page }) => {
   await page.goto("/gallery.html");
-  const btn = page.locator('[data-specimen="IconButton"]').getByRole("button", { name: "閉じる", exact: true });
+  const btn = page
+    .locator('[data-specimen="IconButton"]')
+    .getByRole("button", { name: "閉じる", exact: true });
 
   // 前提条件: 操作の前はツールチップが 1 件も無い
   await expect(page.locator(TOOLTIP)).toHaveCount(0);
@@ -279,7 +308,10 @@ test("tooltip appears on hover and keyboard focus", async ({ page }) => {
   // 直前の「full width」ボタンから Tab で入る
   await page.mouse.move(0, 0);
   await expect(page.locator(TOOLTIP)).toHaveCount(0);
-  await page.locator('[data-specimen="Button"]').getByRole("button", { name: "full width" }).focus();
+  await page
+    .locator('[data-specimen="Button"]')
+    .getByRole("button", { name: "full width" })
+    .focus();
   await expect(page.locator(TOOLTIP)).toHaveCount(0);
   await page.keyboard.press("Tab");
   await expect(btn).toBeFocused();
@@ -337,7 +369,9 @@ test("section toggles and remembers its state", async ({ page }) => {
 
 test("tooltip wraps a long label inside its box", async ({ page }) => {
   await page.goto("/gallery.html");
-  const btn = page.locator('[data-specimen="IconButton"]').getByRole("button", { name: /^とても長い/ });
+  const btn = page
+    .locator('[data-specimen="IconButton"]')
+    .getByRole("button", { name: /^とても長い/ });
   await expect(page.locator(TOOLTIP)).toHaveCount(0); // 前提条件
   await btn.hover();
   const tip = page.locator(TOOLTIP);
@@ -353,5 +387,8 @@ test("tooltip wraps a long label inside its box", async ({ page }) => {
   expect(m.height).toBeGreaterThan(m.lineHeight * 1.5);
   // 実幅が自然幅（中身の幅）を下回らない = 中身が箱の外へはみ出していない
   expect(m.width).toBeGreaterThanOrEqual(m.scrollWidth);
-  await page.screenshot({ path: "e2e/__screenshots__/gallery-tooltip-long.png", animations: "disabled" });
+  await page.screenshot({
+    path: "e2e/__screenshots__/gallery-tooltip-long.png",
+    animations: "disabled",
+  });
 });

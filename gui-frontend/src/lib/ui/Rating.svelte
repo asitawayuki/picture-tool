@@ -81,8 +81,8 @@
       aria-hidden="true"
       disabled={locked}
       onmousedown={(e) => e.preventDefault()}
-      onclick={() => pick(star)}
-    >★</button>
+      onclick={() => pick(star)}>★</button
+    >
   {/each}
 </div>
 
@@ -105,8 +105,7 @@
     line-height: 1;
     cursor: pointer;
     color: var(--md-sys-color-outline-variant);
-    transition: color var(--md-sys-motion-duration-short)
-      var(--md-sys-motion-easing-standard);
+    transition: color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
   }
 
   .star.filled {

@@ -109,7 +109,7 @@ describe("COLUMN_SPECS の max", () => {
    * 組み合わせは spec §1-2 のカラム構成（振り分けは左カラムを出さない）
    */
   const conf = JSON.parse(
-    readFileSync(join(import.meta.dir, "../../../../gui/tauri.conf.json"), "utf8")
+    readFileSync(join(import.meta.dir, "../../../../gui/tauri.conf.json"), "utf8"),
   ) as { app: { windows: { minWidth: number }[] } };
   const minWindow = conf.app.windows[0].minWidth;
   /** 1 列分。サムネイルの目標幅の既定（200px）と同じ */

@@ -16,7 +16,9 @@
     <span>{blocker.message}</span>
     {#if blocker.action}
       {@const action = blocker.action}
-      <Button variant="text" onclick={() => onAction(action)}>{BLOCKER_ACTION_LABELS[action]}</Button>
+      <Button variant="text" onclick={() => onAction(action)}
+        >{BLOCKER_ACTION_LABELS[action]}</Button
+      >
     {/if}
   </p>
 {/if}

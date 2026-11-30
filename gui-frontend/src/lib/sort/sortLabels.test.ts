@@ -13,7 +13,12 @@ function move(folder: string, overwrite = false): SortItem {
 }
 
 function keep(reason: KeepReason): SortItem {
-  return { jxl_name: "k.jxl", paired_jpeg_name: null, taken_at: null, action: { kind: "keep", reason } };
+  return {
+    jxl_name: "k.jxl",
+    paired_jpeg_name: null,
+    taken_at: null,
+    action: { kind: "keep", reason },
+  };
 }
 
 function planOf(items: SortItem[]): SortPlan {
@@ -28,7 +33,13 @@ describe("summarize（右パネルの要約: {photos} 枚 → {folders} フォ�
   });
 
   test("残す写真は枚数に入れず、残る枚数として別に数える", () => {
-    const s = summarize(planOf([move("261123"), keep({ kind: "no_capture_date" }), keep({ kind: "hdr_without_pair" })]));
+    const s = summarize(
+      planOf([
+        move("261123"),
+        keep({ kind: "no_capture_date" }),
+        keep({ kind: "hdr_without_pair" }),
+      ]),
+    );
     expect(s.photos).toBe(1);
     expect(s.folders).toBe(1);
     expect(s.kept).toBe(2);
@@ -76,10 +87,14 @@ describe("keepReasonLabel（受け箱に残す理由の文言）", () => {
     failed: "失敗: 書き込めませんでした",
   };
 
-  const reasons = sortPlan.items.flatMap((i) => (i.action.kind === "keep" ? [i.action.reason] : []));
+  const reasons = sortPlan.items.flatMap((i) =>
+    i.action.kind === "keep" ? [i.action.reason] : [],
+  );
 
   test("契約の fixture は全ての理由を含んでいる（前提）", () => {
-    expect(new Set<string>(reasons.map((r) => r.kind))).toEqual(new Set<string>(Object.keys(EXPECTED)));
+    expect(new Set<string>(reasons.map((r) => r.kind))).toEqual(
+      new Set<string>(Object.keys(EXPECTED)),
+    );
   });
 
   for (const kind of Object.keys(EXPECTED) as KeepReason["kind"][]) {

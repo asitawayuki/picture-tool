@@ -47,7 +47,7 @@
   $effect(() => {
     // 依存は $effect の同期フェーズで読む必要がある。
     // 非同期コールバック内でしか参照しないと依存として追跡されない
-    const snapshot = config === null ? null : ($state.snapshot(config));
+    const snapshot = config === null ? null : $state.snapshot(config);
     const bg = bgColor;
     const path = imagePath;
     if (!path || !snapshot) return;
@@ -145,8 +145,7 @@
     height: auto;
     border-radius: var(--md-sys-shape-corner-sm);
     box-shadow: var(--md-sys-elevation-shadow-2);
-    transition: opacity var(--md-sys-motion-duration-short)
-      var(--md-sys-motion-easing-standard);
+    transition: opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
   }
 
   /* 再生成中も直前の絵を出したままにする。消すとちらつく */

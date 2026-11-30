@@ -16,7 +16,8 @@
     onDelete: (name: string) => void;
   }
 
-  let { presets, editingName, unsavedName, onSelect, onRename, onCreate, onDelete }: Props = $props();
+  let { presets, editingName, unsavedName, onSelect, onRename, onCreate, onDelete }: Props =
+    $props();
 
   let renaming = $state<string | null>(null);
   let renameValue = $state("");
@@ -74,7 +75,12 @@
             {preset.name}
           </button>
           {#if preset.name === unsavedName}
-            <span class="unsaved-mark" role="img" aria-label="未保存" use:tooltip={"未保存の変更があります"}>●</span>
+            <span
+              class="unsaved-mark"
+              role="img"
+              aria-label="未保存"
+              use:tooltip={"未保存の変更があります"}>●</span
+            >
           {/if}
           {#if preset.name !== BUNDLED_PRESET_NAME}
             <IconButton
@@ -92,7 +98,6 @@
       </li>
     {/each}
   </ul>
-
 </div>
 
 <style>

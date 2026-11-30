@@ -28,12 +28,7 @@
     onSave: () => void | Promise<unknown>;
     onSaveAndNext: () => void | Promise<unknown>;
     thumbnailFor: (path: string, size: number) => string | undefined;
-    onRequestThumbnail: (
-      path: string,
-      size: number,
-      kind: RequestKind,
-      index: number
-    ) => void;
+    onRequestThumbnail: (path: string, size: number, kind: RequestKind, index: number) => void;
   }
 
   let {
@@ -113,7 +108,7 @@
           ["SS", exif.shutter_speed ?? ""],
           ["ISO", exif.iso === null ? "" : String(exif.iso)],
           ["撮影日時", exif.date_taken ?? ""],
-        ].filter(([, value]) => value !== "")
+        ].filter(([, value]) => value !== ""),
   );
 </script>
 
@@ -171,7 +166,10 @@
       </Section>
 
       <Section id="metadata.rating" title="レーティング">
-        <Rating bind:value={draft.values.rating} disabled={!editable || draft.loading || draft.saving} />
+        <Rating
+          bind:value={draft.values.rating}
+          disabled={!editable || draft.loading || draft.saving}
+        />
       </Section>
 
       <!-- 撮影情報（読み取り専用。既定で閉） -->
@@ -197,9 +195,13 @@
         full
         disabled={!canSave || !hasNext}
         onclick={() => press("saveAndNext", onSaveAndNext)}
-        >{draft.saving && pressed === "saveAndNext" ? "保存しています…" : "保存して次の写真へ"}</Button>
+        >{draft.saving && pressed === "saveAndNext"
+          ? "保存しています…"
+          : "保存して次の写真へ"}</Button
+      >
       <Button variant="outlined" full disabled={!canSave} onclick={() => press("save", onSave)}
-        >{draft.saving && pressed === "save" ? "保存しています…" : "保存"}</Button>
+        >{draft.saving && pressed === "save" ? "保存しています…" : "保存"}</Button
+      >
     </div>
   {/if}
 </div>
@@ -212,8 +214,7 @@
     flex-direction: column;
     height: 100%;
     /* モードの切替は 150ms のフェードのみ（spec §3-3） */
-    animation: fade-in var(--md-sys-motion-duration-short)
-      var(--md-sys-motion-easing-standard);
+    animation: fade-in var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
   }
 
   @keyframes fade-in {
