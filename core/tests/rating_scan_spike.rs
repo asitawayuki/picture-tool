@@ -24,6 +24,10 @@
 //!     -- --ignored --nocapture scan_benchmark
 //! ```
 
+// ページキャッシュの破棄（posix_fadvise）とピーク RSS（/proc/self/status）が Linux の機能なので、
+// Linux でだけビルドする
+#![cfg(target_os = "linux")]
+
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::os::unix::io::AsRawFd;
