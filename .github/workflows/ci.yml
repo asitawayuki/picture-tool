@@ -147,3 +147,19 @@ jobs:
 
       - name: cargo test
         run: cargo test --workspace
+
+      # TEMP-DIAG: libdav1d のリンクの調査用（原因が分かったら消す）
+      - name: Diagnose dav1d link
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem target\debug\build -Directory -Filter "dav1d-sys-*" | ForEach-Object {
+            $o = Join-Path $_.FullName "output"
+            if (Test-Path $o) { "== $o"; Get-Content $o }
+            $r = Join-Path $_.FullName "out\dav1d\release"
+            if (Test-Path $r) { "== files under $r"; Get-ChildItem -Recurse $r -File | Select-Object -ExpandProperty FullName }
+            $p = Join-Path $_.FullName "out\dav1d\build\meson-private"
+            if (Test-Path $p) { Get-ChildItem $p -Filter *.pc | ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName } }
+          }
+          meson --version
+          pkg-config --version
