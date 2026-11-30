@@ -96,3 +96,47 @@ jobs:
       # 依存の既知の脆弱性・ライセンス・取得元（deny.toml）
       - name: cargo deny
         uses: EmbarkStudios/cargo-deny-action@v2
+
+  # Windows でだけ動くコード（振り分けのごみ箱の試験など）と、libdav1d の内部ビルドを毎回通す。
+  # Rust の lint とテストだけを見る（フロントエンドの検査は OS に依らないので check ジョブに任せる）
+  windows:
+    runs-on: windows-latest
+
+    env:
+      SYSTEM_DEPS_DAV1D_BUILD_INTERNAL: always
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # libdav1d の内部ビルドに要るもの（README の「Windows での AVIF デコーダのビルド」）。
+      # git と MSVC はランナーに入っている。NASM のインストーラは PATH を通さないので足す
+      - name: Install libdav1d build tools
+        shell: pwsh
+        run: |
+          pip install meson ninja
+          choco install nasm pkgconfiglite --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Setup Rust
+        run: rustup toolchain install
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      # tauri-build が frontendDist の存在を要求する（check ジョブと同じ理由）
+      - name: Build frontend
+        working-directory: gui-frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace
