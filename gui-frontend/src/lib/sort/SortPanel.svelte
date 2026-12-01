@@ -75,8 +75,9 @@
 
   <div class="action">
     <BlockerLine {blocker} onAction={() => {}} />
-    <Button variant="filled" full disabled={blocker !== null} onclick={onRun}>振り分けを実行</Button
-    >
+    <Button variant="filled" full disabled={blocker !== null} onclick={onRun}>
+      振り分けを実行
+    </Button>
   </div>
 </div>
 

@@ -839,9 +839,9 @@
       {selectedPaths.size} 枚を変換
     </Button>
   {:else if mode === "metadata"}
-    <Button variant="filled" disabled={metadataBlock !== null} onclick={handleHeaderSave}
-      >{metadata.saving && headerSavePressed ? "保存しています…" : "保存"}</Button
-    >
+    <Button variant="filled" disabled={metadataBlock !== null} onclick={handleHeaderSave}>
+      {metadata.saving && headerSavePressed ? "保存しています…" : "保存"}
+    </Button>
   {/if}
 {/snippet}
 

@@ -195,13 +195,12 @@
         full
         disabled={!canSave || !hasNext}
         onclick={() => press("saveAndNext", onSaveAndNext)}
-        >{draft.saving && pressed === "saveAndNext"
-          ? "保存しています…"
-          : "保存して次の写真へ"}</Button
       >
-      <Button variant="outlined" full disabled={!canSave} onclick={() => press("save", onSave)}
-        >{draft.saving && pressed === "save" ? "保存しています…" : "保存"}</Button
-      >
+        {draft.saving && pressed === "saveAndNext" ? "保存しています…" : "保存して次の写真へ"}
+      </Button>
+      <Button variant="outlined" full disabled={!canSave} onclick={() => press("save", onSave)}>
+        {draft.saving && pressed === "save" ? "保存しています…" : "保存"}
+      </Button>
     </div>
   {/if}
 </div>

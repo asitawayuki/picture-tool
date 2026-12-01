@@ -81,8 +81,10 @@
       aria-hidden="true"
       disabled={locked}
       onmousedown={(e) => e.preventDefault()}
-      onclick={() => pick(star)}>★</button
+      onclick={() => pick(star)}
     >
+      ★
+    </button>
   {/each}
 </div>
 

@@ -128,8 +128,10 @@
             class:on={config.items[item.key]}
             type="button"
             aria-pressed={config.items[item.key]}
-            onclick={() => (config.items[item.key] = !config.items[item.key])}>{item.label}</button
+            onclick={() => (config.items[item.key] = !config.items[item.key])}
           >
+            {item.label}
+          </button>
         {/each}
       </div>
     </Section>

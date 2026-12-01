@@ -343,15 +343,19 @@
       <button
         class="nav-btn nav-prev state-layer"
         aria-label="前の写真"
-        onclick={() => stepByButton(-1)}><Icon name="chevron-left" size={28} /></button
+        onclick={() => stepByButton(-1)}
       >
+        <Icon name="chevron-left" size={28} />
+      </button>
     {/if}
     {#if hasNext}
       <button
         class="nav-btn nav-next state-layer"
         aria-label="次の写真"
-        onclick={() => stepByButton(1)}><Icon name="chevron-right" size={28} /></button
+        onclick={() => stepByButton(1)}
       >
+        <Icon name="chevron-right" size={28} />
+      </button>
     {/if}
 
     <div
@@ -403,9 +407,9 @@
       {image.width} × {image.height} · {formatSize(image.size_bytes)}{#if exifInfo?.date_taken}
         · {exifInfo.date_taken}{/if}
     </span>
-    <span class="position"
-      >{#if position}{position.index + 1} / {position.total}{:else}絞り込みの外{/if}</span
-    >
+    <span class="position">
+      {#if position}{position.index + 1} / {position.total}{:else}絞り込みの外{/if}
+    </span>
   </div>
 
   <div class="strip-area">

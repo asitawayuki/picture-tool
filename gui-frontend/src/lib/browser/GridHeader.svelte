@@ -100,13 +100,13 @@
       <!-- 3,000 枚あれば選択中の写真は画面外に出る。✓ だけでは全容が分からないので
            ここに枚数と全解除を置く（spec §5-1） -->
       <span class="selected" data-part="selected">
-        {selectedCount} 枚選択中{#if hiddenSelectedCount > 0}<span class="hidden-note"
-            >（{hiddenSelectedCount} 枚は非表示）</span
-          >{/if}
+        {selectedCount} 枚選択中{#if hiddenSelectedCount > 0}<span class="hidden-note">
+            （{hiddenSelectedCount} 枚は非表示）
+          </span>{/if}
       </span>
-      <span class="clear" data-part="clear"
-        ><Button variant="text" onclick={onClearSelection}>全解除</Button></span
-      >
+      <span class="clear" data-part="clear">
+        <Button variant="text" onclick={onClearSelection}>全解除</Button>
+      </span>
     {/if}
   </div>
 

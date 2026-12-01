@@ -79,8 +79,10 @@
               class="unsaved-mark"
               role="img"
               aria-label="未保存"
-              use:tooltip={"未保存の変更があります"}>●</span
+              use:tooltip={"未保存の変更があります"}
             >
+              ●
+            </span>
           {/if}
           {#if preset.name !== BUNDLED_PRESET_NAME}
             <IconButton

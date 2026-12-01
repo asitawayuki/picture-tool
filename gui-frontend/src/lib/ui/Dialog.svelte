@@ -65,9 +65,9 @@
     <header>
       <h2 id={titleId}>{title}</h2>
       {#if dismissible}
-        <button class="close state-layer" type="button" aria-label="閉じる" onclick={onClose}
-          >✕</button
-        >
+        <button class="close state-layer" type="button" aria-label="閉じる" onclick={onClose}>
+          ✕
+        </button>
       {/if}
     </header>
 
