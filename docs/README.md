@@ -10,6 +10,7 @@
 
 | ドキュメント | 内容 |
 |---|---|
+| [specs/2026-12-10-jxl-metadata-editing-design.md](superpowers/specs/2026-12-10-jxl-metadata-editing-design.md) | **JPEG XL のメタデータ編集**（設計。未実装）。メタデータ編集 spec を LrC が書き出した JPEG XL へ広げる。XMP（`xml ` ボックス）だけに書き、Exif ボックスは読みも書きもしない（LrC 優先の利用者の判断）。ボックスの差し替え・挿入・中止する形、`xml ` 以外のボックスがバイト単位で不変であることの検証、一覧の★の読み取り。実物 122 枚のボックスの並びの実測値を持つ |
 | [specs/2026-11-27-gui-darkroom-redesign-design.md](superpowers/specs/2026-11-27-gui-darkroom-redesign-design.md) | **GUI 暗室リデザイン**（設計。実装済み。Linux の WebKitGTK での目視は利用者が確認済み）。GUI 点検の指摘 F1〜F17 の解消と、上部タブ・無彩色の暗い面・開閉できる見出しのインスペクターへの作り直し。一覧 ⇄ 1 枚の切り替え（全画面モーダルの廃止）、押せない理由の表示、フレームの未保存ガード、プレビュー拡大（Rust の定数 1 つ）。**GUI デザイン刷新 spec の一部の決定を置き換える**（本 spec §0 の表）。モックは同名の `-mockup.html` |
 | [specs/2026-11-25-sort-by-date-design.md](superpowers/specs/2026-11-25-sort-by-date-design.md) | **撮影日での振り分け**（設計。実装済み。Windows 実機では未確認のまま、利用者がひとまず受け入れた）。受け箱の JPEG XL を撮影日（区切り時刻つき）の `yymmdd` フォルダーへ移し、配布用の JPEG を `jpeg/` に置く（LrC が書き出した同名の JPEG があれば移すだけ、無ければフル解像度・SDR で作る）。上書きした古い版はゴミ箱へ。GUI の振り分けモードと CLI。対の JPEG が無い HDR の JXL を受け箱に残すこと（実物は HDR でなく、変換は作らない）、上書きの確認、移動の順序、起動をまたぐ登録の信頼境界を持つ |
 | [specs/2026-10-28-jpeg-encode-memory-design.md](superpowers/specs/2026-10-28-jpeg-encode-memory-design.md) | **JPEG 書き出しのメモリ削減**。`jpeg-encoder` 0.7.1 を `jpeg/` に取り込み、帯ごとにシンボル列を作って全画像の行バッファと係数ブロックを持たない形に改造（出力は上流とバイト単位で同じ）。シンボル列の上限と 2 パス・出力を塊で持つこと・pad でキャンバスを作らないこと・見積もりの式の置き換えを持つ |
