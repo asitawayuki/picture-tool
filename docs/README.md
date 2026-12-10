@@ -30,6 +30,7 @@
 
 | ドキュメント | 内容 |
 |---|---|
+| [plans/2026-12-10-jxl-metadata-editing.md](superpowers/plans/2026-12-10-jxl-metadata-editing.md) | **JPEG XL のメタデータ編集**の実装計画（全 7 タスク。未実装）。spec が実装者に任せた点の決定（D-1〜D-13: ボックス数の上限 1024・書けない理由の優先順・形式を中身で分けること・読み取りでは切れたファイルも警告にすること・実物での確認を環境変数で渡す `#[ignore]` テストにすること）を持つ |
 | [plans/2026-11-27-gui-darkroom-redesign.md](superpowers/plans/2026-11-27-gui-darkroom-redesign.md) | **GUI 暗室リデザイン**の実装計画（全 12 タスク。実装済み。WebKitGTK での目視は利用者が確認済み）。spec を実装者の目で読んで決めたこと（D-1〜D-18）を持つ。実施メモに、グリッドヘッダーの畳みの閾値と既定幅の実測（Task 6。部品ごとの実幅/自然幅）・1 枚表示とフレームの見本ストリップの重さ（Task 7・9。§7-2b）・プレビューの長辺 400 / 800 / 1024 の所要時間とメモリ（Task 10。§6）・WebKitGTK で見る点の一覧と、spec §8 の F1〜F17・§7 の各項目の照合表（Task 12。未確認の行を分けて載せる）がある |
 | [plans/2026-11-25-sort-by-date.md](superpowers/plans/2026-11-25-sort-by-date.md) | **撮影日での振り分け**の実装計画（全 11 タスク。実装済み）。最初のタスクは実物の LrC の JPEG XL の確認で、結果しだいで spec に戻る関門。spec を実装者の目で読んで決めたこと（D-1〜D-8）・`trash` 5.4.0 の OS ごとの挙動の調査・HDR の判定を JPEG の生成より先に入れる順序を持つ。実施メモに、実物の JXL の確認（Task 1）・SDR の JPEG との画素差（Task 2）・ピーク RSS（Task 5）・CLI の実行結果（Task 8）と、spec §11 の完了条件の照合表（Task 11。未確認の行を分けて載せる）がある |
 | [plans/2026-11-11-repo-review-fixes.md](superpowers/plans/2026-11-11-repo-review-fixes.md) | **全体レビュー（2026-11-11）の修正記録**。直した指摘（消せるコードの削除を含む）と、仕様の判断が要るため残した指摘・消さずに残したコードとその理由・未確認の指摘の一覧 |
