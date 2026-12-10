@@ -11,14 +11,15 @@ import { describe, expect, test } from "bun:test";
 import {
   GRID_GAP,
   GRID_PADDING,
-  LABEL_HEIGHT,
   MAX_THUMB_SIZE,
   MIN_THUMB_SIZE,
   OVERSCAN_ROWS,
   computeGridMetrics,
   computeVisibleRange,
+  scrollTopKeepingAnchor,
   scrollTopToReveal,
   tileLabel,
+  type GridMetrics,
 } from "./gridMetrics";
 
 describe("computeGridMetrics", () => {
@@ -82,12 +83,13 @@ describe("computeGridMetrics", () => {
     expect(computeGridMetrics(800, 200, 0).totalRows).toBe(0);
   });
 
-  test("行高は 4:5 のタイル ＋ ファイル名 ＋ gap", () => {
+  test("行の送りは、4:5 の写真 ＋ ファイル名と★の 2 行 ＋ 枠 ＋ 行間", () => {
+    // 幅 800 / N=200 → 3 列・タイル幅 253.33px。枠の内側 241.33px に 4:5 の写真 301.67px、
+    // 枠と内側の余白 12px、ファイル名と★の行 (4+16)×2 = 40px でタイル 353.67px、
+    // 行間 8px を足して 361.67px（手計算した値。式を書き写すと式ごと間違えても一致する）
     const m = computeGridMetrics(800, 200, 200);
-    expect(m.rowHeight).toBeGreaterThan((m.tileWidth * 5) / 4);
-    // 行高がタイル分しか無いと、ファイル名の行だけ毎行はみ出て
-    // 仮想化の行位置が下へずれていく
-    expect(m.rowHeight - (m.tileWidth * 5) / 4).toBeCloseTo(LABEL_HEIGHT + GRID_GAP, 5);
+    expect(m.tileHeight).toBeCloseTo(353.67, 1);
+    expect(m.rowHeight).toBeCloseTo(361.67, 1);
   });
 });
 
@@ -223,5 +225,44 @@ describe("tileLabel", () => {
     expect(tileLabel("a.jpg", 3, false)).toBe("a.jpg ★3");
     expect(tileLabel("a.jpg", null, true)).toBe("a.jpg 未保存");
     expect(tileLabel("a.jpg", 5, true)).toBe("a.jpg ★5 未保存");
+  });
+});
+
+describe("scrollTopKeepingAnchor", () => {
+  const grid = (columns: number, rowHeight: number): GridMetrics => ({
+    columns,
+    rowHeight,
+    tileWidth: 0,
+    tileHeight: 0,
+    totalRows: 1000,
+    thumbnailSize: 256,
+  });
+
+  test("列が減ったら、先頭の行の最初の 1 枚がある行へ移す", () => {
+    // 4 列・行 300px で 10 行目の先頭 = 40 枚目。2 列・行 400px では 20 行目 = 8000px
+    expect(scrollTopKeepingAnchor(grid(4, 300), grid(2, 400), 3000)).toBe(8000);
+  });
+
+  test("列が増えたら、手前の位置へ戻す", () => {
+    // 2 列・行 400px で 20 行目 = 40 枚目。4 列・行 300px では 10 行目 = 3000px
+    expect(scrollTopKeepingAnchor(grid(2, 400), grid(4, 300), 8000)).toBe(3000);
+  });
+
+  test("行の途中まで見えていた割合も引き継ぐ", () => {
+    // 10.5 行目（半分スクロール済み）→ 20.5 行目 = 8200px
+    expect(scrollTopKeepingAnchor(grid(4, 300), grid(2, 400), 3150)).toBe(8200);
+  });
+
+  test("基準の 1 枚が新しい列数で行の途中に来るなら、その 1 枚を含む行へ", () => {
+    // 3 列で 5 行目の先頭 = 15 枚目。2 列では 7 行目（14・15 枚目）= 700px
+    expect(scrollTopKeepingAnchor(grid(3, 100), grid(2, 100), 500)).toBe(700);
+  });
+
+  test("先頭にいるなら先頭のまま", () => {
+    expect(scrollTopKeepingAnchor(grid(4, 300), grid(2, 400), 0)).toBe(0);
+  });
+
+  test("行の高さが未確定（0）なら動かさない", () => {
+    expect(scrollTopKeepingAnchor(grid(1, 0), grid(4, 300), 500)).toBe(500);
   });
 });

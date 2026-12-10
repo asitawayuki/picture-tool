@@ -5,8 +5,10 @@
     GRID_PADDING,
     computeGridMetrics,
     computeVisibleRange,
+    scrollTopKeepingAnchor,
     scrollTopToReveal,
     tileLabel,
+    type GridMetrics,
   } from "./gridMetrics";
   import type { RequestKind } from "./requestQueue";
   import type { ImageEntry } from "../types";
@@ -111,6 +113,41 @@
   });
 
   let metrics = $derived(computeGridMetrics(containerWidth, tileWidth, images.length));
+
+  /**
+   * 列数か行の高さが変わったら（ウィンドウ幅・パネルの開閉・サイズのスライダー）、
+   * 先頭に見えていた写真を先頭に保つ。`scrollTop` は px なので、何もしなければ
+   * 列数が変わった瞬間に別の写真が先頭に来る。
+   *
+   * **幅が測れる前の寸法は基準にしない。** mount 直後は幅 0（1 列扱い）で、そこから
+   * 実際の幅へ変わるのを「列数の変化」と見ると、親から復元した位置を書き換えてしまう。
+   *
+   * DOM へは余白が描き直された後（`tick()`）にも書く。列が減ると総高が伸びるが、
+   * 伸びる前に書くとブラウザーが今の高さでクランプして狙いに届かない
+   * （`pendingReveal` の `$effect` と同じ理由）
+   */
+  let laidOut: GridMetrics | null = null;
+  $effect.pre(() => {
+    const next = metrics;
+    if (containerWidth <= 0) return;
+    const previous = laidOut;
+    laidOut = next;
+    if (
+      previous === null ||
+      (previous.columns === next.columns && previous.rowHeight === next.rowHeight)
+    ) {
+      return;
+    }
+    const target = scrollTopKeepingAnchor(
+      previous,
+      next,
+      untrack(() => scrollTop),
+    );
+    scrollTop = target;
+    void tick().then(() => {
+      if (scroller && scroller.scrollTop !== target) scroller.scrollTop = target;
+    });
+  });
   let range = $derived(computeVisibleRange(metrics, scrollTop, viewportHeight, images.length));
   let visible = $derived(
     range.endIndex < range.startIndex ? [] : images.slice(range.startIndex, range.endIndex + 1),
@@ -331,6 +368,7 @@
       bind:clientWidth={containerWidth}
       onkeydown={handleKeydown}
       style:grid-template-columns="repeat({metrics.columns}, 1fr)"
+      style:grid-auto-rows="{metrics.tileHeight}px"
       style:padding-top="{GRID_PADDING + range.paddingTop}px"
       style:padding-bottom="{GRID_PADDING + range.paddingBottom}px"
     >
@@ -378,12 +416,15 @@
             {/if}
           </div>
           <span class="filename">{image.name}</span>
-          {#if unsaved}
-            <span class="unsaved-mark" title="未保存の変更があります" aria-hidden="true">●</span>
-          {/if}
-          {#if stars}
-            <span class="stars" aria-hidden="true">{"★".repeat(stars)}</span>
-          {/if}
+          <!-- ★と未保存の印の行。**どちらも無くても場所を取る**（gridMetrics.ts の LABEL_LINE） -->
+          <span class="marks" aria-hidden="true">
+            {#if unsaved}
+              <span class="unsaved-mark" title="未保存の変更があります">●</span>
+            {/if}
+            {#if stars}
+              <span class="stars">{"★".repeat(stars)}</span>
+            {/if}
+          </span>
         </div>
       {/each}
     </div>
@@ -406,10 +447,15 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* ブラウザーのスクロールアンカリングを切る。仮想化の余白が変わるたびに
+       ブラウザーが独自に scrollTop を補正し、行位置の計算と食い違う
+       （位置を保つのは PhotoGrid の $effect.pre が受け持つ） */
+    overflow-anchor: none;
   }
 
   /* gap と左右 padding は gridMetrics.ts の GRID_GAP / GRID_PADDING と
-     同じ値であることが行位置の前提。片方だけ変えないこと */
+     同じ値であることが行位置の前提。片方だけ変えないこと。
+     行の高さは JS が grid-auto-rows で固定する（中身の高さに任せない） */
   .grid {
     display: grid;
     gap: var(--space-2);
@@ -427,8 +473,11 @@
     border-radius: var(--md-sys-shape-corner-sm);
     cursor: pointer;
     color: var(--md-sys-color-on-surface);
-    /* 選択とフォーカスの枠がタイル幅を変えないよう、常に同じ太さの枠を持つ */
+    /* 選択とフォーカスの枠がタイル幅を変えないよう、常に同じ太さの枠を持つ。
+       枠・padding・gap は gridMetrics.ts の TILE_INSET / TILE_INNER_GAP と同じ値であること */
     border: 2px solid transparent;
+    min-height: 0;
+    overflow: hidden;
   }
 
   .tile.selected {
@@ -441,10 +490,12 @@
     box-shadow: var(--md-sys-elevation-shadow-2);
   }
 
+  /* 高さは行の残り（JS が 4:5 になるよう行の高さを決めている） */
   .thumb {
     position: relative;
+    flex: 1 1 0;
+    min-height: 0;
     width: 100%;
-    aspect-ratio: 4 / 5;
     overflow: hidden;
     border-radius: var(--shape-thumb);
     background: var(--md-sys-color-surface-container-high);
@@ -482,6 +533,19 @@
     color: var(--md-sys-color-on-primary);
     font: var(--md-sys-typescale-body-sm);
     font-weight: 700;
+  }
+
+  /* 2 行とも高さは gridMetrics.ts の LABEL_LINE */
+  .filename,
+  .marks {
+    flex: none;
+    height: 16px;
+    line-height: 16px;
+  }
+
+  .marks {
+    display: flex;
+    gap: var(--space-1);
   }
 
   .filename {

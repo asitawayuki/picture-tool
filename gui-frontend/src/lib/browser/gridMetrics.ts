@@ -14,8 +14,19 @@
  */
 export const GRID_GAP = 8;
 export const GRID_PADDING = 12;
-/** タイル下のファイル名 1 行分 */
-export const LABEL_HEIGHT = 18;
+/**
+ * **タイルの中身の寸法。`PhotoGrid.svelte` の CSS と同じ値であること**（上の 2 つと同じ規則）。
+ *
+ * - `TILE_INSET`: 枠 2px ＋ `padding: var(--space-1)`（4px）。片側の量
+ * - `TILE_INNER_GAP`: 写真・ファイル名・★の行の間（`gap: var(--space-1)`）
+ * - `LABEL_LINE`: ファイル名の行と★の行の高さ（`--md-sys-typescale-body-sm` の行高）
+ *
+ * ★の行は★が無くても場所を取る。★の有無でタイルの高さが変わると、
+ * 行ごとに高さが違って計算した行位置とずれる
+ */
+export const TILE_INSET = 6;
+export const TILE_INNER_GAP = 4;
+export const LABEL_LINE = 16;
 /** 可視行の前後に余分に描く行数 */
 export const OVERSCAN_ROWS = 2;
 /** サムネイル要求サイズの丸め幅。1px の差で別キーにしないため */
@@ -26,6 +37,12 @@ export const MAX_THUMB_SIZE = 512;
 export interface GridMetrics {
   columns: number;
   tileWidth: number;
+  /**
+   * タイル 1 枚の高さ。**行の高さはこの値で固定する**（`grid-auto-rows`）──
+   * 中身の高さに任せると、フォントや★の有無で 1px でもずれた瞬間に行位置が狂う
+   */
+  tileHeight: number;
+  /** 行の送り（タイルの高さ ＋ 行間） */
   rowHeight: number;
   totalRows: number;
   /** getThumbnail に渡す maxDimension */
@@ -41,13 +58,16 @@ export function computeGridMetrics(
   const target = Math.max(1, targetTileWidth);
   const columns = Math.max(1, Math.floor((inner + GRID_GAP) / (target + GRID_GAP)));
   const tileWidth = Math.max(0, (inner - GRID_GAP * (columns - 1)) / columns);
-  const rowHeight = (tileWidth * 5) / 4 + LABEL_HEIGHT + GRID_GAP;
+  // 写真は枠の内側の幅で 4:5。その下にファイル名と★の 2 行
+  const photoHeight = (Math.max(0, tileWidth - TILE_INSET * 2) * 5) / 4;
+  const tileHeight = TILE_INSET * 2 + photoHeight + (TILE_INNER_GAP + LABEL_LINE) * 2;
+  const rowHeight = tileHeight + GRID_GAP;
   const totalRows = Math.ceil(itemCount / columns);
   const thumbnailSize = Math.min(
     MAX_THUMB_SIZE,
     Math.max(MIN_THUMB_SIZE, Math.ceil(tileWidth / SIZE_STEP) * SIZE_STEP),
   );
-  return { columns, tileWidth, rowHeight, totalRows, thumbnailSize };
+  return { columns, tileWidth, tileHeight, rowHeight, totalRows, thumbnailSize };
 }
 
 export interface VisibleRange {
@@ -123,6 +143,26 @@ export function scrollTopToReveal(
   if (top < scrollTop) return Math.min(top, max);
   if (bottom > scrollTop + viewportHeight) return Math.min(bottom - viewportHeight, max);
   return scrollTop;
+}
+
+/**
+ * 列数や行の高さが変わったあと、**先頭に見えていた写真を先頭に保つ** `scrollTop`。
+ *
+ * `scrollTop` は px なので、そのままでは列数が変わると別の写真が先頭に来る
+ * （4 列で 30 行目にいたのが 2 列になると 15 行目分しか進んでいない位置になる）。
+ * 先頭の行の最初の 1 枚を基準にし、その行のどこまで見えていたか（割合）も引き継ぐ。
+ * 末尾を超えた値はブラウザーがクランプする
+ */
+export function scrollTopKeepingAnchor(
+  previous: GridMetrics,
+  next: GridMetrics,
+  scrollTop: number,
+): number {
+  if (previous.rowHeight <= 0 || next.rowHeight <= 0 || scrollTop <= 0) return scrollTop;
+  const row = Math.floor(scrollTop / previous.rowHeight);
+  const within = scrollTop / previous.rowHeight - row;
+  const anchorIndex = row * previous.columns;
+  return (Math.floor(anchorIndex / next.columns) + within) * next.rowHeight;
 }
 
 /**

@@ -101,6 +101,11 @@ export interface StubOptions {
    * 表示名は `to_string_lossy` で作るので、別の写真が同じ名前で届きうる
    */
   sortDuplicateNames?: boolean;
+  /**
+   * この `maxDimension` の `get_thumbnail` を `window.__releaseHeld()` が呼ばれるまで返さない。
+   * 要求解像度が変わった直後（新しい解像度がまだ届かない間）の画面を検査する
+   */
+  holdThumbnailSizes?: number[];
 }
 
 /**
@@ -131,6 +136,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       failSavePreset: boolean;
       pngIndexes: number[];
       sortDuplicateNames: boolean;
+      holdThumbnailSizes: number[];
       template: Template;
     }) => {
       const {
@@ -152,6 +158,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
         failSavePreset,
         pngIndexes,
         sortDuplicateNames,
+        holdThumbnailSizes,
         template,
       } = opts;
       /** サムネイルは 24 種類だけ作って使い回す。
@@ -362,10 +369,11 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
         },
         // 取得の記録を残す。サムネイルは「出ている」だけでは検査にならず、
         // どの解像度で何回取りに来たかを見ないと再取得の有無が判らない
-        get_thumbnail: (a) => {
+        get_thumbnail: async (a) => {
           const log = ((window as any).__thumbnailRequests ??= []);
           log.push({ path: a.path, maxDimension: a.maxDimension });
           if (failThumbnails) throw new Error("Failed to open image");
+          if (holdThumbnailSizes.includes(a.maxDimension as number)) await hold();
           return jpegFor(indexOfPath(a.path), a.maxDimension);
         },
         get_full_image: (a) => jpegFor(indexOfPath(a.path), 800),
@@ -535,6 +543,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       failSavePreset: options.failSavePreset ?? false,
       pngIndexes: options.pngIndexes ?? [],
       sortDuplicateNames: options.sortDuplicateNames ?? false,
+      holdThumbnailSizes: options.holdThumbnailSizes ?? [],
       template: TEMPLATE,
     },
   );
