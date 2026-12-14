@@ -24,12 +24,7 @@
     selectedPaths: Set<string>;
     focusedPath: string | null;
     thumbnailFor: (path: string, size: number) => string | undefined;
-    onRequestThumbnail: (
-      path: string,
-      size: number,
-      kind: RequestKind,
-      index: number
-    ) => void;
+    onRequestThumbnail: (path: string, size: number, kind: RequestKind, index: number) => void;
     onVisibleRangeChange: (start: number, end: number) => void;
     onToggleSelect: (image: ImageEntry) => void;
     onFocus: (image: ImageEntry) => void;
@@ -115,20 +110,14 @@
     });
   });
 
-  let metrics = $derived(
-    computeGridMetrics(containerWidth, tileWidth, images.length)
-  );
-  let range = $derived(
-    computeVisibleRange(metrics, scrollTop, viewportHeight, images.length)
-  );
+  let metrics = $derived(computeGridMetrics(containerWidth, tileWidth, images.length));
+  let range = $derived(computeVisibleRange(metrics, scrollTop, viewportHeight, images.length));
   let visible = $derived(
-    range.endIndex < range.startIndex
-      ? []
-      : images.slice(range.startIndex, range.endIndex + 1)
+    range.endIndex < range.startIndex ? [] : images.slice(range.startIndex, range.endIndex + 1),
   );
 
   let focusedIndex = $derived(
-    focusedPath === null ? -1 : images.findIndex((img) => img.path === focusedPath)
+    focusedPath === null ? -1 : images.findIndex((img) => img.path === focusedPath),
   );
 
   /**
@@ -138,7 +127,7 @@
   let rovingIndex = $derived(
     focusedIndex >= range.startIndex && focusedIndex <= range.endIndex
       ? focusedIndex
-      : range.startIndex
+      : range.startIndex,
   );
 
   // 可視範囲が変わるたびにキューへ通知する。可視範囲の持ち主はグリッド側
@@ -305,9 +294,7 @@
   }
 
   function isSelected(image: ImageEntry): boolean {
-    return selectionMode === "multi"
-      ? selectedPaths.has(image.path)
-      : focusedPath === image.path;
+    return selectionMode === "multi" ? selectedPaths.has(image.path) : focusedPath === image.path;
   }
 </script>
 
@@ -402,7 +389,6 @@
     </div>
   </div>
 </div>
-
 
 <style>
   /* 親（App の `.browser`）は縦の flex で、上にヘッダーが載る。残りの高さを取る */

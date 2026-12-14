@@ -1,0 +1,4 @@
+# 作業ツリーの改行を OS に依らず LF にする。Windows の git（core.autocrlf=true）が CRLF に変えると、
+# 生成物（gui-frontend/src/lib/dto.contract.ts）とのバイト比較のテストと Prettier の書式検査が落ちる。
+# バイナリ（画像のフィクスチャなど）は git の自動判定で対象外になる
+* text=auto eol=lf

@@ -58,7 +58,7 @@ async function openPhotos(page: import("@playwright/test").Page, imageCount: num
   await page.goto("/");
   await page.getByRole("button", { name: "photos", exact: false }).first().click();
   await expect(
-    page.getByRole("listbox", { name: "写真" }).getByRole("option").first()
+    page.getByRole("listbox", { name: "写真" }).getByRole("option").first(),
   ).toBeVisible();
 }
 
@@ -89,7 +89,7 @@ test.describe("スクロール性能（spec §7-2）", () => {
         window as unknown as {
           __thumbnailStats: () => { bytes: number; entries: number };
         }
-      ).__thumbnailStats()
+      ).__thumbnailStats(),
     );
 
     // 判定はしない。値を出力して spec に転記する（spec §7-2 / §8）
@@ -104,8 +104,8 @@ test.describe("スクロール性能（spec §7-2）", () => {
           bytesPerThumbnail: stats.entries > 0 ? stats.bytes / stats.entries : 0,
         },
         null,
-        2
-      )
+        2,
+      ),
     );
     expect(stats.entries).toBeGreaterThan(0);
   });
@@ -137,12 +137,17 @@ test.describe("スクロール性能（spec §7-2）", () => {
     expect(result.jankRatio).toBe(0);
   });
 
-  test("3,000 枚・フレームモードで見本ストリップを端から端までスクロールしたとき（spec §7-2b）", async ({ page }) => {
+  test("3,000 枚・フレームモードで見本ストリップを端から端までスクロールしたとき（spec §7-2b）", async ({
+    page,
+  }) => {
     // ストリップは仮想化していない。合格条件（32ms 超のフレームが 0）を満たさなくなったら仮想化を入れる
     // （値は計画の実施メモ Task 9）
     await openPhotos(page, 3000);
     await page.getByRole("listbox", { name: "写真" }).getByRole("option").first().click();
-    await page.getByRole("navigation", { name: "モード" }).getByRole("button", { name: "フレーム" }).click();
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "フレーム" })
+      .click();
     const strip = page.getByLabel("見本の写真");
     await expect(strip).toBeVisible();
     // 前提条件: 枚数分の枠が DOM にあり（仮想化していない状態を測る）、横に長く溢れている
@@ -164,9 +169,7 @@ test.describe("スクロール性能（spec §7-2）", () => {
     expect(result.jankRatio).toBe(0);
   });
 
-  test("解像度を変えて往復してもキャッシュが上限を超えない（spec §4-2）", async ({
-    page,
-  }) => {
+  test("解像度を変えて往復してもキャッシュが上限を超えない（spec §4-2）", async ({ page }) => {
     await openPhotos(page, 3000);
     const stats = () =>
       page.evaluate(() =>
@@ -174,7 +177,7 @@ test.describe("スクロール性能（spec §7-2）", () => {
           window as unknown as {
             __thumbnailStats: () => { bytes: number; entries: number };
           }
-        ).__thumbnailStats()
+        ).__thumbnailStats(),
       );
 
     // 1 解像度で通しにスクロールして溜める
@@ -186,7 +189,10 @@ test.describe("スクロール性能（spec §7-2）", () => {
     // サイズを変えると要求解像度が変わる。キーは path:maxDimension なので
     // 別エントリとして積み上がる（path だけをキーにすると増えない）。
     // スライダーは情報モードで触る（1440 の変換では D-15 の 1 段目で畳まれる。thumbnails.spec と同じ）
-    await page.getByRole("navigation", { name: "モード" }).getByRole("button", { name: "情報" }).click();
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "情報" })
+      .click();
     for (const size of ["512", "96"]) {
       await page.getByLabel("サイズ", { exact: true }).fill(size);
       await measureScroll(page, SCROLLER, 4000);

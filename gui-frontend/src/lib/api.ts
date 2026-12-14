@@ -64,7 +64,7 @@ export async function processImages(
   files: string[],
   outputFolder: string,
   config: ProcessingConfig,
-  exifFrameConfig?: ExifFrameConfig | null
+  exifFrameConfig?: ExifFrameConfig | null,
 ): Promise<ProcessBatchResponse> {
   return invoke("process_images", {
     files,
@@ -81,7 +81,7 @@ export async function cancelProcessing(): Promise<void> {
 export async function getFullImage(
   path: string,
   maxWidth: number,
-  maxHeight: number
+  maxHeight: number,
 ): Promise<string> {
   return invoke("get_full_image", { path, maxWidth, maxHeight });
 }
@@ -121,7 +121,7 @@ export async function readImageMetadata(path: string): Promise<MetadataRead> {
 /** 保存し、**保存直後の実際の中身**を返す。戻り値をそのまま「保存済みの値」に使える */
 export async function writeImageMetadata(
   path: string,
-  metadata: EditableMetadata
+  metadata: EditableMetadata,
 ): Promise<MetadataRead> {
   return invoke("write_image_metadata", { path, metadata });
 }

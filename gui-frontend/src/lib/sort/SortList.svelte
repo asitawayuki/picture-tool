@@ -20,7 +20,8 @@
     <p class="summary">
       {#if plan}
         {@const s = listSummary(plan)}
-        {s.total} 件 · 移す {s.move} · 残す {s.keep} · 上書き <span class="caution">{s.overwrite}</span>
+        {s.total} 件 · 移す {s.move} · 残す {s.keep} · 上書き
+        <span class="caution">{s.overwrite}</span>
       {/if}
     </p>
     <Button variant="outlined" disabled={!registered || loading} onclick={onRefresh}>

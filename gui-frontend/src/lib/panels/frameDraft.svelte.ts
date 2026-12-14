@@ -92,7 +92,9 @@ export function createFrameDraft(presets: ReturnType<typeof createPresetStore>) 
 
   function pristineFallback(): boolean {
     return (
-      draft !== null && fallbackFingerprint !== null && frameFingerprint(draft) === fallbackFingerprint
+      draft !== null &&
+      fallbackFingerprint !== null &&
+      frameFingerprint(draft) === fallbackFingerprint
     );
   }
 

@@ -30,10 +30,10 @@ async function topbarColor(page: Page): Promise<string> {
  * リロードを跨ぐ検査では使わない（毎回この値で上書きされる）
  */
 async function seedTheme(page: Page, value: "system" | "light" | "dark"): Promise<void> {
-  await page.addInitScript(
-    ([key, v]) => localStorage.setItem(key, v),
-    [THEME_STORAGE_KEY, value] as const
-  );
+  await page.addInitScript(([key, v]) => localStorage.setItem(key, v), [
+    THEME_STORAGE_KEY,
+    value,
+  ] as const);
 }
 
 /** Rust が流す OS のテーマ変更を再現する */
@@ -42,10 +42,10 @@ async function emitOsScheme(page: Page, scheme: "light" | "dark"): Promise<void>
     ([event, s]) => {
       (window as unknown as Record<string, (e: string, p: unknown) => void>).__emitTauriEvent(
         event,
-        s
+        s,
       );
     },
-    [osColorSchemeChangedEvent, scheme] as const
+    [osColorSchemeChangedEvent, scheme] as const,
   );
 }
 
@@ -96,7 +96,7 @@ test.describe("テーマ", () => {
       for (const label of ["ダーク", "ライト", "システム"]) {
         await expect(themeButton(page)).toHaveAttribute(
           "aria-label",
-          new RegExp(`^テーマ: ${label}`)
+          new RegExp(`^テーマ: ${label}`),
         );
         await expectTopbarNotSquashed(page, `${width}px / ${label}`);
         await themeButton(page).click();
@@ -190,7 +190,7 @@ test.describe("テーマ", () => {
           const calls = (window as any).__stubCalls as { cmd: string; args: any }[];
           const hits = calls.filter((c) => c.cmd === "set_window_theme");
           return hits.length === 0 ? null : hits[hits.length - 1].args.theme;
-        })
+        }),
       )
       .toBe("light");
   });

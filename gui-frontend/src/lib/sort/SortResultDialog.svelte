@@ -22,11 +22,11 @@
   ]);
 
   let hasIssues = $derived(
-    report.kept.length > 0 || report.not_started.length > 0 || warnings.length > 0
+    report.kept.length > 0 || report.not_started.length > 0 || warnings.length > 0,
   );
 </script>
 
-<Dialog title="振り分け結果" onClose={onClose}>
+<Dialog title="振り分け結果" {onClose}>
   <p class="headline">
     {report.moved.length} 枚を振り分けました{#if overwrote > 0}（うち上書き {overwrote} 枚）{/if}
   </p>

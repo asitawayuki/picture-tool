@@ -46,11 +46,19 @@ test.describe("振り分けモード", () => {
     await expect(overwriteRow.getByText("上書き", { exact: true })).toBeVisible();
     // 上書きの印は上書きの行だけにある（他の 4 行には出ない）
     await expect(list(page).getByText("上書き", { exact: true })).toHaveCount(1);
-    await expect(rows.filter({ hasText: "20261123-DSC05534.jxl" }).getByText("JPEG を移す")).toBeVisible();
-    await expect(rows.filter({ hasText: "20261124-DSC05535.jxl" }).getByText("JPEG を作る")).toBeVisible();
+    await expect(
+      rows.filter({ hasText: "20261123-DSC05534.jxl" }).getByText("JPEG を移す"),
+    ).toBeVisible();
+    await expect(
+      rows.filter({ hasText: "20261124-DSC05535.jxl" }).getByText("JPEG を作る"),
+    ).toBeVisible();
     // 残す行には理由が出る
-    await expect(rows.filter({ hasText: "20261124-DSC05537.jxl" }).getByText("撮影日時が読めない")).toBeVisible();
-    await expect(rows.filter({ hasText: "20261124-DSC05538.jxl" }).getByText("名前が衝突")).toBeVisible();
+    await expect(
+      rows.filter({ hasText: "20261124-DSC05537.jxl" }).getByText("撮影日時が読めない"),
+    ).toBeVisible();
+    await expect(
+      rows.filter({ hasText: "20261124-DSC05538.jxl" }).getByText("名前が衝突"),
+    ).toBeVisible();
   });
 
   test("header summarizes the plan", async ({ page }) => {
@@ -63,14 +71,20 @@ test.describe("振り分けモード", () => {
     await expect(header.getByRole("button", { name: "読み直す" })).toBeEnabled();
 
     // 前提: 受け箱のパスはインスペクターにある（無いと下の「出ない」が何も見ていない）
-    const inbox = page.locator('[data-region="right"]').getByText("/home/user/LrC", { exact: true });
+    const inbox = page
+      .locator('[data-region="right"]')
+      .getByText("/home/user/LrC", { exact: true });
     await expect(inbox).toBeVisible();
     await expect(center.getByText("/home/user/LrC", { exact: true })).toHaveCount(0);
 
     // 普通に移す行の状態列は「移動」、上書きの行は「上書き」
     const rows = list(page).getByRole("rowgroup").last().getByRole("row");
-    await expect(rows.filter({ hasText: "20261123-DSC05534.jxl" }).getByRole("cell").last()).toHaveText("移動");
-    await expect(rows.filter({ hasText: "20261124-DSC05536.jxl" }).getByRole("cell").last()).toHaveText("上書き");
+    await expect(
+      rows.filter({ hasText: "20261123-DSC05534.jxl" }).getByRole("cell").last(),
+    ).toHaveText("移動");
+    await expect(
+      rows.filter({ hasText: "20261124-DSC05536.jxl" }).getByRole("cell").last(),
+    ).toHaveText("上書き");
   });
 
   test("表示名が同じ写真が 2 枚あっても、一覧と結果に 2 行ずつ出る", async ({ page }) => {
@@ -138,8 +152,8 @@ test.describe("振り分けモード", () => {
     await expect
       .poll(() =>
         page.evaluate(
-          () => (window as any).__stubCalls.filter((c: any) => c.cmd === "preview_sort").length
-        )
+          () => (window as any).__stubCalls.filter((c: any) => c.cmd === "preview_sort").length,
+        ),
       )
       .toBeGreaterThanOrEqual(2);
   });
@@ -154,10 +168,12 @@ test.describe("振り分けモード", () => {
 
     // 前提条件: run_sort は実際に呼ばれている（呼ばれていなければ「何も変わらない」は自明）
     await expect
-      .poll(() => page.evaluate(() => (window as any).__stubCalls.some((c: any) => c.cmd === "run_sort")))
+      .poll(() =>
+        page.evaluate(() => (window as any).__stubCalls.some((c: any) => c.cmd === "run_sort")),
+      )
       .toBe(true);
     await expect(
-      page.getByRole("region", { name: "通知" }).getByText("上書きをやめました")
+      page.getByRole("region", { name: "通知" }).getByText("上書きをやめました"),
     ).toBeVisible();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(rows).toHaveCount(5);
@@ -178,7 +194,7 @@ test.describe("振り分けモード", () => {
     await modes(page).getByRole("button", { name: "変換" }).dispatchEvent("click");
     await expect(modes(page).getByRole("button", { name: "変換" })).toHaveAttribute(
       "aria-current",
-      "page"
+      "page",
     );
     await expect(page.getByRole("button", { name: "1 枚を変換" })).toBeDisabled();
     // 振り分けの実行中は理由の行が出る（進捗ではなく変換側の理由）
@@ -198,7 +214,7 @@ test.describe("振り分けモード", () => {
     await modes(page).getByRole("button", { name: "振り分け" }).dispatchEvent("click");
     await expect(modes(page).getByRole("button", { name: "振り分け" })).toHaveAttribute(
       "aria-current",
-      "page"
+      "page",
     );
     await expect(runButton(page)).toBeDisabled();
     await expect(page.getByText("変換の実行中は振り分けできません")).toBeVisible();

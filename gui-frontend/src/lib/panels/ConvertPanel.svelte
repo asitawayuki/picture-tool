@@ -52,7 +52,7 @@
   let maxWidthEnabled = $derived(config.max_width !== null);
 
   let maxWidthLabel = $derived(
-    config.max_width === null ? "" : `${config.max_width}×${(config.max_width * 5) / 4}`
+    config.max_width === null ? "" : `${config.max_width}×${(config.max_width * 5) / 4}`,
   );
 
   /**
@@ -135,9 +135,7 @@
           onchange={() => toggleMaxWidth(!maxWidthEnabled)}
         />
         {#if config.mode === "quality"}
-          <p class="hint">
-            Quality モードは 4:5 に変換しないため、出力幅の上限は適用されません。
-          </p>
+          <p class="hint">Quality モードは 4:5 に変換しないため、出力幅の上限は適用されません。</p>
         {:else if config.max_width !== null}
           <div class="sub">
             <TextField
@@ -193,9 +191,7 @@
     <Section id="convert.originals" title="元ファイル">
       <Switch bind:checked={config.delete_originals} label="元ファイルを削除" danger />
       {#if config.delete_originals}
-        <p class="hint danger">
-          変換実行時に確認します。削除したファイルは元に戻せません。
-        </p>
+        <p class="hint danger">変換実行時に確認します。削除したファイルは元に戻せません。</p>
       {/if}
     </Section>
   </div>
@@ -215,8 +211,7 @@
     flex-direction: column;
     height: 100%;
     /* モードの切替は 150ms のフェードのみ（spec §3-3） */
-    animation: fade-in var(--md-sys-motion-duration-short)
-      var(--md-sys-motion-easing-standard);
+    animation: fade-in var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
   }
 
   @keyframes fade-in {

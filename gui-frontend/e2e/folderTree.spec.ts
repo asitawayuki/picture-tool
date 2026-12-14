@@ -34,7 +34,7 @@ test.describe("フォルダーツリー", () => {
     await archive.first().click();
     // 前提条件: 1 回目は実際に失敗し、利用者に知らされている
     await expect(
-      page.getByRole("region", { name: "通知" }).getByText("drive is not ready")
+      page.getByRole("region", { name: "通知" }).getByText("drive is not ready"),
     ).toBeVisible();
     expect(await page.evaluate(() => (window as any).__archiveReads)).toBe(1);
 

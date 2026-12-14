@@ -45,14 +45,7 @@ export interface RatingFilter {
   includeUnrated: boolean;
 }
 
-export type RatingPresetId =
-  | "all"
-  | "rated"
-  | "min2"
-  | "min3"
-  | "min4"
-  | "only5"
-  | "unrated";
+export type RatingPresetId = "all" | "rated" | "min2" | "min3" | "min4" | "only5" | "unrated";
 
 /**
  * 画面に出す 7 択。**2 つのつまみを利用者に組み立てさせない。**
@@ -121,10 +114,7 @@ export function filterImages(images: readonly ImageEntry[], query: string): Imag
  * 0 が意味するのは「評価が無い」であって「評価が 0 である」ではないので、
  * **Rust 側と同じ規則をここでも守る**のが唯一の一貫した扱いである。
  */
-export function filterByRating(
-  images: readonly ImageEntry[],
-  filter: RatingFilter
-): ImageEntry[] {
+export function filterByRating(images: readonly ImageEntry[], filter: RatingFilter): ImageEntry[] {
   return images.filter((image) => {
     const stars = image.rating === null || image.rating === 0 ? null : image.rating;
     if (stars === null) return filter.includeUnrated;
@@ -184,7 +174,7 @@ export function arrangeImages(
   images: readonly ImageEntry[],
   query: string,
   rating: RatingFilter,
-  sort: GridSort
+  sort: GridSort,
 ): ImageEntry[] {
   return sortImages(filterByRating(filterImages(images, query), rating), sort);
 }
@@ -198,7 +188,7 @@ export function arrangeImages(
  */
 export function hiddenSelectedCount(
   visible: readonly ImageEntry[],
-  selectedPaths: ReadonlySet<string>
+  selectedPaths: ReadonlySet<string>,
 ): number {
   if (selectedPaths.size === 0) return 0;
   const shown = new Set(visible.map((image) => image.path));

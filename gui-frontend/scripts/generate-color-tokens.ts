@@ -69,7 +69,10 @@ const CAUTION = { hue: 60, chroma: 75 };
 
 function customRoles(isDark: boolean): [string, number][] {
   const primary = Hct.fromInt(argbFromHex(SOURCE_HEX));
-  const selection = TonalPalette.fromHueAndChroma(primary.hue, SELECTION_CHROMA[isDark ? "dark" : "light"]);
+  const selection = TonalPalette.fromHueAndChroma(
+    primary.hue,
+    SELECTION_CHROMA[isDark ? "dark" : "light"],
+  );
   const rating = TonalPalette.fromHueAndChroma(RATING.hue, RATING.chroma);
   const caution = TonalPalette.fromHueAndChroma(CAUTION.hue, CAUTION.chroma);
   return isDark

@@ -55,9 +55,7 @@ test.describe("変換パネル", () => {
   test("quality モードでは出力幅の制限が無効になる", async ({ page }) => {
     await selectSegment(page, "Quality");
     await expect(page.getByRole("checkbox", { name: "出力幅を制限する" })).toBeDisabled();
-    await expect(
-      page.getByText("Quality モードは 4:5 に変換しないため")
-    ).toBeVisible();
+    await expect(page.getByText("Quality モードは 4:5 に変換しないため")).toBeVisible();
   });
 
   test("crop と quality でも背景色を選べる", async ({ page }) => {

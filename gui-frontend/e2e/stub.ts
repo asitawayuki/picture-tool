@@ -16,7 +16,11 @@ const TEMPLATE = {
   // 2 進で割り切れる値を使っており、画面には「25%」と出て実物と違って見える
   preset: {
     ...dto.exifFrameConfigWithBundledFont,
-    font: { ...dto.exifFrameConfigWithBundledFont.font, primary_size: 0.025, secondary_size: 0.018 },
+    font: {
+      ...dto.exifFrameConfigWithBundledFont.font,
+      primary_size: 0.025,
+      secondary_size: 0.018,
+    },
   },
   result: dto.processResultCompressed,
   preview: dto.previewImage,
@@ -129,385 +133,388 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       sortDuplicateNames: boolean;
       template: Template;
     }) => {
-    const {
-      imageCount,
-      frameWarnings,
-      failThumbnails,
-      metadataWarnings,
-      denyGrant,
-      seedRatings,
-      osColorScheme,
-      sortRegistered,
-      sortRunRefused,
-      holdSort,
-      holdProcess,
-      holdWrite,
-      holdList,
-      failList,
-      holdPresets,
-      failSavePreset,
-      pngIndexes,
-      sortDuplicateNames,
-      template,
-    } = opts;
-    /** サムネイルは 24 種類だけ作って使い回す。
-     *  全部同じにするとデコードが 1 回で済んでしまい、スクロール計測の
-     *  負荷が実際より軽く出る。全部別にすると生成自体が計測を汚す。 */
-    const POOL_SIZE = 24;
-    const pool = new Map<string, string>();
+      const {
+        imageCount,
+        frameWarnings,
+        failThumbnails,
+        metadataWarnings,
+        denyGrant,
+        seedRatings,
+        osColorScheme,
+        sortRegistered,
+        sortRunRefused,
+        holdSort,
+        holdProcess,
+        holdWrite,
+        holdList,
+        failList,
+        holdPresets,
+        failSavePreset,
+        pngIndexes,
+        sortDuplicateNames,
+        template,
+      } = opts;
+      /** サムネイルは 24 種類だけ作って使い回す。
+       *  全部同じにするとデコードが 1 回で済んでしまい、スクロール計測の
+       *  負荷が実際より軽く出る。全部別にすると生成自体が計測を汚す。 */
+      const POOL_SIZE = 24;
+      const pool = new Map<string, string>();
 
-    function jpegFor(index: number, size: number): string {
-      const key = `${index % POOL_SIZE}:${size}`;
-      const cached = pool.get(key);
-      if (cached) return cached;
+      function jpegFor(index: number, size: number): string {
+        const key = `${index % POOL_SIZE}:${size}`;
+        const cached = pool.get(key);
+        if (cached) return cached;
 
-      const canvas = document.createElement("canvas");
-      canvas.width = size;
-      canvas.height = Math.round((size * 5) / 4);
-      const ctx = canvas.getContext("2d")!;
-      const hue = ((index % POOL_SIZE) * 360) / POOL_SIZE;
-      const gradient = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
-      gradient.addColorStop(0, `hsl(${hue} 70% 60%)`);
-      gradient.addColorStop(1, `hsl(${(hue + 60) % 360} 70% 25%)`);
-      ctx.fillStyle = gradient;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = "#fff";
-      ctx.font = `${Math.round(size / 6)}px sans-serif`;
-      ctx.fillText(String(index % POOL_SIZE), size / 8, size / 3);
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = Math.round((size * 5) / 4);
+        const ctx = canvas.getContext("2d")!;
+        const hue = ((index % POOL_SIZE) * 360) / POOL_SIZE;
+        const gradient = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+        gradient.addColorStop(0, `hsl(${hue} 70% 60%)`);
+        gradient.addColorStop(1, `hsl(${(hue + 60) % 360} 70% 25%)`);
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "#fff";
+        ctx.font = `${Math.round(size / 6)}px sans-serif`;
+        ctx.fillText(String(index % POOL_SIZE), size / 8, size / 3);
 
-      const base64 = canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
-      pool.set(key, base64);
-      return base64;
-    }
+        const base64 = canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+        pool.set(key, base64);
+        return base64;
+      }
 
-    function indexOfPath(path: string): number {
-      const m = /(\d+)\.(?:jpg|png)$/.exec(path);
-      return m ? Number(m[1]) : 0;
-    }
+      function indexOfPath(path: string): number {
+        const m = /(\d+)\.(?:jpg|png)$/.exec(path);
+        return m ? Number(m[1]) : 0;
+      }
 
-    /**
-     * フォルダーを開いた時点で付いている★。**`list_images` が返す。**
-     *
-     * ★あり・なしを混ぜ、**名前順とも更新日順とも一致しない並び**にする ──
-     * 「名前で並べたまま★の条件だけを見ている」実装がすり抜けられないため。
-     * **index 0 は必ず未評価**にしてある（`metadata.spec.ts` の
-     * 「保存した★がグリッドのタイルにも出る」が「まだ★が付いていない」を
-     * 前提条件に取っているので、そこを崩さない）。
-     */
-    const RATING_PATTERN: (number | null)[] = [
-      null, 5, 3, null, 1, 4, null, 2, 5, null, 3, null,
-    ];
+      /**
+       * フォルダーを開いた時点で付いている★。**`list_images` が返す。**
+       *
+       * ★あり・なしを混ぜ、**名前順とも更新日順とも一致しない並び**にする ──
+       * 「名前で並べたまま★の条件だけを見ている」実装がすり抜けられないため。
+       * **index 0 は必ず未評価**にしてある（`metadata.spec.ts` の
+       * 「保存した★がグリッドのタイルにも出る」が「まだ★が付いていない」を
+       * 前提条件に取っているので、そこを崩さない）。
+       */
+      const RATING_PATTERN: (number | null)[] = [null, 5, 3, null, 1, 4, null, 2, 5, null, 3, null];
 
-    /** `seedRatings` の指定が勝ち、無ければ既定パターン */
-    function ratingOf(index: number): number | null {
-      return seedRatings[index] ?? RATING_PATTERN[index % RATING_PATTERN.length];
-    }
+      /** `seedRatings` の指定が勝ち、無ければ既定パターン */
+      function ratingOf(index: number): number | null {
+        return seedRatings[index] ?? RATING_PATTERN[index % RATING_PATTERN.length];
+      }
 
-    /**
-     * Rust 側の保存時正規化を模す（前後の空白を落とす）。
-     *
-     * `write_image_metadata` が送られた値をそのまま echo すると、
-     * 「`saved` は戻り値ではなく送った値で更新する」という退行を e2e が
-     * 検出できない（送った値と返す値が常に同じになるため）。ここで
-     * 実際に値を変えて返すことで、UI 側が戻り値を使っていることを検査できる形にする
-     */
-    function normalizeMetadata(metadata: any) {
-      const trim = (v: unknown) => {
-        if (typeof v !== "string") return null;
-        const t = v.trim();
-        return t === "" ? null : t;
-      };
-      return {
-        title: trim(metadata?.title),
-        comment: trim(metadata?.comment),
-        rating: metadata?.rating ?? null,
-      };
-    }
-
-    /** フォルダーごとに別のパスを返す。同じパスを返すと、フォルダーを変えても
-     *  キャッシュが当たってしまい「取り直している」ことを検査できない */
-    function imagesFor(folder: string) {
-      const dir = folder.replace(/\/+$/, "") || "/photos";
-      return Array.from({ length: imageCount }, (_, i) => {
-        const ext = pngIndexes.includes(i) ? "png" : "jpg";
-        const path = `${dir}/${i}.${ext}`;
-        const saved = stored.get(path) as { rating: number | null } | undefined;
-        return {
-          ...template.image,
-          name: `photo-${String(i).padStart(4, "0")}.${ext}`,
-          path,
-          // 更新日は**隣り合う 2 枚を入れ替えた順**に振る（0↔1, 2↔3, ...）。
-          // 名前順・その逆順のどちらとも一致しない並びなので、
-          // 「名前で並べたまま向きだけ変えている」実装が更新日順のテストを
-          // すり抜けられない。
-          // 作成日は取れない環境（Linux の一部 FS）を再現して null のまま
-          modified_ms: ((i ^ 1) + 1) * 60_000,
-          // 保存済みがあればそれが勝つ（保存 → フォルダーを開き直す経路の再現）
-          rating: saved ? saved.rating : ratingOf(i),
+      /**
+       * Rust 側の保存時正規化を模す（前後の空白を落とす）。
+       *
+       * `write_image_metadata` が送られた値をそのまま echo すると、
+       * 「`saved` は戻り値ではなく送った値で更新する」という退行を e2e が
+       * 検出できない（送った値と返す値が常に同じになるため）。ここで
+       * 実際に値を変えて返すことで、UI 側が戻り値を使っていることを検査できる形にする
+       */
+      function normalizeMetadata(metadata: any) {
+        const trim = (v: unknown) => {
+          if (typeof v !== "string") return null;
+          const t = v.trim();
+          return t === "" ? null : t;
         };
-      });
-    }
-
-    /** 止め具。`hold()` を await している呼び出しを `__releaseHeld()` が全部放す */
-    const holders: (() => void)[] = [];
-    (window as unknown as Record<string, unknown>).__releaseHeld = () => {
-      holders.splice(0).forEach((release) => release());
-    };
-    function hold(): Promise<void> {
-      return new Promise((resolve) => holders.push(resolve));
-    }
-
-    // 振り分け。計画は「移す（対の JPEG）・作る・上書き・撮影日なし・名前の衝突」を 1 行ずつ。
-    // 形は契約（dto.sortPlan）の行から取り、名前と値だけ差し替える
-    const planMove = template.sortPlan.items[0];
-    const planOverwrite = template.sortPlan.items[1];
-    const planNoDate = template.sortPlan.items[2];
-    const planCollision = template.sortPlan.items[6];
-    const sortPlanItems = [
-      { ...planMove, jxl_name: "20261123-DSC05534.jxl", paired_jpeg_name: "20261123-DSC05534.jpg" },
-      {
-        ...planMove,
-        jxl_name: "20261124-DSC05535.jxl",
-        paired_jpeg_name: null,
-        taken_at: "2026-11-24 01:12:00",
-        action: { kind: "move", folder: "261123", jpeg: "generate", overwrite: false },
-      },
-      { ...planOverwrite, jxl_name: "20261124-DSC05536.jxl" },
-      { ...planNoDate, jxl_name: "20261124-DSC05537.jxl" },
-      { ...planCollision, jxl_name: "20261124-DSC05538.jxl" },
-    ];
-    const DUPLICATE_NAME = "\uFFFD.jxl";
-    if (sortDuplicateNames) {
-      sortPlanItems.splice(
-        0,
-        sortPlanItems.length,
-        { ...planMove, jxl_name: DUPLICATE_NAME, paired_jpeg_name: null },
-        { ...planNoDate, jxl_name: DUPLICATE_NAME }
-      );
-    }
-    const sortReport = sortDuplicateNames
-      ? {
-          ...template.sortReport,
-          kept: [0, 1].map(() => ({ ...template.sortReport.kept[0], jxl_name: DUPLICATE_NAME })),
-          not_started: [DUPLICATE_NAME, DUPLICATE_NAME],
-        }
-      : template.sortReport;
-    let sortSettings = sortRegistered
-      ? { ...template.sortSettings }
-      : { ...template.sortSettingsUnregistered };
-
-    const presets = [template.preset];
-    let presetsHeld = holdPresets;
-    /** 保存済みメタデータ。パスごとに保持し、保存 → 読み直しを繋げる */
-    const stored = new Map<string, unknown>();
-    let granted = false;
-
-    const callbacks = new Map<number, (payload: unknown) => void>();
-    let nextCallbackId = 1;
-
-    /**
-     * `listen` された購読。イベント名 → コールバック。
-     *
-     * これが無いと「Rust から流れてくる」型の挙動（OS のテーマ変更）を
-     * 画面に届けられず、追従が一度も検査されない。
-     */
-    const eventListeners = new Map<string, (event: unknown) => void>();
-    (window as unknown as Record<string, unknown>).__emitTauriEvent = (
-      event: string,
-      payload: unknown
-    ) => {
-      eventListeners.get(event)?.({ event, id: 0, payload });
-    };
-
-    // どのコマンドが何で呼ばれたかを検査できるようにする。
-    // 「Rust へ通知した」型の配線は、画面に出ないので他に確かめようが無い。
-    // **コマンドごとに直近 N 件だけ残す**（裁定 V1 / 裁定 X3 Minor#1）。
-    // 総件数で切ると、頻繁に呼ばれるコマンド（`get_thumbnail` 等）が
-    // `set_unsaved_state` のようなたまにしか呼ばれないコマンドを押し出し、
-    // 「最新の set_unsaved_state を見る」検査が理由不明に落ちうる。
-    // コマンドごとに分けて間引けば、そのコマンド自身の直近 N 件は必ず残る
-    const CALLS_LIMIT_PER_CMD = 50;
-    const callsByCmd = new Map<string, { cmd: string; args: unknown }[]>();
-    /** 検査用に公開する平坦な一覧。中身はコマンドごとの直近 N 件を連結したもの
-     *  （全コマンドをまたいだ呼び出し順は保証しない。既存の検査は cmd で絞ってから
-     *  末尾を見るだけなので、その範囲では影響しない） */
-    const calls: { cmd: string; args: unknown }[] = [];
-    (window as unknown as Record<string, unknown>).__stubCalls = calls;
-
-    function recordCall(cmd: string, args: unknown) {
-      const list = callsByCmd.get(cmd) ?? [];
-      list.push({ cmd, args });
-      if (list.length > CALLS_LIMIT_PER_CMD) list.shift();
-      callsByCmd.set(cmd, list);
-      calls.length = 0;
-      for (const l of callsByCmd.values()) calls.push(...l);
-    }
-
-    const handlers: Record<string, (args: any) => unknown> = {
-      list_drives: () => ["/"],
-      list_directory: () => [
-        { ...template.folder, name: "photos", path: "/photos" },
-        { ...template.folder, name: "archive", path: "/archive" },
-      ],
-      list_images: async (a) => {
-        if (holdList) await hold();
-        if (failList) throw new Error("permission denied");
-        return imagesFor(a.path ?? "/photos");
-      },
-      // 取得の記録を残す。サムネイルは「出ている」だけでは検査にならず、
-      // どの解像度で何回取りに来たかを見ないと再取得の有無が判らない
-      get_thumbnail: (a) => {
-        const log = ((window as any).__thumbnailRequests ??= []);
-        log.push({ path: a.path, maxDimension: a.maxDimension });
-        if (failThumbnails) throw new Error("Failed to open image");
-        return jpegFor(indexOfPath(a.path), a.maxDimension);
-      },
-      get_full_image: (a) => jpegFor(indexOfPath(a.path), 800),
-      get_exif_info: () => template.exif,
-      pick_output_folder: () => "/output",
-      load_favorites: () => ["/photos"],
-      save_favorites: () => null,
-      // 変換の通し検査（Task 10 Step 7）のために、依頼された分だけ成功を返し、
-      // 渡された引数を残す。空配列を返すと結果ダイアログが常に
-      // 「0 成功 / N 未処理」になり、何を送ったかも見えない
-      process_images: async (a) => {
-        (window as any).__lastProcessArgs = a;
-        if (holdProcess) await hold();
         return {
-          results: (a.files as string[]).map((input_path) => ({
-            ...template.result,
-            input_path,
-            output_path: `${a.outputFolder}/${input_path.split("/").pop()}`,
-            final_size_mb: 3.2,
-            final_quality: 88,
-            warnings: [],
-          })),
-          failures: [],
-          warnings: [],
+          title: trim(metadata?.title),
+          comment: trim(metadata?.comment),
+          rating: metadata?.rating ?? null,
         };
-      },
-      cancel_processing: () => null,
-      load_sort_settings: () => sortSettings,
-      // 登録の保存を再現する（選んだ先は /inbox・/root 固定）
-      pick_sort_folder: ({ target }: { target: "inbox" | "root" }) => {
-        sortSettings = { ...sortSettings, [target]: `/${target}` };
-        return sortSettings;
-      },
-      // Tauri は camelCase の引数を受ける。api.ts の綴りと合わせること
-      save_sort_options: ({ cutoffHour, quality }: { cutoffHour: number; quality: number }) => {
-        sortSettings = { ...sortSettings, cutoff_hour: cutoffHour, quality };
-        return sortSettings;
-      },
-      preview_sort: () => ({
-        ...template.sortPlan,
-        inbox: sortSettings.inbox ?? "",
-        root: sortSettings.root ?? "",
-        items: sortPlanItems,
-        warnings: [],
-      }),
-      run_sort: async () => {
-        if (sortRunRefused) return null;
-        (window as any).__emitTauriEvent("sort-progress", {
-          current: 1,
-          total: 3,
-          file_name: "20261123-DSC05534.jxl",
+      }
+
+      /** フォルダーごとに別のパスを返す。同じパスを返すと、フォルダーを変えても
+       *  キャッシュが当たってしまい「取り直している」ことを検査できない */
+      function imagesFor(folder: string) {
+        const dir = folder.replace(/\/+$/, "") || "/photos";
+        return Array.from({ length: imageCount }, (_, i) => {
+          const ext = pngIndexes.includes(i) ? "png" : "jpg";
+          const path = `${dir}/${i}.${ext}`;
+          const saved = stored.get(path) as { rating: number | null } | undefined;
+          return {
+            ...template.image,
+            name: `photo-${String(i).padStart(4, "0")}.${ext}`,
+            path,
+            // 更新日は**隣り合う 2 枚を入れ替えた順**に振る（0↔1, 2↔3, ...）。
+            // 名前順・その逆順のどちらとも一致しない並びなので、
+            // 「名前で並べたまま向きだけ変えている」実装が更新日順のテストを
+            // すり抜けられない。
+            // 作成日は取れない環境（Linux の一部 FS）を再現して null のまま
+            modified_ms: ((i ^ 1) + 1) * 60_000,
+            // 保存済みがあればそれが勝つ（保存 → フォルダーを開き直す経路の再現）
+            rating: saved ? saved.rating : ratingOf(i),
+          };
         });
-        if (holdSort) await hold();
-        return sortReport;
-      },
-      cancel_sort: () => null,
-      // 生成の回数を残す。「同じ警告が二度出ない」の検査は、二度目の生成が
-      // 実際に起きたことを前提条件として見ないと、生成されていないだけで成立する
-      render_exif_frame_preview: (a) => {
-        const log = ((window as any).__framePreviewRequests ??= []);
-        log.push({ path: a.path, bgColor: a.bgColor, config: a.config });
-        return {
-          ...template.preview,
-          data_url: `data:image/jpeg;base64,${jpegFor(0, 400)}`,
-          warnings: frameWarnings,
-        };
-      },
-      // プリセットは読み書きの往復を検査したい（Task 16 の改名）ので、
-      // 配列を実際に書き換える。引数名は api.ts に合わせること
-      // （save_preset は { config }、delete_preset は { name }）
-      list_presets: async () => {
-        // 最初の 1 回だけ止める。保存後の読み直しまで止めると保存が終わらない
-        if (presetsHeld) {
-          presetsHeld = false;
-          await hold();
-        }
-        return presets;
-      },
-      save_preset: (a) => {
-        if (failSavePreset) throw new Error("disk full");
-        const i = presets.findIndex((p) => p.name === a.config.name);
-        if (i >= 0) presets[i] = a.config;
-        else presets.push(a.config);
-        return null;
-      },
-      delete_preset: (a) => {
-        const i = presets.findIndex((p) => p.name === a.name);
-        if (i >= 0) presets.splice(i, 1);
-        return null;
-      },
-      list_available_fonts: () => [template.font],
-      // 形は契約（template.metadata = dto.metadataRead）から取り、値だけ上書きする。
-      // { metadata, warnings } と手で組むと境界の写しが3つ目に増える。
-      // **未保存の写真でも★は返す** ── そうしないと、タイルには★が出ているのに
-      // パネルは 0 という、実機では起きない食い違いをスタブが作ってしまう
-      read_image_metadata: ({ path }: { path: string }) => ({
-        ...template.metadata,
-        metadata:
-          stored.get(path) ??
-          { ...template.emptyMetadata, rating: ratingOf(indexOfPath(path)) },
-        warnings: stored.has(path) ? [] : metadataWarnings,
-      }),
-      // 呼ばれた回数を記録する。「連打しても実際の書き込みは1回だけ」を
-      // 検査するときの前提条件（本当に1回しか実行されていないか）に使う
-      // （Task 15 fix round 裁定 T4 Minor#4）
-      write_image_metadata: async ({ path, metadata }: { path: string; metadata: unknown }) => {
-        const log = ((window as any).__writeMetadataRequests ??= []);
-        log.push({ path });
-        if (!granted) throw "This folder has not been approved for metadata editing";
-        if (holdWrite) await hold();
-        const normalized = normalizeMetadata(metadata);
-        stored.set(path, normalized);
-        return { ...template.metadata, metadata: normalized, warnings: [] };
-      },
-      grant_metadata_editing: ({ folder }: { folder: string }) => {
-        if (denyGrant) return null;
-        granted = true;
-        return folder;
-      },
-      set_unsaved_state: () => null,
-      os_color_scheme: () => osColorScheme,
-      set_window_theme: () => null,
-      "plugin:event|listen": ({ event, handler }: { event: string; handler: number }) => {
-        const callback = callbacks.get(handler);
-        if (callback) eventListeners.set(event, callback);
-        return nextCallbackId++;
-      },
-      // **本物と同じく購読を外す。** no-op にすると、解除し忘れたコードが
-      // スタブの上では正しく見えてしまう
-      "plugin:event|unlisten": ({ event }: { event: string }) => {
-        eventListeners.delete(event);
-        return null;
-      },
-    };
+      }
 
-    (window as any).__TAURI_INTERNALS__ = {
-      transformCallback(callback: (payload: unknown) => void) {
-        const id = nextCallbackId++;
-        callbacks.set(id, callback);
-        return id;
-      },
-      async invoke(cmd: string, args: any) {
-        recordCall(cmd, args);
-        const handler = handlers[cmd];
-        if (!handler) throw new Error(`stub: 未対応のコマンド ${cmd}`);
-        return handler(args ?? {});
-      },
-    };
+      /** 止め具。`hold()` を await している呼び出しを `__releaseHeld()` が全部放す */
+      const holders: (() => void)[] = [];
+      (window as unknown as Record<string, unknown>).__releaseHeld = () => {
+        holders.splice(0).forEach((release) => release());
+      };
+      function hold(): Promise<void> {
+        return new Promise((resolve) => holders.push(resolve));
+      }
+
+      // 振り分け。計画は「移す（対の JPEG）・作る・上書き・撮影日なし・名前の衝突」を 1 行ずつ。
+      // 形は契約（dto.sortPlan）の行から取り、名前と値だけ差し替える
+      const planMove = template.sortPlan.items[0];
+      const planOverwrite = template.sortPlan.items[1];
+      const planNoDate = template.sortPlan.items[2];
+      const planCollision = template.sortPlan.items[6];
+      const sortPlanItems = [
+        {
+          ...planMove,
+          jxl_name: "20261123-DSC05534.jxl",
+          paired_jpeg_name: "20261123-DSC05534.jpg",
+        },
+        {
+          ...planMove,
+          jxl_name: "20261124-DSC05535.jxl",
+          paired_jpeg_name: null,
+          taken_at: "2026-11-24 01:12:00",
+          action: { kind: "move", folder: "261123", jpeg: "generate", overwrite: false },
+        },
+        { ...planOverwrite, jxl_name: "20261124-DSC05536.jxl" },
+        { ...planNoDate, jxl_name: "20261124-DSC05537.jxl" },
+        { ...planCollision, jxl_name: "20261124-DSC05538.jxl" },
+      ];
+      const DUPLICATE_NAME = "\uFFFD.jxl";
+      if (sortDuplicateNames) {
+        sortPlanItems.splice(
+          0,
+          sortPlanItems.length,
+          { ...planMove, jxl_name: DUPLICATE_NAME, paired_jpeg_name: null },
+          { ...planNoDate, jxl_name: DUPLICATE_NAME },
+        );
+      }
+      const sortReport = sortDuplicateNames
+        ? {
+            ...template.sortReport,
+            kept: [0, 1].map(() => ({ ...template.sortReport.kept[0], jxl_name: DUPLICATE_NAME })),
+            not_started: [DUPLICATE_NAME, DUPLICATE_NAME],
+          }
+        : template.sortReport;
+      let sortSettings = sortRegistered
+        ? { ...template.sortSettings }
+        : { ...template.sortSettingsUnregistered };
+
+      const presets = [template.preset];
+      let presetsHeld = holdPresets;
+      /** 保存済みメタデータ。パスごとに保持し、保存 → 読み直しを繋げる */
+      const stored = new Map<string, unknown>();
+      let granted = false;
+
+      const callbacks = new Map<number, (payload: unknown) => void>();
+      let nextCallbackId = 1;
+
+      /**
+       * `listen` された購読。イベント名 → コールバック。
+       *
+       * これが無いと「Rust から流れてくる」型の挙動（OS のテーマ変更）を
+       * 画面に届けられず、追従が一度も検査されない。
+       */
+      const eventListeners = new Map<string, (event: unknown) => void>();
+      (window as unknown as Record<string, unknown>).__emitTauriEvent = (
+        event: string,
+        payload: unknown,
+      ) => {
+        eventListeners.get(event)?.({ event, id: 0, payload });
+      };
+
+      // どのコマンドが何で呼ばれたかを検査できるようにする。
+      // 「Rust へ通知した」型の配線は、画面に出ないので他に確かめようが無い。
+      // **コマンドごとに直近 N 件だけ残す**（裁定 V1 / 裁定 X3 Minor#1）。
+      // 総件数で切ると、頻繁に呼ばれるコマンド（`get_thumbnail` 等）が
+      // `set_unsaved_state` のようなたまにしか呼ばれないコマンドを押し出し、
+      // 「最新の set_unsaved_state を見る」検査が理由不明に落ちうる。
+      // コマンドごとに分けて間引けば、そのコマンド自身の直近 N 件は必ず残る
+      const CALLS_LIMIT_PER_CMD = 50;
+      const callsByCmd = new Map<string, { cmd: string; args: unknown }[]>();
+      /** 検査用に公開する平坦な一覧。中身はコマンドごとの直近 N 件を連結したもの
+       *  （全コマンドをまたいだ呼び出し順は保証しない。既存の検査は cmd で絞ってから
+       *  末尾を見るだけなので、その範囲では影響しない） */
+      const calls: { cmd: string; args: unknown }[] = [];
+      (window as unknown as Record<string, unknown>).__stubCalls = calls;
+
+      function recordCall(cmd: string, args: unknown) {
+        const list = callsByCmd.get(cmd) ?? [];
+        list.push({ cmd, args });
+        if (list.length > CALLS_LIMIT_PER_CMD) list.shift();
+        callsByCmd.set(cmd, list);
+        calls.length = 0;
+        for (const l of callsByCmd.values()) calls.push(...l);
+      }
+
+      const handlers: Record<string, (args: any) => unknown> = {
+        list_drives: () => ["/"],
+        list_directory: () => [
+          { ...template.folder, name: "photos", path: "/photos" },
+          { ...template.folder, name: "archive", path: "/archive" },
+        ],
+        list_images: async (a) => {
+          if (holdList) await hold();
+          if (failList) throw new Error("permission denied");
+          return imagesFor(a.path ?? "/photos");
+        },
+        // 取得の記録を残す。サムネイルは「出ている」だけでは検査にならず、
+        // どの解像度で何回取りに来たかを見ないと再取得の有無が判らない
+        get_thumbnail: (a) => {
+          const log = ((window as any).__thumbnailRequests ??= []);
+          log.push({ path: a.path, maxDimension: a.maxDimension });
+          if (failThumbnails) throw new Error("Failed to open image");
+          return jpegFor(indexOfPath(a.path), a.maxDimension);
+        },
+        get_full_image: (a) => jpegFor(indexOfPath(a.path), 800),
+        get_exif_info: () => template.exif,
+        pick_output_folder: () => "/output",
+        load_favorites: () => ["/photos"],
+        save_favorites: () => null,
+        // 変換の通し検査（Task 10 Step 7）のために、依頼された分だけ成功を返し、
+        // 渡された引数を残す。空配列を返すと結果ダイアログが常に
+        // 「0 成功 / N 未処理」になり、何を送ったかも見えない
+        process_images: async (a) => {
+          (window as any).__lastProcessArgs = a;
+          if (holdProcess) await hold();
+          return {
+            results: (a.files as string[]).map((input_path) => ({
+              ...template.result,
+              input_path,
+              output_path: `${a.outputFolder}/${input_path.split("/").pop()}`,
+              final_size_mb: 3.2,
+              final_quality: 88,
+              warnings: [],
+            })),
+            failures: [],
+            warnings: [],
+          };
+        },
+        cancel_processing: () => null,
+        load_sort_settings: () => sortSettings,
+        // 登録の保存を再現する（選んだ先は /inbox・/root 固定）
+        pick_sort_folder: ({ target }: { target: "inbox" | "root" }) => {
+          sortSettings = { ...sortSettings, [target]: `/${target}` };
+          return sortSettings;
+        },
+        // Tauri は camelCase の引数を受ける。api.ts の綴りと合わせること
+        save_sort_options: ({ cutoffHour, quality }: { cutoffHour: number; quality: number }) => {
+          sortSettings = { ...sortSettings, cutoff_hour: cutoffHour, quality };
+          return sortSettings;
+        },
+        preview_sort: () => ({
+          ...template.sortPlan,
+          inbox: sortSettings.inbox ?? "",
+          root: sortSettings.root ?? "",
+          items: sortPlanItems,
+          warnings: [],
+        }),
+        run_sort: async () => {
+          if (sortRunRefused) return null;
+          (window as any).__emitTauriEvent("sort-progress", {
+            current: 1,
+            total: 3,
+            file_name: "20261123-DSC05534.jxl",
+          });
+          if (holdSort) await hold();
+          return sortReport;
+        },
+        cancel_sort: () => null,
+        // 生成の回数を残す。「同じ警告が二度出ない」の検査は、二度目の生成が
+        // 実際に起きたことを前提条件として見ないと、生成されていないだけで成立する
+        render_exif_frame_preview: (a) => {
+          const log = ((window as any).__framePreviewRequests ??= []);
+          log.push({ path: a.path, bgColor: a.bgColor, config: a.config });
+          return {
+            ...template.preview,
+            data_url: `data:image/jpeg;base64,${jpegFor(0, 400)}`,
+            warnings: frameWarnings,
+          };
+        },
+        // プリセットは読み書きの往復を検査したい（Task 16 の改名）ので、
+        // 配列を実際に書き換える。引数名は api.ts に合わせること
+        // （save_preset は { config }、delete_preset は { name }）
+        list_presets: async () => {
+          // 最初の 1 回だけ止める。保存後の読み直しまで止めると保存が終わらない
+          if (presetsHeld) {
+            presetsHeld = false;
+            await hold();
+          }
+          return presets;
+        },
+        save_preset: (a) => {
+          if (failSavePreset) throw new Error("disk full");
+          const i = presets.findIndex((p) => p.name === a.config.name);
+          if (i >= 0) presets[i] = a.config;
+          else presets.push(a.config);
+          return null;
+        },
+        delete_preset: (a) => {
+          const i = presets.findIndex((p) => p.name === a.name);
+          if (i >= 0) presets.splice(i, 1);
+          return null;
+        },
+        list_available_fonts: () => [template.font],
+        // 形は契約（template.metadata = dto.metadataRead）から取り、値だけ上書きする。
+        // { metadata, warnings } と手で組むと境界の写しが3つ目に増える。
+        // **未保存の写真でも★は返す** ── そうしないと、タイルには★が出ているのに
+        // パネルは 0 という、実機では起きない食い違いをスタブが作ってしまう
+        read_image_metadata: ({ path }: { path: string }) => ({
+          ...template.metadata,
+          metadata: stored.get(path) ?? {
+            ...template.emptyMetadata,
+            rating: ratingOf(indexOfPath(path)),
+          },
+          warnings: stored.has(path) ? [] : metadataWarnings,
+        }),
+        // 呼ばれた回数を記録する。「連打しても実際の書き込みは1回だけ」を
+        // 検査するときの前提条件（本当に1回しか実行されていないか）に使う
+        // （Task 15 fix round 裁定 T4 Minor#4）
+        write_image_metadata: async ({ path, metadata }: { path: string; metadata: unknown }) => {
+          const log = ((window as any).__writeMetadataRequests ??= []);
+          log.push({ path });
+          if (!granted) throw "This folder has not been approved for metadata editing";
+          if (holdWrite) await hold();
+          const normalized = normalizeMetadata(metadata);
+          stored.set(path, normalized);
+          return { ...template.metadata, metadata: normalized, warnings: [] };
+        },
+        grant_metadata_editing: ({ folder }: { folder: string }) => {
+          if (denyGrant) return null;
+          granted = true;
+          return folder;
+        },
+        set_unsaved_state: () => null,
+        os_color_scheme: () => osColorScheme,
+        set_window_theme: () => null,
+        "plugin:event|listen": ({ event, handler }: { event: string; handler: number }) => {
+          const callback = callbacks.get(handler);
+          if (callback) eventListeners.set(event, callback);
+          return nextCallbackId++;
+        },
+        // **本物と同じく購読を外す。** no-op にすると、解除し忘れたコードが
+        // スタブの上では正しく見えてしまう
+        "plugin:event|unlisten": ({ event }: { event: string }) => {
+          eventListeners.delete(event);
+          return null;
+        },
+      };
+
+      (window as any).__TAURI_INTERNALS__ = {
+        transformCallback(callback: (payload: unknown) => void) {
+          const id = nextCallbackId++;
+          callbacks.set(id, callback);
+          return id;
+        },
+        async invoke(cmd: string, args: any) {
+          recordCall(cmd, args);
+          const handler = handlers[cmd];
+          if (!handler) throw new Error(`stub: 未対応のコマンド ${cmd}`);
+          return handler(args ?? {});
+        },
+      };
     },
     {
       imageCount: options.imageCount ?? 24,
@@ -529,7 +536,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       pngIndexes: options.pngIndexes ?? [],
       sortDuplicateNames: options.sortDuplicateNames ?? false,
       template: TEMPLATE,
-    }
+    },
   );
 }
 

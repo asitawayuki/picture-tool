@@ -19,7 +19,7 @@ test.describe("アプリシェル", () => {
       await modes.getByRole("button", { name: label }).click();
       await expect(modes.getByRole("button", { name: label })).toHaveAttribute(
         "aria-current",
-        "page"
+        "page",
       );
     }
   });
@@ -60,13 +60,11 @@ test.describe("アプリシェル", () => {
     await page.reload();
     await expect(page.getByRole("separator", { name: "左カラムの幅" })).toHaveAttribute(
       "aria-valuenow",
-      expected
+      expected,
     );
   });
 
-  test("カラム幅はキーボードでも動く（ポインタを持たない利用者の経路）", async ({
-    page,
-  }) => {
+  test("カラム幅はキーボードでも動く（ポインタを持たない利用者の経路）", async ({ page }) => {
     await page.goto("/");
     const handle = page.getByRole("separator", { name: "左カラムの幅" });
     // 前提条件: 既定幅で出ている（columns.ts の COLUMN_SPECS.folder.default）
@@ -97,11 +95,11 @@ test.describe("アプリシェル", () => {
     await page.goto("/");
     await expect(page.getByRole("separator", { name: "左カラムの幅" })).toHaveAttribute(
       "aria-valuenow",
-      String(COLUMN_SPECS.folder.min)
+      String(COLUMN_SPECS.folder.min),
     );
     await expect(page.getByRole("separator", { name: "右パネルの幅" })).toHaveAttribute(
       "aria-valuenow",
-      String(COLUMN_SPECS.convert.default)
+      String(COLUMN_SPECS.convert.default),
     );
   });
 
@@ -114,10 +112,10 @@ test.describe("アプリシェル", () => {
 
     // 前提条件: 同じ値を現行のキーに入れれば 300 で出る。これが無いと、
     // v1 を読まないのではなく folder:300 がそもそも反映されない場合も緑になる
-    await page.addInitScript(
-      ([key, value]) => localStorage.setItem(key, value),
-      [WIDTHS_STORAGE_KEY, seed] as const
-    );
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [
+      WIDTHS_STORAGE_KEY,
+      seed,
+    ] as const);
     await page.goto("/");
     await expect(left()).toHaveAttribute("aria-valuenow", String(seeded));
 
@@ -131,7 +129,7 @@ test.describe("アプリシェル", () => {
     await fresh.goto("/");
     await expect(fresh.getByRole("separator", { name: "左カラムの幅" })).toHaveAttribute(
       "aria-valuenow",
-      String(FOLDER)
+      String(FOLDER),
     );
   });
 
@@ -160,7 +158,9 @@ test.describe("アプリシェル", () => {
     await expect(page.getByRole("button", { name: "0 枚を変換" })).toHaveCount(1);
     const reason = page.getByText("写真を選ぶと変換できます");
     await expect(reason).toHaveCount(1);
-    await expect(page.locator('[data-region="right"]').getByText("写真を選ぶと変換できます")).toHaveCount(1);
+    await expect(
+      page.locator('[data-region="right"]').getByText("写真を選ぶと変換できます"),
+    ).toHaveCount(1);
     await expect(page.getByRole("separator", { name: "右パネルの幅" })).toBeVisible();
 
     await page.getByRole("button", { name: "右パネルを畳む" }).click();
@@ -169,13 +169,15 @@ test.describe("アプリシェル", () => {
     await expect(page.getByRole("separator", { name: "右パネルの幅" })).toHaveCount(0);
     // 開くボタンはトップバー（パネルの外）にあるので残る
     await expect(
-      page.locator('[data-region="topbar"]').getByRole("button", { name: "右パネルを開く" })
+      page.locator('[data-region="topbar"]').getByRole("button", { name: "右パネルを開く" }),
     ).toBeVisible();
     // 主導線もヘッダーへ移る。理由の行も主ボタンの脇に残る（パネルの中ではなく、ヘッダーに）
     await expect(page.getByRole("button", { name: "0 枚を変換" })).toHaveCount(1);
     await expect(reason).toBeVisible();
     await expect(reason).toHaveCount(1);
-    await expect(page.locator('[data-region="right"]').getByText("写真を選ぶと変換できます")).toHaveCount(0);
+    await expect(
+      page.locator('[data-region="right"]').getByText("写真を選ぶと変換できます"),
+    ).toHaveCount(0);
 
     await page.getByRole("button", { name: "右パネルを開く" }).click();
     await expect(page.getByRole("separator", { name: "右パネルの幅" })).toBeVisible();
@@ -195,7 +197,7 @@ test.describe("アプリシェル", () => {
       await modes.getByRole("button", { name: label }).click();
       await expect(modes.getByRole("button", { name: label })).toHaveAttribute(
         "aria-current",
-        "page"
+        "page",
       );
       await expect(right, `${label}: 右パネルが出る`).toHaveCount(1);
       await expect(topbar.getByRole("button", { name: /^右パネルを(畳む|開く)$/ })).toHaveCount(0);
@@ -212,7 +214,7 @@ test.describe("アプリシェル", () => {
     await page.getByRole("button", { name: "右パネルを開く" }).click();
     await expect(page.getByRole("separator", { name: "右パネルの幅" })).toHaveAttribute(
       "aria-valuenow",
-      String(COLUMN_SPECS.convert.default)
+      String(COLUMN_SPECS.convert.default),
     );
   });
 

@@ -1,0 +1,10 @@
+# 自動生成物。gui/src/types.rs の mod contract が生成し、同じ中身かをテストで比べるので整形しない
+src/lib/dto.contract.ts
+# 計測が書き出す基準値
+e2e/scroll-baseline.json
+dist/
+node_modules/
+test-results/
+playwright-report/
+e2e/__screenshots__/
+bun.lock

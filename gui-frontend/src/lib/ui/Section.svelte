@@ -2,7 +2,12 @@
   import type { Snippet } from "svelte";
   import { readStorage, writeStorage } from "../shell/storage";
   import Icon from "./Icon.svelte";
-  import { SECTION_DEFAULT_OPEN, parseSectionOpen, sectionStorageKey, type SectionId } from "./sectionState";
+  import {
+    SECTION_DEFAULT_OPEN,
+    parseSectionOpen,
+    sectionStorageKey,
+    type SectionId,
+  } from "./sectionState";
 
   interface Props {
     id: SectionId;
@@ -28,7 +33,13 @@
 <section class="section">
   <div class="head">
     <h3>
-      <button type="button" class="toggle state-layer" aria-expanded={open} aria-controls={bodyId} onclick={toggle}>
+      <button
+        type="button"
+        class="toggle state-layer"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        onclick={toggle}
+      >
         <Icon name={open ? "chevron-down" : "chevron-right"} size={16} />
         <span>{title}</span>
       </button>

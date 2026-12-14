@@ -9,10 +9,7 @@
 import { describe, expect, test } from "bun:test";
 import { RequestQueue, type ThumbnailRequest } from "./requestQueue";
 
-function req(
-  index: number,
-  kind: ThumbnailRequest["kind"] = "discardable"
-): ThumbnailRequest {
+function req(index: number, kind: ThumbnailRequest["kind"] = "discardable"): ThumbnailRequest {
   return { key: `p${index}:200`, path: `/photos/${index}.jpg`, size: 200, kind, index };
 }
 

@@ -21,7 +21,11 @@ export type ColorScheme = ColorSchemePayload;
  * 既定がダークなので、そこから 1 回押した先が「ライト」になる順にしてある。
  * `system` を先頭に置くと、OS がダークの利用者には押しても見た目が変わらない。
  */
-export const THEME_PREFERENCES = ["dark", "light", "system"] as const satisfies readonly ThemePreference[];
+export const THEME_PREFERENCES = [
+  "dark",
+  "light",
+  "system",
+] as const satisfies readonly ThemePreference[];
 
 export const THEME_LABELS: Record<ThemePreference, string> = {
   system: "システム",

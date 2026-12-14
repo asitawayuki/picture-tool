@@ -18,7 +18,7 @@ export async function measureScroll(
   page: Page,
   selector: string,
   durationMs = 6000,
-  axis: "y" | "x" = "y"
+  axis: "y" | "x" = "y",
 ): Promise<ScrollSample> {
   return page.evaluate(
     async ({ selector, durationMs, axis }) => {
@@ -59,7 +59,7 @@ export async function measureScroll(
       const janky = samples.filter((v) => v > 32).length;
       return { p95, jankRatio: janky / samples.length, frames: samples.length };
     },
-    { selector, durationMs, axis }
+    { selector, durationMs, axis },
   );
 }
 
@@ -81,7 +81,7 @@ export async function measureKeyHold(
   selector: string,
   key: string,
   intervalMs = 33,
-  durationMs = 6000
+  durationMs = 6000,
 ): Promise<ScrollSample> {
   return page.evaluate(
     async ({ selector, key, intervalMs, durationMs }) => {
@@ -114,6 +114,6 @@ export async function measureKeyHold(
       const janky = samples.filter((v) => v > 32).length;
       return { p95, jankRatio: janky / samples.length, frames: samples.length };
     },
-    { selector, key, intervalMs, durationMs }
+    { selector, key, intervalMs, durationMs },
   );
 }

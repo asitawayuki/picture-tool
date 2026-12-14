@@ -31,9 +31,12 @@ export function createThumbnailQueue(): ThumbnailQueue {
   const values = new SvelteMap<string, string>();
   const budget = new LruBudget(CACHE_BYTE_LIMIT);
   const queue = new RequestQueue();
+  // 下の 2 つは画面に出さない内部の記録なので、リアクティブにしない
   /** 同一キーの失敗を繰り返し再要求しないための記録 */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
   const failed = new Set<string>();
   /** 処理中のキー。範囲外の破棄はここには効かない（spec §4-2） */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
   const inFlight = new Set<string>();
 
   let active = 0;

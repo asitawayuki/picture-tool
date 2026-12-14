@@ -37,9 +37,7 @@
   let favoriteNodes = $state<TreeNode[]>([]);
 
   function buildFavoriteNodes(paths: string[]): TreeNode[] {
-    return paths.map((path) =>
-      makeNode({ name: getFolderName(path), path })
-    );
+    return paths.map((path) => makeNode({ name: getFolderName(path), path }));
   }
 
   async function initFavorites() {
@@ -66,9 +64,7 @@
   async function loadRoots() {
     try {
       const drives = await listDrives();
-      roots = drives.map((drive) =>
-        makeNode({ name: drive, path: drive })
-      );
+      roots = drives.map((drive) => makeNode({ name: drive, path: drive }));
       if (roots.length > 0) {
         await expandNode(roots[0]);
       }
@@ -125,6 +121,8 @@
   {#if favorites.length > 0}
     <div class="section-header"><Icon name="star" size={14} />お気に入り</div>
     <div class="favorites">
+      <!-- 一覧は読み直しで丸ごと差し替わるので、鍵で行を使い回す必要が無い -->
+      <!-- eslint-disable-next-line svelte/require-each-key -->
       {#each favoriteNodes as node}
         {@render treeNode(node, 0)}
       {/each}
@@ -133,6 +131,7 @@
 
   <div class="section-header"><Icon name="save" size={14} />ドライブ</div>
   <div class="tree-content">
+    <!-- eslint-disable-next-line svelte/require-each-key -->
     {#each roots as node}
       {@render treeNode(node, 0)}
     {/each}

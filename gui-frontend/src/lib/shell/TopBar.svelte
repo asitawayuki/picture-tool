@@ -13,8 +13,7 @@
     onToggleRight: () => void;
   }
 
-  let { mode, onModeChange, theme, onThemeCycle, rightCollapsed, onToggleRight }: Props =
-    $props();
+  let { mode, onModeChange, theme, onThemeCycle, rightCollapsed, onToggleRight }: Props = $props();
 </script>
 
 <!-- data-region は Tab 順の検査（spec §7-3）の目印。AppShell の 3 カラムと対になる。

@@ -31,7 +31,7 @@ export function focusTrap(node: HTMLElement, initialSelector?: string) {
     return Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
       // display:none の要素を除く（offsetParent は position:fixed で null になるため
       // getClientRects で判定する）
-      (el) => el.getClientRects().length > 0
+      (el) => el.getClientRects().length > 0,
     );
   }
 
@@ -62,9 +62,7 @@ export function focusTrap(node: HTMLElement, initialSelector?: string) {
 
   // 既定は node 自身にフォーカスする。最初のボタンに当てると Space / Enter が
   // ダイアログ側のキーハンドラーとボタン既定動作の両方を発火させてしまう。
-  const initial = initialSelector
-    ? node.querySelector<HTMLElement>(initialSelector)
-    : null;
+  const initial = initialSelector ? node.querySelector<HTMLElement>(initialSelector) : null;
   (initial ?? node).focus();
 
   return {

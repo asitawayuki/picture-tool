@@ -99,10 +99,21 @@
     <div class="row">
       <IconButton label="閉じる" icon="close" />
       <IconButton variant="filled" label="削除" icon="delete" />
-      <IconButton label="切替" icon="star" toggle pressed={toggled}
-        onclick={() => (toggled = !toggled)} />
-      <IconButton variant="filled" label="切替（塗り）" icon="star" toggle pressed={toggled}
-        onclick={() => (toggled = !toggled)} />
+      <IconButton
+        label="切替"
+        icon="star"
+        toggle
+        pressed={toggled}
+        onclick={() => (toggled = !toggled)}
+      />
+      <IconButton
+        variant="filled"
+        label="切替（塗り）"
+        icon="star"
+        toggle
+        pressed={toggled}
+        onclick={() => (toggled = !toggled)}
+      />
       <IconButton label="無効" icon="close" disabled />
       <IconButton label="無効（オン）" icon="star" toggle pressed disabled />
       <IconButton variant="filled" label="無効（塗り）" icon="star" disabled />
@@ -112,7 +123,10 @@
       {#if removableShown}
         <IconButton label="消せるボタン" icon="edit" />
       {/if}
-      <IconButton label="とても長いユーザー定義のプリセット名_とても長いユーザー定義のプリセット名_とても長いユーザー定義のプリセット名 を削除" icon="delete" />
+      <IconButton
+        label="とても長いユーザー定義のプリセット名_とても長いユーザー定義のプリセット名_とても長いユーザー定義のプリセット名 を削除"
+        icon="delete"
+      />
       <button type="button" data-testid="remove-anchor" onclick={() => (removableShown = false)}>
         上のボタンを消す
       </button>
@@ -158,10 +172,16 @@
     <h2>TextField</h2>
     <div class="row grid">
       <TextField bind:value={text} label="タイトル" placeholder="未設定" />
-      <TextField bind:value={numeric} label="出力幅の上限" type="number" suffix="px"
-        min={4} max={20000}
+      <TextField
+        bind:value={numeric}
+        label="出力幅の上限"
+        type="number"
+        suffix="px"
+        min={4}
+        max={20000}
         normalize={(v) => (v === null ? null : Math.floor(Math.min(Math.max(v, 4), 20000) / 4) * 4)}
-        hint="4 の倍数へ切り捨てる" />
+        hint="4 の倍数へ切り捨てる"
+      />
       <TextField bind:value={text} label="エラー状態" error="値が範囲外です" />
       <TextField bind:value={text} label="無効" disabled />
       <TextField bind:value={comment} label="コメント" multiline rows={4} />
@@ -188,29 +208,61 @@
   <section class="specimen" data-specimen="Select">
     <h2>Select</h2>
     <div class="row grid">
-      <Select bind:value={font} label="フォント"
-        options={[{ value: "", label: "同梱フォント" }, { value: "/a.ttf", label: "Noto Sans JP" }]} />
-      <Select bind:value={font} label="無効" disabled
-        options={[{ value: "", label: "同梱フォント" }]} />
+      <Select
+        bind:value={font}
+        label="フォント"
+        options={[
+          { value: "", label: "同梱フォント" },
+          { value: "/a.ttf", label: "Noto Sans JP" },
+        ]}
+      />
+      <Select
+        bind:value={font}
+        label="無効"
+        disabled
+        options={[{ value: "", label: "同梱フォント" }]}
+      />
     </div>
   </section>
 
   <section class="specimen" data-specimen="SegmentedButton">
     <h2>SegmentedButton</h2>
     <div class="row grid">
-      <SegmentedButton bind:value={selected} label="変換モード"
+      <SegmentedButton
+        bind:value={selected}
+        label="変換モード"
         options={[
           { value: "crop", label: "Crop" },
           { value: "pad", label: "Pad" },
           { value: "quality", label: "Quality" },
-        ]} />
-      <SegmentedButton bind:value={bg} label="背景色"
-        options={[{ value: "white", label: "白" }, { value: "black", label: "黒" }]} />
+        ]}
+      />
+      <SegmentedButton
+        bind:value={bg}
+        label="背景色"
+        options={[
+          { value: "white", label: "白" },
+          { value: "black", label: "黒" },
+        ]}
+      />
       <!-- 選択肢ごとの無効（グリッドのヘッダーの `1 枚`）と、グループ全体の無効 -->
-      <SegmentedButton bind:value={view} label="表示（1 枚が無効）"
-        options={[{ value: "grid", label: "一覧" }, { value: "loupe", label: "1 枚", disabled: true }]} />
-      <SegmentedButton bind:value={viewOff} label="表示（全体が無効）" disabled
-        options={[{ value: "grid", label: "一覧" }, { value: "loupe", label: "1 枚" }]} />
+      <SegmentedButton
+        bind:value={view}
+        label="表示（1 枚が無効）"
+        options={[
+          { value: "grid", label: "一覧" },
+          { value: "loupe", label: "1 枚", disabled: true },
+        ]}
+      />
+      <SegmentedButton
+        bind:value={viewOff}
+        label="表示（全体が無効）"
+        disabled
+        options={[
+          { value: "grid", label: "一覧" },
+          { value: "loupe", label: "1 枚" },
+        ]}
+      />
     </div>
   </section>
 

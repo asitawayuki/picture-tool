@@ -25,7 +25,7 @@ import {
 /** 日時と★を持つ 1 枚。どちらも「取れないことがある」ので既定は null にしておく */
 function image(
   name: string,
-  opts: { modified?: number | null; created?: number | null; rating?: number | null } = {}
+  opts: { modified?: number | null; created?: number | null; rating?: number | null } = {},
 ): ImageEntry {
   return {
     name,
@@ -144,10 +144,7 @@ describe("sortImages", () => {
       image("a.jpg", { modified: 1_000, created: 3_000 }),
       image("b.jpg", { modified: 3_000, created: 1_000 }),
     ];
-    expect(names(sortImages(images, { key: "created", desc: false }))).toEqual([
-      "b.jpg",
-      "a.jpg",
-    ]);
+    expect(names(sortImages(images, { key: "created", desc: false }))).toEqual(["b.jpg", "a.jpg"]);
   });
 
   // 以下 2 件は**どちらも必要**。null を数値に潰す実装は片方だけ通る ──
@@ -230,8 +227,8 @@ describe("arrangeImages", () => {
         arrangeImages(images, "sunset", ratingFilterOf("all"), {
           key: "modified",
           desc: true,
-        })
-      )
+        }),
+      ),
     ).toEqual(["sunset-a.jpg", "sunset-b.jpg"]);
   });
 });
@@ -337,7 +334,7 @@ describe("arrangeImages と★の合成", () => {
     expect(names(filterByRating(IMAGES, ratingFilterOf("only5")))).toContain("other.jpg");
 
     const shown = names(
-      arrangeImages(IMAGES, "sunset", ratingFilterOf("only5"), { key: "name", desc: false })
+      arrangeImages(IMAGES, "sunset", ratingFilterOf("only5"), { key: "name", desc: false }),
     );
     expect(shown).toEqual(["sunset-a.jpg"]);
   });

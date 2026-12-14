@@ -114,7 +114,7 @@ describe("computeVisibleRange", () => {
       const rendered = (r.lastRow - r.firstRow + 1) * metrics.rowHeight;
       expect(r.paddingTop + rendered + r.paddingBottom).toBeCloseTo(
         metrics.totalRows * metrics.rowHeight,
-        5
+        5,
       );
     }
   });
@@ -127,7 +127,7 @@ describe("computeVisibleRange", () => {
       const visibleTop = Math.min(scrollTop, (metrics.totalRows - 1) * metrics.rowHeight);
       expect(r.firstRow * metrics.rowHeight).toBeLessThanOrEqual(visibleTop);
       expect((r.lastRow + 1) * metrics.rowHeight).toBeGreaterThanOrEqual(
-        Math.min(visibleTop + 800, metrics.totalRows * metrics.rowHeight)
+        Math.min(visibleTop + 800, metrics.totalRows * metrics.rowHeight),
       );
     }
   });

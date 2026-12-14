@@ -33,9 +33,7 @@ test.describe("写真グリッド", () => {
 
     const rendered = await grid.getByRole("option").count();
     // 前提条件: 3,000 枚が読み込まれていること
-    expect(await grid.getByRole("option").first().getAttribute("aria-setsize")).toBe(
-      "3000"
-    );
+    expect(await grid.getByRole("option").first().getAttribute("aria-setsize")).toBe("3000");
     expect(rendered).toBeGreaterThan(0);
     expect(rendered).toBeLessThan(120);
   });
@@ -85,7 +83,7 @@ test.describe("写真グリッド", () => {
 
     // 列数はウィンドウ幅から決まる。1 行下は「現在 + 列数」
     const columns = await grid.evaluate(
-      (el) => getComputedStyle(el).gridTemplateColumns.split(" ").length
+      (el) => getComputedStyle(el).gridTemplateColumns.split(" ").length,
     );
     await page.keyboard.press("ArrowDown");
     expect(Number(await focusedPos())).toBe(2 + columns);
@@ -98,9 +96,7 @@ test.describe("写真グリッド", () => {
     await grid.getByRole("option").first().click();
     // 前提条件: タイル自身に DOM フォーカスがあること。
     // ここが body だと「落ちなかった」は検査になっていない
-    expect(await page.evaluate(() => document.activeElement?.getAttribute("role"))).toBe(
-      "option"
-    );
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("role"))).toBe("option");
 
     // 1 枚目が描画範囲から確実に外れるところまで飛ばす
     await scrollerOf(page).evaluate((el) => (el.scrollTop = el.scrollHeight));
@@ -111,7 +107,7 @@ test.describe("写真グリッド", () => {
           const el = document.activeElement;
           if (!el || el === document.body) return "body";
           return el.closest('[role="listbox"]') ? "grid" : "outside";
-        })
+        }),
       )
       .toBe("grid");
   });
@@ -119,15 +115,10 @@ test.describe("写真グリッド", () => {
   test("末尾までスクロールしても最後の 1 枚に到達できる", async ({ page }) => {
     const grid = page.getByRole("listbox", { name: "写真" });
     await scrollerOf(page).evaluate((el) => (el.scrollTop = el.scrollHeight));
-    await expect(grid.getByRole("option").last()).toHaveAttribute(
-      "aria-posinset",
-      "3000"
-    );
+    await expect(grid.getByRole("option").last()).toHaveAttribute("aria-posinset", "3000");
   });
 
-  test("1 枚表示のフィルムストリップが現在位置を示し、クリックで送れる", async ({
-    page,
-  }) => {
+  test("1 枚表示のフィルムストリップが現在位置を示し、クリックで送れる", async ({ page }) => {
     const grid = page.getByRole("listbox", { name: "写真" });
     await grid.getByRole("option").first().dblclick();
 
@@ -140,7 +131,7 @@ test.describe("写真グリッド", () => {
     await expect(viewer.getByText("5 / 3000")).toBeVisible();
     await expect(viewer.getByRole("button", { name: /^5 枚目/ })).toHaveAttribute(
       "aria-current",
-      "true"
+      "true",
     );
   });
 
@@ -162,9 +153,10 @@ test.describe("写真グリッド", () => {
     const viewer = loupeOf(page);
     await expect(viewer).toBeVisible();
 
-    await expect(
-      viewer.getByRole("button", { name: /^1 枚目/ }).locator("img")
-    ).toHaveAttribute("src", /^data:image\/jpeg;base64,.+/);
+    await expect(viewer.getByRole("button", { name: /^1 枚目/ }).locator("img")).toHaveAttribute(
+      "src",
+      /^data:image\/jpeg;base64,.+/,
+    );
   });
 
   test("1 枚表示は ← → で送れ、Esc で一覧へ戻る", async ({ page }) => {
@@ -189,7 +181,7 @@ test.describe("写真グリッド", () => {
       page.evaluate(() =>
         ((window as any).__stubCalls as { cmd: string; args: any }[])
           .filter((c) => c.cmd === "get_full_image")
-          .map((c) => c.args.path)
+          .map((c) => c.args.path),
       );
     const grid = page.getByRole("listbox", { name: "写真" });
     await grid.getByRole("option").first().dblclick();
@@ -203,7 +195,7 @@ test.describe("写真グリッド", () => {
     // 何も起きず、取りに行かないまま通ってしまう
     const press = () =>
       viewer.evaluate((el) =>
-        el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })),
       );
     // 前提条件: 本体へ送ったキーで実際に送られる
     await press();
@@ -243,9 +235,7 @@ test.describe("写真グリッド", () => {
     await page.mouse.move(box.x + 240, box.y + 290, { steps: 8 });
     await page.mouse.up();
 
-    await expect
-      .poll(() => image.evaluate((el) => el.style.transform))
-      .toContain("scale(");
+    await expect.poll(() => image.evaluate((el) => el.style.transform)).toContain("scale(");
 
     // ズーム中の画面をクリックすると解除される
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);

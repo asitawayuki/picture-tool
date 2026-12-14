@@ -60,8 +60,7 @@
     background: var(--md-sys-color-surface-container-highest);
     border: 2px solid var(--md-sys-color-outline);
     color: var(--md-sys-color-on-surface-variant);
-    transition: background var(--md-sys-motion-duration-short)
-      var(--md-sys-motion-easing-standard);
+    transition: background var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
   }
 
   .thumb {
@@ -73,12 +72,11 @@
     transform: translateY(-50%);
     border-radius: var(--md-sys-shape-corner-full);
     background: var(--md-sys-color-outline);
-    transition: left var(--md-sys-motion-duration-short)
-        var(--md-sys-motion-easing-standard),
+    transition:
+      left var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
       width var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
       height var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
-      background var(--md-sys-motion-duration-short)
-        var(--md-sys-motion-easing-standard);
+      background var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
   }
 
   input:checked ~ .track {

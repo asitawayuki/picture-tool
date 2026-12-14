@@ -9,7 +9,7 @@
   let { value = null, max = 100, label = "進捗" }: Props = $props();
 
   let percent = $derived(
-    value === null || max <= 0 ? 0 : Math.min(100, Math.max(0, (value / max) * 100))
+    value === null || max <= 0 ? 0 : Math.min(100, Math.max(0, (value / max) * 100)),
   );
 </script>
 
@@ -42,8 +42,7 @@
     height: 100%;
     border-radius: inherit;
     background: var(--md-sys-color-primary);
-    transition: width var(--md-sys-motion-duration-medium)
-      var(--md-sys-motion-easing-standard);
+    transition: width var(--md-sys-motion-duration-medium) var(--md-sys-motion-easing-standard);
   }
 
   .bar.indeterminate {

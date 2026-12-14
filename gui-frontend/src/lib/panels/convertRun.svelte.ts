@@ -33,7 +33,7 @@ export function createConvertRun() {
   let cancelRequested = false;
 
   let outputFolder = $state("");
-  let config = $state<ProcessingConfig>({
+  const config = $state<ProcessingConfig>({
     mode: "crop",
     bg_color: "white",
     quality: 90,
@@ -51,7 +51,7 @@ export function createConvertRun() {
 
   async function start(
     requested: ImageEntry[],
-    exifFrameConfig: ExifFrameConfig | null
+    exifFrameConfig: ExifFrameConfig | null,
   ): Promise<void> {
     if (processing || requested.length === 0 || outputFolder === "") return;
 
@@ -138,8 +138,7 @@ export function createConvertRun() {
      * 元ファイルの一括削除は取り消せないため、その場合だけ確認を挟む。
      */
     request(requested: ImageEntry[], preset: ExifFrameConfig | null): void {
-      const exifFrameConfig =
-        config.mode === "pad" && exifFrameEnabled ? preset : null;
+      const exifFrameConfig = config.mode === "pad" && exifFrameEnabled ? preset : null;
       if (config.delete_originals) {
         pending = { requested, exifFrameConfig };
         return;

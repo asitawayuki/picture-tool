@@ -18,7 +18,17 @@
     right: Snippet;
   }
 
-  let { mode, onModeChange, layout, theme, rightCollapsed, onToggleRight, left, center, right }: Props = $props();
+  let {
+    mode,
+    onModeChange,
+    layout,
+    theme,
+    rightCollapsed,
+    onToggleRight,
+    left,
+    center,
+    right,
+  }: Props = $props();
 
   /**
    * フレームモードだけ左 2 カラムが変わる（spec §3-1）。
@@ -32,7 +42,7 @@
         ? "metadata"
         : mode === "sort"
           ? "sort"
-          : "frame"
+          : "frame",
   );
 
   /**
@@ -88,74 +98,73 @@
 </script>
 
 <div class="app">
-<TopBar
-  {mode}
-  {onModeChange}
-  theme={theme.preference}
-  onThemeCycle={() => theme.cycle()}
-  {rightCollapsed}
-  {onToggleRight}
-/>
+  <TopBar
+    {mode}
+    {onModeChange}
+    theme={theme.preference}
+    onThemeCycle={() => theme.cycle()}
+    {rightCollapsed}
+    {onToggleRight}
+  />
 
-<div class="shell" bind:this={shell} class:dragging={dragging !== null}>
-
-  <!-- data-region は Tab 順の検査（spec §7-3）が「いまどの領域にフォーカスが
+  <div class="shell" bind:this={shell} class:dragging={dragging !== null}>
+    <!-- data-region は Tab 順の検査（spec §7-3）が「いまどの領域にフォーカスが
        あるか」を読むための目印。見た目には影響しない -->
-  {#if showLeft}
-  <div class="column" data-region="left" style="width: {layout.widths[leftKey]}px;">
-    {@render left()}
-  </div>
+    {#if showLeft}
+      <div class="column" data-region="left" style="width: {layout.widths[leftKey]}px;">
+        {@render left()}
+      </div>
 
-  <!--
+      <!--
     幅を変えられる separator は ARIA の window splitter であり、フォーカス可能な
     ウィジェットとして正しい。svelte の a11y 規則は separator を常に非対話として
     扱うため誤検出になる。ポインタを持たない利用者の唯一の経路なので tabindex は外せない
   -->
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-  <div
-    class="handle"
-    role="separator"
-    aria-orientation="vertical"
-    aria-label="左カラムの幅"
-    aria-valuemin={COLUMN_SPECS[leftKey].min}
-    aria-valuemax={COLUMN_SPECS[leftKey].max}
-    aria-valuenow={layout.widths[leftKey]}
-    tabindex="0"
-    onpointerdown={(e) => startDrag(e, "left")}
-    onpointermove={drag}
-    onpointerup={endDrag}
-    onpointercancel={endDrag}
-    onkeydown={(e) => nudge(e, "left")}
-  ></div>
-  {/if}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
+        class="handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="左カラムの幅"
+        aria-valuemin={COLUMN_SPECS[leftKey].min}
+        aria-valuemax={COLUMN_SPECS[leftKey].max}
+        aria-valuenow={layout.widths[leftKey]}
+        tabindex="0"
+        onpointerdown={(e) => startDrag(e, "left")}
+        onpointermove={drag}
+        onpointerup={endDrag}
+        onpointercancel={endDrag}
+        onkeydown={(e) => nudge(e, "left")}
+      ></div>
+    {/if}
 
-  <div class="center" data-region="center">
-    {@render center()}
-  </div>
-
-  {#if showRight}
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-    <div
-      class="handle"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="右パネルの幅"
-      aria-valuemin={COLUMN_SPECS[rightKey].min}
-      aria-valuemax={COLUMN_SPECS[rightKey].max}
-      aria-valuenow={layout.widths[rightKey]}
-      tabindex="0"
-      onpointerdown={(e) => startDrag(e, "right")}
-      onpointermove={drag}
-      onpointerup={endDrag}
-      onpointercancel={endDrag}
-      onkeydown={(e) => nudge(e, "right")}
-    ></div>
-
-    <div class="column right" data-region="right" style="width: {layout.widths[rightKey]}px;">
-      {@render right()}
+    <div class="center" data-region="center">
+      {@render center()}
     </div>
-  {/if}
-</div>
+
+    {#if showRight}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
+        class="handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="右パネルの幅"
+        aria-valuemin={COLUMN_SPECS[rightKey].min}
+        aria-valuemax={COLUMN_SPECS[rightKey].max}
+        aria-valuenow={layout.widths[rightKey]}
+        tabindex="0"
+        onpointerdown={(e) => startDrag(e, "right")}
+        onpointermove={drag}
+        onpointerup={endDrag}
+        onpointercancel={endDrag}
+        onkeydown={(e) => nudge(e, "right")}
+      ></div>
+
+      <div class="column right" data-region="right" style="width: {layout.widths[rightKey]}px;">
+        {@render right()}
+      </div>
+    {/if}
+  </div>
 </div>
 
 <style>
