@@ -35,7 +35,7 @@ kamadak-exif = "0.6"
 # メタデータ編集（spec 2026-08-18）。どちらも 1.0 未満で更新頻度が緩やかなため
 # バージョンを固定する。API 破壊的変更とメンテナンス停滞のリスクを見込んでのこと。
 little_exif = "=0.6.23"
-img-parts = "=0.4.1"
+img-parts = "=0.4.2"
 # XMP パケット内をプロパティ単位で差し替えるためのパーサ。
 # **0.42 と 0.37 の 2 版が core にリンクされるのは承知の上**（workspace Cargo.toml の S6-M19）:
 # 0.37 には細工した XMP での DoS（RUSTSEC-2026-0194 / 0195。deny.toml）があり、修正は 0.41 以降。
@@ -60,7 +60,7 @@ dav1d = "0.12"
 # 版を `=` で固定するのは、`cargo update` だけで丸めが変わって出力が変わりうるため。
 # **ワークスペースの別クレートが既定 feature で `yuv` を足すと、feature の統合で SIMD が
 # 黙って有効になり、画素一致のテストが AVX2 の機械で落ちる**
-yuv = { version = "=0.8.19", default-features = false }
+yuv = { version = "=0.8.21", default-features = false }
 # 10/12bit の平面を `&[u16]` として読むため（image が既に依存している版）
 bytemuck = "1"
 # AVIF の画像データと色深度を取り出すため
