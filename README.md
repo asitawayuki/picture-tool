@@ -43,7 +43,9 @@ Developer Command Prompt で開く必要はありません。meson が MSVC を�
   - 例: `winget install bloodrock.pkg-config-lite`。PATH は新しいシェルから有効になります
 - **ビルド時のネットワーク接続**（`code.videolan.org` から dav1d を取得する）
 
-環境変数 `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always` を、**ビルドのたびに**ビルドするシェルで設定します。
+内部ビルドには環境変数 `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always` が要ります。
+`make`（`make release` など）は Windows ではこれを自動で設定します。
+`cargo` を直接実行するときは、**ビルドのたびに**ビルドするシェルで設定します。
 PowerShell の例:
 
 ```powershell

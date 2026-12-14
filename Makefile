@@ -1,5 +1,12 @@
 .PHONY: build build-cli build-gui build-frontend dev test test-core lint lint-css lint-frontend deny fmt typecheck test-frontend check clean install release
 
+# Windows では libdav1d をシステムから探さず、dav1d-sys に内部ビルドさせる（README「Windows での AVIF デコーダのビルド」）。
+# .cargo/config.toml の [env] は OS で分岐できず Linux の動的リンクと両立しないので、ここで Windows のときだけ設定する。
+# シェルで別の値を設定していればそちらを優先する（?=）
+ifeq ($(OS),Windows_NT)
+export SYSTEM_DEPS_DAV1D_BUILD_INTERNAL ?= always
+endif
+
 # ローカルに固定インストールした Tauri CLI（gui-frontend の devDependency）
 TAURI := $(CURDIR)/gui-frontend/node_modules/.bin/tauri
 
