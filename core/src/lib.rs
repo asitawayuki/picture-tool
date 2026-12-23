@@ -51,6 +51,7 @@
 mod budget;
 mod color;
 mod decode;
+mod durable;
 mod encode;
 pub mod exif_frame;
 pub mod metadata;
@@ -66,6 +67,7 @@ pub use budget::{Event, EventKind, MemoryBudget, OverMemoryLimit};
 
 use anyhow::{Context, Result};
 use budget::estimate::{Work, estimate};
+use image::metadata::Orientation;
 use image::{DynamicImage, GenericImageView};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -204,15 +206,16 @@ pub fn read_exif_info(path: &Path) -> Result<ExifInfo> {
         Err(_) => return Ok(ExifInfo::default()),
     };
 
-    let get_string = |tag: exif::Tag| -> Option<String> {
-        exif_data.get_field(tag, exif::In::PRIMARY).map(|f| {
-            f.display_value()
-                .with_unit(&exif_data)
-                .to_string()
-                .trim_matches('"')
-                .trim()
-                .to_string()
-        })
+    // 固定長の欄を NUL で詰めるカメラでは、値が複数（2 つ目以降は空）になる。空白だけなら無いものとする
+    let get_text = |tag: exif::Tag| -> Option<String> {
+        let field = exif_data.get_field(tag, exif::In::PRIMARY)?;
+        let exif::Value::Ascii(parts) = &field.value else {
+            return None;
+        };
+        parts
+            .iter()
+            .map(|part| String::from_utf8_lossy(part).trim().to_string())
+            .find(|text| !text.is_empty())
     };
 
     let iso = exif_data
@@ -266,36 +269,42 @@ pub fn read_exif_info(path: &Path) -> Result<ExifInfo> {
         .filter(|_| format.exif_orientation_applies());
 
     Ok(ExifInfo {
-        camera_make: get_string(exif::Tag::Make).map(|s| s.trim().to_string()),
-        camera_model: get_string(exif::Tag::Model).map(|s| s.trim().to_string()),
-        lens_model: get_string(exif::Tag::LensModel).map(|s| s.trim().to_string()),
+        camera_make: get_text(exif::Tag::Make),
+        camera_model: get_text(exif::Tag::Model),
+        lens_model: get_text(exif::Tag::LensModel),
         focal_length,
         f_number,
         shutter_speed,
         iso,
-        date_taken: get_string(exif::Tag::DateTimeOriginal),
+        date_taken: exif_data
+            .get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY)
+            .map(|f| {
+                f.display_value()
+                    .to_string()
+                    .trim_matches('"')
+                    .trim()
+                    .to_string()
+            })
+            .filter(|text| !text.is_empty()),
         orientation,
     })
 }
 
 /// EXIF Orientation を画像に適用して「見たままの向き」に正規化する
 ///
-/// `image` 0.24 には Orientation の自動適用が無い。適用しないと以下がすべて壊れる:
+/// `image` は読み込み時に Orientation を適用しない。適用しないと以下がすべて壊れる:
 /// 縦横判定（`auto_placement` が Exif バーを誤った辺に付ける）、4:5 変換の基準、
 /// そして出力（再エンコードで元 EXIF が失われるため 90 度傾いたまま残る）。
 /// パイプラインの入口で一度だけ適用し、以降は正立した画像だけを扱う。
-pub fn apply_orientation(img: DynamicImage, orientation: Option<u16>) -> DynamicImage {
-    match orientation {
-        Some(2) => img.fliph(),
-        Some(3) => img.rotate180(),
-        Some(4) => img.flipv(),
-        Some(5) => img.rotate90().fliph(),
-        Some(6) => img.rotate90(),
-        Some(7) => img.rotate270().fliph(),
-        Some(8) => img.rotate270(),
-        // 1（無変換）、タグ無し、範囲外はそのまま
-        _ => img,
+pub fn apply_orientation(mut img: DynamicImage, orientation: Option<u16>) -> DynamicImage {
+    // タグ無し・範囲外はそのまま
+    if let Some(orientation) = orientation
+        .and_then(|value| u8::try_from(value).ok())
+        .and_then(Orientation::from_exif)
+    {
+        img.apply_orientation(orientation);
     }
+    img
 }
 
 /// EXIF Orientation 適用後の (幅, 高さ)
@@ -480,7 +489,7 @@ fn process_image_unbudgeted(
             // ここに来るのはファイルを開けない・形式を判定できない場合だけなので、
             // 黙って握りつぶさない（壊れた EXIF は下の output_exif::load が警告する）。
             warnings.push(format!(
-                "Failed to read EXIF from {}: {}",
+                "Failed to read EXIF from {}: {:#}",
                 input_path.display(),
                 e
             ));
@@ -493,12 +502,21 @@ fn process_image_unbudgeted(
         Ok(exif) => exif,
         Err(e) => {
             warnings.push(format!(
-                "Writing without EXIF: failed to read EXIF from {}: {e}",
+                "Writing without EXIF: failed to read EXIF from {}: {e:#}",
                 input_path.display()
             ));
             None
         }
     };
+
+    let complete = decode::jpeg_is_complete(input_path)
+        .with_context(|| format!("Failed to read: {}", input_path.display()))?;
+    if !complete {
+        warnings.push(format!(
+            "The JPEG data is truncated, so the missing part of the output is filled with gray: {}",
+            input_path.display()
+        ));
+    }
 
     // ICC は sRGB へ変換済み（アルファを持ったまま変換してから、下で背景色へ合成する）
     let (img, decode_warnings) = decode::open_with_warnings(input_path, header)?;
@@ -554,7 +572,7 @@ fn process_image_unbudgeted(
                     }
                     Err(e) => {
                         warnings.push(format!(
-                            "Exif frame failed, falling back to pad only: {}",
+                            "Exif frame failed, falling back to pad only: {:#}",
                             e
                         ));
                         // フレームなしの pad と同じく、キャンバスを作らずに行を都度作る経路に渡す
@@ -602,7 +620,7 @@ fn process_image_unbudgeted(
             Ok(tiff) => tiff,
             Err(e) => {
                 warnings.push(format!(
-                    "Writing without EXIF: failed to rebuild EXIF for {}: {e}",
+                    "Writing without EXIF: failed to rebuild EXIF for {}: {e:#}",
                     input_path.display()
                 ));
                 None
@@ -637,12 +655,11 @@ fn process_image_unbudgeted(
 
     // 成功時のみ元ファイルを削除
     if config.delete_originals
-        && let Err(e) = fs::remove_file(input_path)
+        && let Err(e) = delete_original(input_path, &output_path, complete)
     {
         warnings.push(format!(
-            "Failed to delete original file {}: {}",
-            input_path.display(),
-            e
+            "The original file was kept: {}: {e:#}",
+            input_path.display()
         ));
     }
 
@@ -658,6 +675,17 @@ fn process_image_unbudgeted(
         size_limit_exceeded: !encoded.within_limit,
         warnings,
     })
+}
+
+/// 変換の元を消す。出力が元の代わりにならないとき（元が途中で切れている・出力をディスクへ
+/// 書き出せない）は消さずに理由を返す
+fn delete_original(input: &Path, output: &Path, complete: bool) -> Result<()> {
+    anyhow::ensure!(complete, "its image data is truncated");
+    durable::sync_file(output)?;
+    if let Some(dir) = output.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        durable::sync_dir(dir)?;
+    }
+    fs::remove_file(input).context("Failed to delete it")
 }
 
 /// [`measure_encode`] の結果
@@ -1637,6 +1665,49 @@ mod tests {
         );
     }
 
+    /// 途中で切れた JPEG は、デコーダが残りを灰色で埋めて成功させる。元を消すと無傷の部分まで失う
+    #[test]
+    fn a_truncated_jpeg_is_converted_with_a_warning_and_never_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let input = dir.path().join("cut.jpg");
+        create_test_image(&input, 400, 500);
+        let whole = fs::read(&input).unwrap();
+        fs::write(&input, &whole[..whole.len() * 7 / 10]).unwrap();
+
+        let config = ProcessingConfig {
+            delete_originals: true,
+            ..test_config()
+        };
+        let result = process_image(&input, out.path(), &config, None, None).unwrap();
+        assert!(input.exists(), "欠けた写真の元ファイルを消した");
+        assert!(
+            result.warnings.iter().any(|w| w.contains("truncated")),
+            "欠けを伝えていない: {:?}",
+            result.warnings
+        );
+    }
+
+    /// 終端の後ろに別のデータ（MPF の 2 枚目など）が続く JPEG は、欠けていない
+    #[test]
+    fn a_jpeg_with_data_after_its_end_is_not_truncated() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let input = dir.path().join("trailing.jpg");
+        create_test_image(&input, 400, 500);
+        let mut bytes = fs::read(&input).unwrap();
+        bytes.extend_from_slice(&[0u8; 100]);
+        fs::write(&input, &bytes).unwrap();
+
+        let config = ProcessingConfig {
+            delete_originals: true,
+            ..test_config()
+        };
+        let result = process_image(&input, out.path(), &config, None, None).unwrap();
+        assert_eq!(result.warnings, Vec::<String>::new());
+        assert!(!input.exists());
+    }
+
     #[test]
     fn delete_originals_false_keeps_source() {
         let dir = tempfile::tempdir().unwrap();
@@ -2153,6 +2224,43 @@ mod tests {
 
         let info = read_exif_info(&input).unwrap();
         assert_eq!(info.orientation, Some(8));
+    }
+
+    /// 固定長の欄を NUL で詰めるカメラと、レンズ名を空で書くカメラがある
+    #[test]
+    fn nul_padded_and_blank_exif_text_is_cleaned() {
+        use exif::{Field, In, Tag, Value, experimental::Writer};
+        let ascii = |tag, parts: &[&[u8]]| Field {
+            tag,
+            ifd_num: In::PRIMARY,
+            value: Value::Ascii(parts.iter().map(|p| p.to_vec()).collect()),
+        };
+        let fields = [
+            ascii(Tag::Make, &[b"Canon", b"", b""]),
+            ascii(Tag::Model, &[b"EOS R5 "]),
+            ascii(Tag::LensModel, &[b"   "]),
+        ];
+        let mut writer = Writer::new();
+        fields.iter().for_each(|f| writer.push_field(f));
+        let mut tiff = std::io::Cursor::new(Vec::new());
+        writer.write(&mut tiff, false).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("padded.jpg");
+        create_test_image(&input, 40, 50);
+        let jpeg = fs::read(&input).unwrap();
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(tiff.get_ref());
+        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        bytes.extend_from_slice(&(app1.len() as u16 + 2).to_be_bytes());
+        bytes.extend_from_slice(&app1);
+        bytes.extend_from_slice(&jpeg[2..]);
+        fs::write(&input, bytes).unwrap();
+
+        let info = read_exif_info(&input).unwrap();
+        assert_eq!(info.camera_make.as_deref(), Some("Canon"));
+        assert_eq!(info.camera_model.as_deref(), Some("EOS R5"));
+        assert_eq!(info.lens_model, None);
     }
 
     #[test]

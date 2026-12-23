@@ -50,11 +50,13 @@ mod yuv;
 
 pub(crate) use jxl_hdr::jxl_is_hdr;
 
+use crate::metadata::header::header_bytes;
 use anyhow::{Context, Result, anyhow, ensure};
+use image::codecs::jpeg::JpegDecoder;
 use image::{ColorType, DynamicImage, ImageDecoder as _, ImageReader};
 use jxl_oxide::integration::JxlDecoder;
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read};
+use std::io::{BufRead as _, BufReader, Cursor, Read, Seek};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,16 +173,15 @@ pub(crate) fn probe(path: &Path) -> Result<Header> {
             })
         }
         Format::Other => {
-            let decoder = ImageReader::open(path)?
-                .with_guessed_format()?
-                .into_decoder()?;
-            image::Limits::default().reserve(decoder.total_bytes())?;
-            let (width, height) = decoder.dimensions();
+            let ((width, height), color) = other_header(path)?;
+            image::Limits::default().reserve(
+                u64::from(width) * u64::from(height) * u64::from(color.bytes_per_pixel()),
+            )?;
             Ok(Header {
                 format,
                 width,
                 height,
-                color: decoder.color_type(),
+                color,
                 file_len: std::fs::metadata(path)?.len(),
                 avif: None,
             })
@@ -292,11 +293,79 @@ pub(crate) fn dimensions(path: &Path, format: Format) -> Result<(u32, u32)> {
         Format::Avif => guarded(|| {
             Ok(avif::read_layout(BufReader::new(File::open(path)?))?.oriented_dimensions())
         }),
-        Format::Other => Ok(ImageReader::open(path)?
-            .with_guessed_format()?
-            .into_dimensions()?),
+        Format::Other => other_header(path).map(|(dimensions, _)| dimensions),
     }
     .with_context(|| format!("Failed to read image dimensions: {}", path.display()))
+}
+
+/// JPEG XL / AVIF 以外の、生の寸法と出力の色型
+fn other_header(path: &Path) -> Result<((u32, u32), ColorType)> {
+    if let Some(header) = jpeg_header(path) {
+        return Ok(header);
+    }
+    let decoder = ImageReader::open(path)?
+        .with_guessed_format()?
+        .into_decoder()?;
+    Ok((decoder.dimensions(), decoder.color_type()))
+}
+
+/// JPEG の寸法と色型を、SOS までだけ読んで得る。JPEG でない・形が崩れているものは `None`
+///
+/// `image` の `JpegDecoder` は、作る時点でファイルを全部読む。一覧は全ファイルに対して呼ぶので、
+/// ヘッダだけの JPEG を組み立てて渡す。Exif・XMP（APP1）と ICC・MPF（APP2）は寸法にも色型にも効かない
+fn jpeg_header(path: &Path) -> Option<((u32, u32), ColorType)> {
+    let head = header_bytes(path, |marker| !matches!(marker, 0xE1 | 0xE2)).ok()?;
+    let decoder = JpegDecoder::new(Cursor::new(head)).ok()?;
+    Some((decoder.dimensions(), decoder.color_type()))
+}
+
+/// JPEG の画素データが終端（EOI）まで揃っているか。JPEG でなければ `true`
+///
+/// `image` の JPEG デコーダは、途中で切れたファイルの残りを灰色で埋めて成功させるので、ここで見分ける。
+/// 終端の後ろに別のデータ（MPF の 2 枚目など）が続くファイルもあるため、末尾の 2 バイトでは決めない
+pub(crate) fn jpeg_is_complete(path: &Path) -> std::io::Result<bool> {
+    let mut file = BufReader::with_capacity(64 * 1024, File::open(path)?);
+    let mut soi = [0u8; 2];
+    if file.read_exact(&mut soi).is_err() || soi != [0xFF, 0xD8] {
+        return Ok(true);
+    }
+    match reaches_eoi(&mut file) {
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        other => other.map(|()| true),
+    }
+}
+
+/// SOI の後ろから EOI まで進む。先にファイルが尽きたら `UnexpectedEof`
+fn reaches_eoi<R: Read + Seek>(file: &mut BufReader<R>) -> std::io::Result<()> {
+    let mut byte = [0u8; 1];
+    loop {
+        // 次の 0xFF まで（画素データの中を飛ばす）
+        let buffered = file.fill_buf()?;
+        if buffered.is_empty() {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        let Some(at) = buffered.iter().position(|&b| b == 0xFF) else {
+            let len = buffered.len();
+            file.consume(len);
+            continue;
+        };
+        file.consume(at + 1);
+        // 0xFF のパディング（fill byte）を読み飛ばす
+        byte[0] = 0xFF;
+        while byte[0] == 0xFF {
+            file.read_exact(&mut byte)?;
+        }
+        match byte[0] {
+            0xD9 => return Ok(()),
+            // 画素データの中の 0xFF（`FF 00`）・リスタート・長さを持たないもの
+            0x00..=0xBF | 0xD0..=0xD8 => {}
+            _ => {
+                let mut len = [0u8; 2];
+                file.read_exact(&mut len)?;
+                file.seek_relative(i64::from(u16::from_be_bytes(len).saturating_sub(2)))?;
+            }
+        }
+    }
 }
 
 /// JPEG XL の Exif ボックスを `exif` クレートで読める生 TIFF として取り出す。
@@ -319,15 +388,23 @@ pub(crate) fn jxl_xmp(path: &Path) -> Result<Option<Vec<u8>>> {
 
 /// コードストリームだけを渡した jxl-oxide のデコーダ（ヘッダまで読んだ状態）
 ///
-/// 剥がした中身が素のコードストリームで始まることを確かめる。コンテナの中にコンテナを
-/// 入れられると、jxl-oxide が内側の `brob` を上限なしで展開してしまう（`jxl` モジュール冒頭）。
-///
 /// **スレッドプールは使わない（`JxlThreadPool::none()`）。** jxl-oxide は参照フレームの
 /// 描画を rayon のプールへ切り離して投げる。そこで panic すると rayon がプロセスを
 /// abort させ、`catch_unwind` が効かない。プールなしならその場で実行されるので捕まえられる。
 /// 一括変換はファイル単位で並列に動くので全体は遅くならない（1 枚だけを開くときは、
 /// 24MP の非可逆 JPEG XL で約 0.5 秒遅くなる）。
 fn jxl_decoder(path: &Path) -> Result<JxlDecoder<impl Read>> {
+    Ok(JxlDecoder::with_thread_pool(
+        bare_codestream(path)?,
+        jxl_oxide::JxlThreadPool::none(),
+    )?)
+}
+
+/// コンテナを剥がしたコードストリーム
+///
+/// 剥がした中身が素のコードストリームで始まることを確かめる。コンテナの中にコンテナを
+/// 入れられると、jxl-oxide が内側の `brob` を上限なしで展開してしまう（`jxl` モジュール冒頭）。
+fn bare_codestream(path: &Path) -> Result<impl Read> {
     let mut codestream = jxl::Codestream::new(BufReader::new(File::open(path)?))?;
     let mut signature = [0u8; 2];
     codestream.read_exact(&mut signature)?;
@@ -335,10 +412,7 @@ fn jxl_decoder(path: &Path) -> Result<JxlDecoder<impl Read>> {
         signature == JXL_CODESTREAM,
         "JPEG XL container does not hold a bare codestream"
     );
-    Ok(JxlDecoder::with_thread_pool(
-        Cursor::new(signature).chain(codestream),
-        jxl_oxide::JxlThreadPool::none(),
-    )?)
+    Ok(Cursor::new(signature).chain(codestream))
 }
 
 /// AVIF の主画像とアルファのアイテムが宣言する寸法と深度
@@ -592,5 +666,52 @@ mod tests {
             format!("{err:#}").contains("AVIF declares a size over the 512MB output limit"),
             "{err:#}"
         );
+    }
+
+    /// ヘッダだけを読む近道が使われ、全部を読むデコーダと同じ答えになること。
+    /// 近道が黙って使われなくなると、結果は同じまま一覧だけが遅くなる
+    #[test]
+    fn the_jpeg_header_shortcut_agrees_with_the_full_decoder() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "jpg") {
+                continue;
+            }
+            let Ok(full) = JpegDecoder::new(BufReader::new(File::open(&path).unwrap())) else {
+                continue;
+            };
+            seen += 1;
+            assert_eq!(
+                jpeg_header(&path),
+                Some((full.dimensions(), full.color_type())),
+                "{}",
+                path.display()
+            );
+        }
+        assert!(seen >= 2, "前提: 比べる JPEG がある（{seen} 枚）");
+    }
+
+    #[test]
+    fn a_jpeg_is_complete_only_when_the_image_data_reaches_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jpg");
+        let complete = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            jpeg_is_complete(&path).unwrap()
+        };
+        // サムネイルの EOI を含む APP1 → SOS → 画素（FF 00 とリスタートを含む）
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1, 0, 6, 0xFF, 0xD8, 0xFF, 0xD9];
+        jpeg.extend_from_slice(&[0xFF, 0xDA, 0, 3, 0, 1, 2, 0xFF, 0x00, 0xFF, 0xD0, 3]);
+        assert!(!complete(&jpeg), "サムネイルの終端を本体の終端とみなした");
+        // 2 つ目のスキャンの前の表（プログレッシブ）と、終端の前の fill byte
+        jpeg.extend_from_slice(&[0xFF, 0xC4, 0, 4, 0xFF, 0xD9, 0xFF, 0xDA, 0, 2, 5]);
+        assert!(!complete(&jpeg), "表の中身を終端とみなした");
+        jpeg.extend_from_slice(&[0xFF, 0xFF, 0xD9]);
+        assert!(complete(&jpeg));
+        jpeg.extend_from_slice(b"trailing");
+        assert!(complete(&jpeg));
+        assert!(complete(b"not a jpeg"));
     }
 }

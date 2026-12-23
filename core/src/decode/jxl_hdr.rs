@@ -1,28 +1,19 @@
 //! JPEG XL が HDR（PQ / HLG）かどうかを、ヘッダだけ読んで判定する
 //!
 //! 画素は読まない。コンテナはこちらで剥がし、jxl-oxide には素のコードストリームだけを渡す
-//! （理由は `super::jxl` と `super::jxl_decoder`）。
+//! （理由は `super::jxl` と `super::bare_codestream`）。
 
-use super::{JXL_CODESTREAM, guarded, jxl};
-use anyhow::{Result, anyhow, ensure};
+use super::{bare_codestream, guarded};
+use anyhow::{Result, anyhow};
 use jxl_oxide::JxlImage;
-use std::fs::File;
-use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 
 /// 色の記述（enum）の伝達関数が PQ / HLG なら `true`。壊れている・JPEG XL でないときは `Err`
 pub(crate) fn jxl_is_hdr(path: &Path) -> Result<bool> {
     guarded(|| {
-        let mut codestream = jxl::Codestream::new(BufReader::new(File::open(path)?))?;
-        let mut signature = [0u8; 2];
-        codestream.read_exact(&mut signature)?;
-        ensure!(
-            signature == JXL_CODESTREAM,
-            "JPEG XL container does not hold a bare codestream"
-        );
         let image = JxlImage::builder()
             .pool(jxl_oxide::JxlThreadPool::none())
-            .read(Cursor::new(signature).chain(codestream))
+            .read(bare_codestream(path)?)
             .map_err(|e| anyhow!("{e}"))?;
         Ok(image.hdr_type().is_some())
     })

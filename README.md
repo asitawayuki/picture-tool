@@ -366,7 +366,7 @@ This software is based in part on the work of the Independent JPEG Group.
 `{名前}_light.svg` / `{名前}_light.png`（SVG 優先）。
 どのメーカー名（Exif の Make タグ）でどのファイルを使うかは、
 `assets/` の1つ上（例: `~/.config/picture-tool/model_map_custom.json`）に置いた
-JSON で上書きできます。`logo_match` と `lens_brand_match` は**両方とも必須**です。
+JSON で上書きできます。`logo_match` と `lens_brand_match` は、どちらか片方だけでも構いません。
 
 ```json
 {
