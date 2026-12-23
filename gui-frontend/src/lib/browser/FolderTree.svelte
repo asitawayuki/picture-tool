@@ -1,11 +1,11 @@
 <script lang="ts">
   import Icon from "../ui/Icon.svelte";
   import { onMount } from "svelte";
-  import { listDirectory, listDrives, loadFavorites, saveFavorites } from "../api";
-  import { toast, describeError } from "../toasts.svelte";
-  import type { FolderEntry } from "../types";
+  import type { createFolderTree, TreeNode } from "./folderTree.svelte";
 
   interface Props {
+    /** 開閉とお気に入り（App が持つ） */
+    tree: ReturnType<typeof createFolderTree>;
     /**
      * いま実際に開いているフォルダー。ハイライトはここから導く（`$derived`）。
      * クリック直後にローカルの `$state` へ書くと、`onSelectFolder` がガードに
@@ -16,119 +16,40 @@
     onSelectFolder: (path: string) => void;
   }
 
-  let { currentFolder, onSelectFolder }: Props = $props();
-
-  interface TreeNode {
-    entry: FolderEntry;
-    children: TreeNode[] | null;
-    expanded: boolean;
-    loading: boolean;
-    /** 読み込みに失敗した理由。null なら失敗していない。 */
-    error: string | null;
-  }
-
-  function makeNode(entry: FolderEntry): TreeNode {
-    return { entry, children: null, expanded: false, loading: false, error: null };
-  }
-
-  let roots = $state<TreeNode[]>([]);
-  let favorites = $state<string[]>([]);
-
-  let favoriteNodes = $state<TreeNode[]>([]);
-
-  function buildFavoriteNodes(paths: string[]): TreeNode[] {
-    // 既にある行は使い回す。作り直すと、1 件の足し引きで開いていた階層が全部閉じる
-    return paths.map(
-      (path) =>
-        favoriteNodes.find((node) => node.entry.path === path) ??
-        makeNode({ name: getFolderName(path), path }),
-    );
-  }
-
-  async function initFavorites() {
-    const saved = await loadFavorites();
-    favorites = saved;
-    favoriteNodes = buildFavoriteNodes(saved);
-  }
-
-  async function toggleFavorite(path: string) {
-    const wasFavorite = favorites.includes(path);
-    const previous = favorites;
-    favorites = wasFavorite ? favorites.filter((f) => f !== path) : [...favorites, path];
-    favoriteNodes = buildFavoriteNodes(favorites);
-    try {
-      await saveFavorites(favorites);
-    } catch (e) {
-      // 保存できなかったら画面上の状態も戻す（次回起動で消える方が分かりにくい）
-      favorites = previous;
-      favoriteNodes = buildFavoriteNodes(favorites);
-      toast.error(`お気に入りを保存できませんでした: ${describeError(e)}`);
-    }
-  }
-
-  async function loadRoots() {
-    try {
-      const drives = await listDrives();
-      roots = drives.map((drive) => makeNode({ name: drive, path: drive }));
-      if (roots.length > 0) {
-        await expandNode(roots[0]);
-      }
-    } catch (e) {
-      toast.error(`ドライブ一覧を取得できませんでした: ${describeError(e)}`);
-    }
-  }
-
-  async function expandNode(node: TreeNode) {
-    if (node.children === null) {
-      node.loading = true;
-      node.error = null;
-      try {
-        const entries = await listDirectory(node.entry.path);
-        node.children = entries.map(makeNode);
-      } catch (e) {
-        // 「空のフォルダー」と見分けが付かなくなるため、失敗はノードに残して表示する
-        node.children = [];
-        node.error = describeError(e);
-        toast.error(`${node.entry.name} を開けませんでした: ${node.error}`);
-      } finally {
-        node.loading = false;
-      }
-    }
-
-    node.expanded = true;
-  }
+  let { tree, currentFolder, onSelectFolder }: Props = $props();
 
   function selectFolder(node: TreeNode) {
     // ハイライトは自分の state ではなく currentFolder（親から渡る、guarded 済みの
     // 実際の選択結果）から導く。ここで先に自分の state を動かすと、
     // onSelectFolder がガードでキャンセルされてもハイライトだけ移ってしまう
     onSelectFolder(node.entry.path);
-    // 前回失敗したノードは、もう一度押したときにやり直す。失敗しても
-    // expanded は立つので、expanded だけを見ると二度と読み直せない
-    if (node.error !== null) node.children = null;
-    if (!node.expanded || node.children === null) expandNode(node);
+    tree.open(node);
   }
 
-  function getFolderName(path: string): string {
-    const parts = path.replace(/[/\\]+$/, "").split(/[/\\]/);
-    return parts[parts.length - 1] || path;
+  /** 開閉の矢印を押したときは、フォルダーを選ばずに開閉だけする */
+  function handleClick(event: MouseEvent, node: TreeNode) {
+    if ((event.target as Element).closest(".twisty")) tree.toggle(node);
+    else selectFolder(node);
   }
 
-  onMount(() => {
-    loadRoots();
-    initFavorites().catch((e) => {
-      toast.error(`お気に入りの読み込みに失敗しました: ${describeError(e)}`);
-    });
-  });
+  /** 矢印はマウス用なので、キーボードでは → で開き ← で閉じる */
+  function handleKeydown(event: KeyboardEvent, node: TreeNode) {
+    if (event.key === "ArrowRight") tree.open(node);
+    else if (event.key === "ArrowLeft") tree.close(node);
+    else return;
+    event.preventDefault();
+  }
+
+  onMount(() => tree.init());
 </script>
 
 <div class="folder-tree">
-  {#if favorites.length > 0}
+  {#if tree.favoriteNodes.length > 0}
     <div class="section-header"><Icon name="star" size={14} />お気に入り</div>
     <div class="favorites">
       <!-- 一覧は読み直しで丸ごと差し替わるので、鍵で行を使い回す必要が無い -->
       <!-- eslint-disable-next-line svelte/require-each-key -->
-      {#each favoriteNodes as node}
+      {#each tree.favoriteNodes as node}
         {@render treeNode(node, 0)}
       {/each}
     </div>
@@ -137,22 +58,26 @@
   <div class="section-header"><Icon name="save" size={14} />ドライブ</div>
   <div class="tree-content">
     <!-- eslint-disable-next-line svelte/require-each-key -->
-    {#each roots as node}
+    {#each tree.roots as node}
       {@render treeNode(node, 0)}
     {/each}
   </div>
 </div>
 
 {#snippet treeNode(node: TreeNode, depth: number)}
-  {@const isFavorite = favorites.includes(node.entry.path)}
+  {@const isFavorite = tree.isFavorite(node.entry.path)}
   <div class="tree-row state-layer" class:selected={currentFolder === node.entry.path}>
     <button
       class="tree-item"
-      style="padding-left: {12 + depth * 16}px"
+      style="padding-left: {4 + depth * 16}px"
       aria-expanded={node.expanded}
       title={node.entry.path}
-      onclick={() => selectFolder(node)}
+      onclick={(e) => handleClick(e, node)}
+      onkeydown={(e) => handleKeydown(e, node)}
     >
+      <span class="twisty" aria-hidden="true">
+        <Icon name={node.expanded ? "chevron-down" : "chevron-right"} size={14} />
+      </span>
       <span class="icon" aria-hidden="true">
         {#if node.loading}
           <Icon name="loading" size={14} />
@@ -172,7 +97,7 @@
       class:active={isFavorite}
       aria-pressed={isFavorite}
       aria-label="{node.entry.name} を{isFavorite ? 'お気に入りから削除' : 'お気に入りに追加'}"
-      onclick={() => toggleFavorite(node.entry.path)}
+      onclick={() => tree.toggleFavorite(node.entry.path)}
     >
       <Icon name="star" size={14} filled={isFavorite} />
     </button>
@@ -246,7 +171,7 @@
     gap: var(--space-2);
     flex: 1;
     min-width: 0;
-    padding: var(--space-1) var(--space-3);
+    padding: 0 var(--space-3) 0 0;
     border: none;
     background: none;
     color: var(--md-sys-color-on-surface);
@@ -284,6 +209,15 @@
     font: var(--md-sys-typescale-body-sm);
     color: var(--md-sys-color-error);
     overflow-wrap: anywhere;
+  }
+
+  /* 押せる範囲を行の高さいっぱいに広げる。名前との間を詰めるため、gap は打ち消す */
+  .twisty {
+    flex-shrink: 0;
+    display: flex;
+    padding: var(--space-1) var(--space-1);
+    margin-right: calc(-1 * var(--space-1));
+    color: var(--md-sys-color-on-surface-variant);
   }
 
   .icon {

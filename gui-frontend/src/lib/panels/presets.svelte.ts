@@ -60,7 +60,7 @@ export function createPresetStore() {
      */
     async rename(from: string, preset: ExifFrameConfig): Promise<boolean> {
       try {
-        await savePreset(preset);
+        await savePreset(preset, from);
         if (from !== preset.name) await deletePreset(from);
         selectedName = preset.name;
         await reload();

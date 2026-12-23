@@ -82,8 +82,47 @@ test.describe("プリセット", () => {
     await expect(left(page).getByRole("img", { name: "未保存" })).toBeVisible();
     await failCommands(page, ["delete_preset"]);
     await left(page).getByRole("button", { name: "preset-2 を削除" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "削除", exact: true }).click();
     await expect(toasts(page).getByText("プリセットの削除に失敗しました")).toBeVisible();
     await expect(left(page).getByRole("img", { name: "未保存" })).toBeVisible();
+  });
+
+  test("削除は確認してから行う", async ({ page }) => {
+    const item = left(page).getByRole("button", { name: "preset-1", exact: true });
+    const dialog = page.getByRole("alertdialog", { name: "プリセットを削除します" });
+    await left(page).getByRole("button", { name: "preset-1 を削除" }).click();
+    await expect(dialog.getByText("preset-1")).toBeVisible();
+    await dialog.getByRole("button", { name: "キャンセル" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(item).toBeVisible();
+    expect(await callCount(page, "delete_preset")).toBe(0);
+
+    await left(page).getByRole("button", { name: "preset-1 を削除" }).click();
+    await dialog.getByRole("button", { name: "削除", exact: true }).click();
+    await expect(item).toHaveCount(0);
+    expect(await callCount(page, "delete_preset")).toBe(1);
+  });
+
+  test("改名では元の名前を渡し、名前の衝突で断られたら下書きを保つ", async ({ page }) => {
+    await left(page).getByRole("button", { name: "preset-2 の名前を変更" }).click();
+    const rename = page.getByRole("textbox", { name: "プリセット名" });
+    await rename.fill("preset 2");
+    await rename.press("Enter");
+    const save = page.getByRole("button", { name: "名前を変えて保存" });
+    await failCommands(page, ["save_preset"]);
+    await save.click();
+    await expect(toasts(page).getByText("プリセットの改名に失敗しました")).toBeVisible();
+    await expect(save).toBeEnabled();
+
+    await failCommands(page, []);
+    await save.click();
+    await expect(left(page).getByRole("button", { name: "preset 2", exact: true })).toBeVisible();
+    const replacing = await page.evaluate(() =>
+      ((window as any).__stubCalls as { cmd: string; args: any }[])
+        .filter((c) => c.cmd === "save_preset")
+        .map((c) => c.args.replacing),
+    );
+    expect(replacing).toEqual([null, null, "preset-2", "preset-2"]);
   });
 
   test("値を何度変えても、未保存の通知は 1 回だけ送る", async ({ page }) => {
@@ -241,4 +280,83 @@ test.describe("振り分け", () => {
     await page.evaluate(() => (window as any).__releasePlan());
     await expect(run).toBeEnabled();
   });
+});
+
+test.describe("フォルダーツリー", () => {
+  // スタブは / の下にも、どのフォルダーの下にも photos と archive を返す
+  const drives = (page: Page) => left(page).locator(".tree-content");
+  const row = (page: Page, path: string) => drives(page).locator(`button[title="${path}"]`);
+
+  test("矢印で、フォルダーを開かずに折りたたみと展開ができる", async ({ page }) => {
+    await openPhotos(page);
+    const root = row(page, "/").first();
+    await expect(root).toHaveAttribute("aria-expanded", "true");
+    const opened = await callCount(page, "list_images");
+
+    await root.locator(".twisty").click();
+    await expect(root).toHaveAttribute("aria-expanded", "false");
+    await expect(row(page, "/archive")).toHaveCount(0);
+    await root.locator(".twisty").click();
+    await expect(row(page, "/archive")).toHaveCount(1);
+    expect(await callCount(page, "list_images")).toBe(opened);
+
+    // キーボードでも同じ
+    await root.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(row(page, "/archive")).toHaveCount(0);
+    await page.keyboard.press("ArrowRight");
+    await expect(row(page, "/archive")).toHaveCount(1);
+  });
+
+  test("フレームへ行って戻っても、開閉が保たれる", async ({ page }) => {
+    await openPhotos(page);
+    await row(page, "/archive").first().locator(".twisty").click();
+    await expect(row(page, "/archive")).toHaveCount(2);
+    await mode(page, "フレーム");
+    await expect(drives(page)).toHaveCount(0);
+    await mode(page, "変換");
+    await expect(row(page, "/archive")).toHaveCount(2);
+  });
+
+  test("開いているフォルダーをもう一度押すと、選択を保ったまま読み直す", async ({ page }) => {
+    await openPhotos(page);
+    const first = grid(page).getByRole("option").first();
+    await first.click();
+    await expect(first).toHaveAttribute("aria-selected", "true");
+    const before = await callCount(page, "list_images");
+    await left(page).locator('button[title="/photos"]').first().click();
+    await expect.poll(() => callCount(page, "list_images")).toBe(before + 1);
+    await expect(first).toHaveAttribute("aria-selected", "true");
+  });
+});
+
+test("同じ名前で書き出し直した写真は、読み直すと新しいサムネイルになる", async ({ page }) => {
+  await openPhotos(page);
+  await expect(grid(page).locator("img")).toHaveCount(12);
+  const requests = (path: string) =>
+    page.evaluate(
+      (p) =>
+        ((window as any).__thumbnailRequests as { path: string }[]).filter((r) => r.path === p)
+          .length,
+      path,
+    );
+  const paths = await page.evaluate(async () => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const original = internals.invoke.bind(internals);
+    const list = await original("list_images", { path: "/photos" });
+    // 1 枚目だけ、更新日時が進んだことにする
+    internals.invoke = async (cmd: string, args: any) => {
+      const result = await original(cmd, args);
+      if (cmd !== "list_images") return result;
+      return result.map((image: any) =>
+        image.path === list[0].path ? { ...image, modified_ms: image.modified_ms + 1000 } : image,
+      );
+    };
+    return [list[0].path, list[1].path] as string[];
+  });
+  const [changed, same] = [await requests(paths[0]), await requests(paths[1])];
+  await left(page).locator('button[title="/photos"]').first().click();
+  await expect.poll(() => requests(paths[0])).toBe(changed + 1);
+  await expect(grid(page).locator("img")).toHaveCount(12);
+  expect(await requests(paths[1])).toBe(same);
 });

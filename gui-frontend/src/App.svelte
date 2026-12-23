@@ -6,6 +6,7 @@
   import { createTheme } from "./lib/shell/theme.svelte";
   import type { AppMode } from "./lib/shell/modes";
   import FolderTree from "./lib/browser/FolderTree.svelte";
+  import { createFolderTree } from "./lib/browser/folderTree.svelte";
   import PhotoGrid from "./lib/browser/PhotoGrid.svelte";
   import GridHeader from "./lib/browser/GridHeader.svelte";
   import CenterEmpty from "./lib/browser/CenterEmpty.svelte";
@@ -27,6 +28,7 @@
   import Button from "./lib/ui/Button.svelte";
   import ProgressOverlay from "./lib/ProgressOverlay.svelte";
   import DeleteOriginalsDialog from "./lib/DeleteOriginalsDialog.svelte";
+  import DeletePresetDialog from "./lib/DeletePresetDialog.svelte";
   import UnsavedChangesDialog from "./lib/UnsavedChangesDialog.svelte";
   import ResultDialog from "./lib/ResultDialog.svelte";
   import SortList from "./lib/sort/SortList.svelte";
@@ -90,6 +92,9 @@
    *  モードの移動では保留しない（下書きはモードを跨いで保たれる） */
   let pendingFrameLeave = $state<(() => void) | null>(null);
 
+  /** 削除の確認を出しているプリセット */
+  let deletingPreset = $state<string | null>(null);
+
   // 変換モード専用の選択。フォルダーを変えたらクリアする（spec §3-2）
   const selectedPaths = new SvelteSet<string>();
 
@@ -132,6 +137,7 @@
   const layout = createLayout();
   const theme = createTheme();
   const thumbnails = createThumbnailQueue();
+  const tree = createFolderTree();
   const presets = createPresetStore();
   const convert = createConvertRun();
   const sort = createSortRun();
@@ -385,6 +391,12 @@
     action?.();
   }
 
+  function handleDeletePreset() {
+    const name = deletingPreset;
+    deletingPreset = null;
+    if (name !== null) void frame.remove(name);
+  }
+
   async function loadFolder(path: string) {
     currentFolder = path;
     gridScrollTop = 0;
@@ -410,6 +422,7 @@
     try {
       const result = await listImages(path);
       if (token !== listImagesToken) return;
+      thumbnails.dropChanged(result);
       images = result;
       loadingFolder = false;
     } catch (e) {
@@ -434,6 +447,7 @@
     try {
       const result = await listImages(currentFolder);
       if (token !== listImagesToken) return;
+      thumbnails.dropChanged(result);
       images = result;
       loadingFolder = false;
       const present = new Set(result.map((img) => img.path));
@@ -458,6 +472,12 @@
   }
 
   function handleSelectFolder(path: string) {
+    // 開いているフォルダーをもう一度押したら、選択や編集を保ったまま読み直す
+    if (path === currentFolder && !loadFailed) {
+      thumbnails.resetForFolder(30);
+      void refreshFolder();
+      return;
+    }
     guarded(() => void loadFolder(path));
   }
 
@@ -661,12 +681,12 @@
         }}
         onRename={frame.rename}
         onCreate={() => frameGuarded(frame.createNew)}
-        onDelete={frame.remove}
+        onDelete={(name) => (deletingPreset = name)}
       />
     {:else if mode === "sort"}
       <!-- 振り分けは左カラムを出さない（AppShell）。ここへは来ない -->
     {:else}
-      <FolderTree {currentFolder} onSelectFolder={handleSelectFolder} />
+      <FolderTree {tree} {currentFolder} onSelectFolder={handleSelectFolder} />
     {/if}
   {/snippet}
 
@@ -829,7 +849,7 @@
           convertMode={convert.config.mode}
           onUsePad={() => (convert.config.mode = "pad")}
           onSave={() => void frame.save()}
-          onDelete={() => frame.remove(frame.editingName)}
+          onDelete={() => (deletingPreset = frame.editingName)}
         />
       {/if}
     {/if}
@@ -891,6 +911,14 @@
       convert.dismissResult();
       void refreshFolder();
     }}
+  />
+{/if}
+
+{#if deletingPreset !== null}
+  <DeletePresetDialog
+    name={deletingPreset}
+    onCancel={() => (deletingPreset = null)}
+    onConfirm={handleDeletePreset}
   />
 {/if}
 

@@ -22,6 +22,7 @@
   import { getFullImage, getExifInfo } from "../api";
   import { toast, describeError } from "../toasts.svelte";
   import Icon from "../ui/Icon.svelte";
+  import { versionOf } from "./imageVersion";
   import FilmStrip from "./FilmStrip.svelte";
   import type { RequestKind } from "./requestQueue";
   import type { ImageEntry, ExifInfo } from "../types";
@@ -118,11 +119,13 @@
    */
   const NAV_SETTLE_MS = 80;
 
-  // `image` は★の保存や一覧の読み直しで別のオブジェクトになる。パスが同じなら読み直さない
+  // `image` は★の保存や一覧の読み直しで別のオブジェクトになる。同じ写真の同じ版なら読み直さない
   const imagePath = $derived(image.path);
+  const imageVersion = $derived(versionOf(image));
 
   $effect(() => {
     const path = imagePath;
+    void imageVersion;
     const token = ++loadToken;
     // 表示は待たずに消す。前の写真が新しい写真の名前のまま残らないように
     loading = true;
