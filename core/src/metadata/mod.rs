@@ -11,7 +11,7 @@
 
 mod atomic;
 mod exif;
-mod header;
+pub(crate) mod header;
 mod jpeg;
 mod preserve;
 pub(crate) mod xmp;
@@ -281,7 +281,7 @@ fn has_jpeg_extension(path: &Path) -> bool {
 /// 手書きのセグメント走査なので、歪んだ JPEG では `Err` になる。
 /// **直接呼ばず [`read_metadata_fast`] を使うこと**（フォールバックがそこにある）。
 pub fn read_metadata_header(path: &Path) -> Result<MetadataRead> {
-    let raw = header::header_bytes(path)
+    let raw = header::header_bytes(path, header::is_app1)
         .with_context(|| format!("JPEG の先頭を読めません: {}", path.display()))?;
     read_metadata_bytes(raw, path)
 }
@@ -420,6 +420,15 @@ fn build(original: &[u8], values: &EditableMetadata) -> Result<Vec<u8>> {
         Err(_) => Metadata::new(),
     };
     exif::apply(&mut meta, values);
+    // little_exif は APP1 の長さを 16bit に切り詰めて書くので、超えると壊れた JPEG ができる
+    // （後段の検証が止めるが、理由が「画素データが変化した」などになって伝わらない）
+    let exif_len = meta.encode().context("Exif を組み立てられません")?.len();
+    if exif_len > crate::output_exif::MAX_EXIF_TIFF_LEN {
+        anyhow::bail!(
+            "Exif が大きすぎて JPEG に入らないため書き込みを中止しました（{exif_len} バイト、上限 {} バイト）。コメントを短くすると保存できることがあります",
+            crate::output_exif::MAX_EXIF_TIFF_LEN
+        );
+    }
     meta.write_to_vec(&mut buffer, FileExtension::JPEG)
         .context("Exif を書き込めません")?;
 
@@ -1238,5 +1247,19 @@ mod tests {
             values,
             "保存はされている"
         );
+    }
+
+    /// Exif は 1 つの APP1（約 64KB）に収まらないと書けない。理由をそのまま伝える
+    #[test]
+    fn a_comment_too_long_for_exif_is_refused_with_the_reason() {
+        let (_dir, path) = scratch("exif-only.jpg");
+        let before = std::fs::read(&path).unwrap();
+        let values = EditableMetadata {
+            comment: Some("あ".repeat(17_000)),
+            ..Default::default()
+        };
+        let error = format!("{:#}", write_metadata(&path, &values).unwrap_err());
+        assert!(error.contains("Exif が大きすぎ"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

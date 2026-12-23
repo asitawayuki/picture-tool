@@ -1,4 +1,5 @@
-//! JPEG の先頭（SOI〜SOS）だけを読み、**APP1 だけを写した最小の JPEG** を組み立てる。
+//! JPEG の先頭（SOI〜SOS）だけを読み、**要るセグメントだけを写した最小の JPEG** を組み立てる。
+//! メタデータの読み取りは APP1 だけ、寸法の読み取り（`decode`）は APP1・APP2 以外を写す。
 //!
 //! Exif も XMP も SOS（画素データの開始）より前の APP1 セグメントにある。
 //! ★1 つを知るためにファイル全体（5MB）を読む必要は無い ── 実測で
@@ -18,12 +19,20 @@ fn broken(reason: &'static str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, reason)
 }
 
-/// 先頭だけを読んだ最小の JPEG を返す。
-pub(super) fn header_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
-    scan(&mut BufReader::with_capacity(64 * 1024, File::open(path)?))
+/// 先頭だけを読んだ最小の JPEG を返す。写すのは、マーカーが `keep` を満たすセグメントと SOS のヘッダ
+pub(crate) fn header_bytes(path: &Path, keep: fn(u8) -> bool) -> std::io::Result<Vec<u8>> {
+    scan(
+        &mut BufReader::with_capacity(64 * 1024, File::open(path)?),
+        keep,
+    )
 }
 
-fn scan<R: Read + Seek>(file: &mut BufReader<R>) -> std::io::Result<Vec<u8>> {
+/// Exif と XMP のセグメント（APP1）
+pub(super) fn is_app1(marker: u8) -> bool {
+    marker == 0xE1
+}
+
+fn scan<R: Read + Seek>(file: &mut BufReader<R>, keep: fn(u8) -> bool) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(64 * 1024);
 
     let mut soi = [0u8; 2];
@@ -76,8 +85,7 @@ fn scan<R: Read + Seek>(file: &mut BufReader<R>) -> std::io::Result<Vec<u8>> {
             break;
         }
 
-        if marker == 0xE1 {
-            // APP1 = Exif と XMP。**これだけが要る**
+        if keep(marker) {
             let mut body = vec![0u8; payload];
             file.read_exact(&mut body)?;
             out.extend_from_slice(&[0xFF, marker]);
@@ -109,7 +117,7 @@ mod tests {
     }
 
     fn run(bytes: Vec<u8>) -> std::io::Result<Vec<u8>> {
-        scan(&mut BufReader::new(Cursor::new(bytes)))
+        scan(&mut BufReader::new(Cursor::new(bytes)), is_app1)
     }
 
     #[test]

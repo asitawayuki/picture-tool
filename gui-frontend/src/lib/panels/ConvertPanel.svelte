@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Button from "../ui/Button.svelte";
   import Section from "../ui/Section.svelte";
   import BlockerLine from "./BlockerLine.svelte";
@@ -47,7 +48,7 @@
   const MAX_WIDTH_MAX = 20000;
 
   /** トグルを on にしたときに入れる値。off にしても直前の値を覚えておく */
-  let lastMaxWidth = $state(1080);
+  let lastMaxWidth = $state(untrack(() => config.max_width) ?? 1080);
 
   let maxWidthEnabled = $derived(config.max_width !== null);
 

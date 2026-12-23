@@ -76,6 +76,8 @@
         }
       } catch (e) {
         if (token !== requestToken) return;
+        // 前の絵を残すと、いまの写真・設定の見本に見える
+        src = "";
         toast.error(`プレビューの生成に失敗しました: ${describeError(e)}`);
       } finally {
         if (token === requestToken) loading = false;

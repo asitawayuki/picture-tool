@@ -269,7 +269,7 @@ picture-tool-rust/
 
 - 入力の ICC プロファイルを見て、JPEG / PNG / WebP は sRGB に変換する。出力には sRGB の ICC プロファイルを埋め込む
 - ファイル名: `{元のファイル名}_processed.jpg`（重複時は連番追加）
-- 元の画像ファイルは上書きしない（`--delete-originals`で明示的に削除）
+- 元の画像ファイルは上書きしない（`--delete-originals`で明示的に削除。途中で切れたJPEGは変換に失敗し、元は残る）
 - 読み込み失敗した画像はスキップして継続
 - JPEG XL / AVIF の向きは画像本体の情報（JPEG XL はコードストリーム、AVIF は `irot` / `imir`）に従い、Exif の Orientation は使わない
 - 既知の制限: AVIF の切り抜き（`clap`）・グリッド分割された画像・アニメーション（`avis`）には対応しない。HDR・広色域の JPEG XL / AVIF は色管理せず 8bit に落とすため、色がずれることがある
@@ -303,6 +303,7 @@ picture-tool-rust/
 |---|---|
 | `0` | 全部変換できた（画像が1枚も見つからなかった場合も `0`） |
 | `1` | **1枚でも変換できなかった**、または起動時に失敗した（入力フォルダーが無い等） |
+| `2` | 引数の指定が誤っている（必須の引数が無い、値が範囲外など。`sort` も同じ） |
 
 `--max-size` に収まらなかった枚数は失敗に数えません（変換自体はできています）。
 警告として stderr に出るだけで、終了コードは `0` のままです。
@@ -365,7 +366,7 @@ This software is based in part on the work of the Independent JPEG Group.
 `{名前}_light.svg` / `{名前}_light.png`（SVG 優先）。
 どのメーカー名（Exif の Make タグ）でどのファイルを使うかは、
 `assets/` の1つ上（例: `~/.config/picture-tool/model_map_custom.json`）に置いた
-JSON で上書きできます。`logo_match` と `lens_brand_match` は**両方とも必須**です。
+JSON で上書きできます。`logo_match` と `lens_brand_match` は、どちらか片方だけでも構いません。
 
 ```json
 {

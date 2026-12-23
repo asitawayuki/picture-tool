@@ -292,6 +292,7 @@ test.describe("フレームモード", () => {
     await expect(page.getByRole("button", { name: "preset-1", exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "preset-1 を削除" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "削除", exact: true }).click();
     await expect(page.getByRole("button", { name: "preset-1", exact: true })).toHaveCount(0);
 
     // 編集中のプリセットを消したので、下書きはディスク上に無い実体を指している。

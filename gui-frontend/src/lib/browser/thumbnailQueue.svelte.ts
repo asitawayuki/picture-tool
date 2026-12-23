@@ -1,6 +1,8 @@
 import { SvelteMap } from "svelte/reactivity";
 import { getThumbnail } from "../api";
 import { describeError, toast } from "../toasts.svelte";
+import type { ImageEntry } from "../types";
+import { versionOf } from "./imageVersion";
 import { CACHE_BYTE_LIMIT, LruBudget } from "./thumbnailCache";
 import { RequestQueue, type RequestKind } from "./requestQueue";
 
@@ -18,6 +20,8 @@ export interface ThumbnailQueue {
   request(path: string, maxDimension: number, kind?: RequestKind, index?: number): void;
   setVisibleRange(start: number, end: number): void;
   resetForFolder(primeCount: number): void;
+  /** 一覧を読んだら渡す。前に見たときから変わっている写真の絵を捨てる */
+  dropChanged(images: readonly ImageEntry[]): void;
   stats(): { bytes: number; entries: number };
 }
 
@@ -38,6 +42,10 @@ export function createThumbnailQueue(): ThumbnailQueue {
   /** 処理中のキー。範囲外の破棄はここには効かない（spec §4-2） */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   const inFlight = new Set<string>();
+
+  /** 写真ごとに最後に見た版。同じ名前で書き出し直した写真に古い絵を出さないため */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const versions = new Map<string, string>();
 
   let active = 0;
   let errorReported = false;
@@ -101,8 +109,27 @@ export function createThumbnailQueue(): ThumbnailQueue {
       queue.reset(primeCount);
       // 抑止はこのフォルダーの分で終わり。次のフォルダーでは改めて 1 件通知する
       errorReported = false;
+      // 失敗は一時的なこともある（ネットワークやクラウドのフォルダー）。開き直したらやり直す
+      failed.clear();
       // キャッシュは残す。同じフォルダーへ戻ったときに再取得しないため。
       // 溢れれば LRU が古いフォルダー分から順に落とす
+    },
+
+    dropChanged(images) {
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity
+      const changed = new Set<string>();
+      for (const image of images) {
+        const version = versionOf(image);
+        const known = versions.get(image.path);
+        if (known !== undefined && known !== version) changed.add(image.path);
+        versions.set(image.path, version);
+      }
+      if (changed.size === 0) return;
+      for (const key of [...values.keys()]) {
+        if (!changed.has(key.slice(0, key.lastIndexOf(":")))) continue;
+        values.delete(key);
+        budget.remove(key);
+      }
     },
 
     stats() {

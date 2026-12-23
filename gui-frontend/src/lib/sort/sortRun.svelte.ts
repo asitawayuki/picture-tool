@@ -36,7 +36,9 @@ export function createSortRun() {
 
   /** 実行できるか。移す写真が 1 枚も無いときは押させない。変換の実行中は
    *  このストアが知らないので `converting: false` で数え、App が上乗せして止める */
-  let canRun = $derived(sortBlocker({ registered, running, converting: false, plan }) === null);
+  let canRun = $derived(
+    sortBlocker({ registered, running, converting: false, loading, plan }) === null,
+  );
 
   async function refresh(): Promise<void> {
     const token = ++refreshToken;
@@ -61,11 +63,19 @@ export function createSortRun() {
     }
   }
 
+  /** 設定を読み書きしている間も、出ている一覧は古い。待っている応答を捨てて読み込み中にする */
+  function beginLoading() {
+    refreshToken++;
+    loading = true;
+  }
+
   /** モードを開いたとき。保存済みの登録を読み、一覧を出す */
   async function load(): Promise<void> {
+    beginLoading();
     try {
       settings = await loadSortSettings();
     } catch (e) {
+      loading = false;
       toast.error(`振り分けの設定を読めませんでした: ${describeError(e)}`);
       return;
     }
@@ -96,9 +106,6 @@ export function createSortRun() {
     },
     get result() {
       return result;
-    },
-    get canRun() {
-      return canRun;
     },
 
     /** onMount の返り値にそのまま渡せるクリーンアップを返す */
@@ -139,6 +146,7 @@ export function createSortRun() {
     /** 区切り時刻と品質を保存する。スライダーは離したときに呼ぶ */
     async saveOptions(): Promise<void> {
       if (settings === null) return;
+      beginLoading();
       try {
         settings = await saveSortOptions(settings.cutoff_hour, settings.quality);
       } catch (e) {

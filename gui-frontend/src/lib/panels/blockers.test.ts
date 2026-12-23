@@ -49,7 +49,14 @@ describe("convertBlocker（変換「N 枚を変換」）", () => {
   });
 });
 
-const metaReady = { editable: true, canWrite: true, saving: false, dirty: true };
+const metaReady = {
+  editable: true,
+  canWrite: true,
+  saving: false,
+  dirty: true,
+  loading: false,
+  loaded: true,
+};
 
 describe("metadataBlocker（情報「保存」「保存して次の写真へ」）", () => {
   test("すべて揃えば押せる", () => expect(metadataBlocker(metaReady)).toBeNull());
@@ -62,6 +69,16 @@ describe("metadataBlocker（情報「保存」「保存して次の写真へ」�
     expect(metadataBlocker({ ...metaReady, canWrite: false })).toEqual({
       message: "このフォルダーへの書き込みが未許可です",
       action: "grant",
+    }));
+  test("値を読めなかった写真は、変更があっても保存させない", () =>
+    expect(metadataBlocker({ ...metaReady, loaded: false })).toEqual({
+      message: "メタデータを読めなかったため保存できません",
+      action: null,
+    }));
+  test("読み込み中は「読めなかった」と言わない", () =>
+    expect(metadataBlocker({ ...metaReady, loaded: false, loading: true })).toEqual({
+      message: null,
+      action: null,
     }));
   test("保存中は押せないが理由の行は出さない", () =>
     expect(metadataBlocker({ ...metaReady, saving: true })).toEqual({
@@ -79,7 +96,7 @@ describe("metadataBlocker（情報「保存」「保存して次の写真へ」�
     ));
   test("未許可は保存中・変更なしより上", () =>
     expect(
-      metadataBlocker({ editable: true, canWrite: false, saving: true, dirty: false })?.action,
+      metadataBlocker({ ...metaReady, canWrite: false, saving: true, dirty: false })?.action,
     ).toBe("grant"));
   test("保存中は変更なしより上でも、どちらも理由の行は出ない", () =>
     expect(metadataBlocker({ ...metaReady, saving: true, dirty: false })?.message).toBeNull());
@@ -101,9 +118,15 @@ function keep(reason: KeepReason): SortItem {
     action: { kind: "keep", reason },
   };
 }
-const planOf = (items: SortItem[]): SortPlan => ({ inbox: "/i", root: "/r", items, warnings: [] });
+const planOf = (items: SortItem[]): SortPlan => ({ inbox: "/i", root: "/r", items });
 
-const sortReady = { registered: true, running: false, converting: false, plan: planOf([move()]) };
+const sortReady = {
+  registered: true,
+  running: false,
+  converting: false,
+  loading: false,
+  plan: planOf([move()]),
+};
 
 describe("sortBlocker（振り分け「振り分けを実行」）", () => {
   test("すべて揃えば押せる", () => expect(sortBlocker(sortReady)).toBeNull());
@@ -121,6 +144,8 @@ describe("sortBlocker（振り分け「振り分けを実行」）", () => {
     expect(sortBlocker({ ...sortReady, running: true })).toEqual({ message: null, action: null }));
   test("一覧の読み込み中・失敗（plan が null）は理由の行を出さない", () =>
     expect(sortBlocker({ ...sortReady, plan: null })).toEqual({ message: null, action: null }));
+  test("一覧を読み直している間は、前の一覧が残っていても押せない", () =>
+    expect(sortBlocker({ ...sortReady, loading: true })).toEqual({ message: null, action: null }));
   test("移す写真が 0 枚", () =>
     expect(sortBlocker({ ...sortReady, plan: planOf([]) })).toEqual({
       message: "振り分けられる写真がありません",

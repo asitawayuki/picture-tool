@@ -4,8 +4,9 @@ mod state;
 mod theme;
 mod types;
 
-use state::ProcessingState;
+use state::{ProcessingState, close_prompt};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use theme::OsColorScheme;
@@ -23,6 +24,20 @@ struct PromptGuard<'a>(&'a AtomicBool);
 impl Drop for PromptGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// 実行中の処理が止まるのを待つ上限。1 枚の処理はふつう数秒で終わる。止まらない処理のために
+/// ウィンドウを閉じられなくしない
+const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 変換・振り分けに中止を伝え、処理中の写真が終わるまで待つ
+fn stop_running_job(state: &ProcessingState) {
+    state.cancel_flag.store(true, Ordering::Relaxed);
+    state.sort_cancel.store(true, Ordering::Relaxed);
+    let started = Instant::now();
+    while state.busy.load(Ordering::SeqCst) && started.elapsed() < STOP_TIMEOUT {
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -52,11 +67,14 @@ fn main() {
                 return;
             };
             let state = window.state::<ProcessingState>();
-            if !state.unsaved.load(Ordering::SeqCst) {
+            let Some((title, message, close_label)) = close_prompt(
+                state.busy.load(Ordering::SeqCst),
+                state.unsaved.load(Ordering::SeqCst),
+            ) else {
                 return; // そのまま閉じてよい
-            }
+            };
 
-            // 未保存があるときは**常に**止めてから確認する
+            // 失うものがあるときは**常に**止めてから確認する
             api.prevent_close();
 
             // ダイアログ表示中に再度 CloseRequested が来ても二重に出さない
@@ -78,11 +96,11 @@ fn main() {
 
                 let mut builder = handle
                     .dialog()
-                    .message("保存していない変更があります。\n閉じると失われます。")
-                    .title("保存せずに終了しますか？")
+                    .message(message)
+                    .title(title)
                     .kind(MessageDialogKind::Warning)
                     .buttons(MessageDialogButtons::OkCancelCustom(
-                        "保存せずに終了".to_string(),
+                        close_label.to_string(),
                         "戻る".to_string(),
                     ));
                 let main = handle.get_webview_window("main");
@@ -92,6 +110,7 @@ fn main() {
                 let approved = builder.blocking_show();
 
                 if approved {
+                    stop_running_job(&state);
                     // **close_prompt_open より先に unsaved を落とす。** 逆順だと、
                     // この2命令の間に来た CloseRequested が
                     // 「unsaved=true / close_prompt_open=false」を見て

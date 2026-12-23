@@ -6,6 +6,7 @@
   import { createTheme } from "./lib/shell/theme.svelte";
   import type { AppMode } from "./lib/shell/modes";
   import FolderTree from "./lib/browser/FolderTree.svelte";
+  import { createFolderTree } from "./lib/browser/folderTree.svelte";
   import PhotoGrid from "./lib/browser/PhotoGrid.svelte";
   import GridHeader from "./lib/browser/GridHeader.svelte";
   import CenterEmpty from "./lib/browser/CenterEmpty.svelte";
@@ -27,6 +28,7 @@
   import Button from "./lib/ui/Button.svelte";
   import ProgressOverlay from "./lib/ProgressOverlay.svelte";
   import DeleteOriginalsDialog from "./lib/DeleteOriginalsDialog.svelte";
+  import DeletePresetDialog from "./lib/DeletePresetDialog.svelte";
   import UnsavedChangesDialog from "./lib/UnsavedChangesDialog.svelte";
   import ResultDialog from "./lib/ResultDialog.svelte";
   import SortList from "./lib/sort/SortList.svelte";
@@ -90,6 +92,9 @@
    *  モードの移動では保留しない（下書きはモードを跨いで保たれる） */
   let pendingFrameLeave = $state<(() => void) | null>(null);
 
+  /** 削除の確認を出しているプリセット */
+  let deletingPreset = $state<string | null>(null);
+
   // 変換モード専用の選択。フォルダーを変えたらクリアする（spec §3-2）
   const selectedPaths = new SvelteSet<string>();
 
@@ -120,9 +125,9 @@
    * effect の中から書かない」と同じ理由）
    */
   let viewMode = $state<"grid" | "loupe">("grid");
-  /** 1 枚表示から一覧へ戻ったときに可視範囲へ入れる写真。PhotoGrid が幅を測れてから一度だけ使う（spec §2-4） */
   /** 直近の読み込みが失敗した。次の読み込みの開始で下ろす（0 枚と言い違えない） */
   let loadFailed = $state(false);
+  /** 1 枚表示から一覧へ戻ったときに可視範囲へ入れる写真。PhotoGrid が幅を測れてから一度だけ使う（spec §2-4） */
   let pendingReveal = $state<string | null>(null);
   /** `revealPath` を呼ぶための PhotoGrid インスタンス（Step 6b） */
   let grid = $state<ReturnType<typeof PhotoGrid> | undefined>();
@@ -132,6 +137,7 @@
   const layout = createLayout();
   const theme = createTheme();
   const thumbnails = createThumbnailQueue();
+  const tree = createFolderTree();
   const presets = createPresetStore();
   const convert = createConvertRun();
   const sort = createSortRun();
@@ -189,12 +195,13 @@
     }),
   );
   let canProcess = $derived(convertBlock === null);
-  // 変換の実行中かどうかは App が渡す（sort.canRun は変換側を知らない。D-3）
+  // 変換の実行中かどうかは App が渡す（sort は変換側を知らない。D-3）
   let sortBlock = $derived(
     sortBlockerOf({
       registered: sort.registered,
       running: sort.running,
       converting: convert.processing,
+      loading: sort.loading,
       plan: sort.plan,
     }),
   );
@@ -210,6 +217,8 @@
       : metadataBlockerOf({
           editable: editingIsJpeg,
           canWrite: canWriteEditing,
+          loading: metadata.loading,
+          loaded: metadata.loaded,
           saving: metadata.saving,
           dirty: metadata.isDirty,
         }),
@@ -382,6 +391,12 @@
     action?.();
   }
 
+  function handleDeletePreset() {
+    const name = deletingPreset;
+    deletingPreset = null;
+    if (name !== null) void frame.remove(name);
+  }
+
   async function loadFolder(path: string) {
     currentFolder = path;
     gridScrollTop = 0;
@@ -407,6 +422,7 @@
     try {
       const result = await listImages(path);
       if (token !== listImagesToken) return;
+      thumbnails.dropChanged(result);
       images = result;
       loadingFolder = false;
     } catch (e) {
@@ -431,6 +447,7 @@
     try {
       const result = await listImages(currentFolder);
       if (token !== listImagesToken) return;
+      thumbnails.dropChanged(result);
       images = result;
       loadingFolder = false;
       const present = new Set(result.map((img) => img.path));
@@ -455,6 +472,12 @@
   }
 
   function handleSelectFolder(path: string) {
+    // 開いているフォルダーをもう一度押したら、選択や編集を保ったまま読み直す
+    if (path === currentFolder && !loadFailed) {
+      thumbnails.resetForFolder(30);
+      void refreshFolder();
+      return;
+    }
     guarded(() => void loadFolder(path));
   }
 
@@ -574,6 +597,13 @@
     if (canProcess) convert.request(selectedImages, presets.active);
   }
 
+  /** 振り分けは受け箱から写真を動かす。開いているフォルダーがそこなら一覧が古くなるので、
+   *  途中で失敗したときも含めて読み直す */
+  async function handleSort() {
+    await sort.run();
+    void refreshFolder();
+  }
+
   async function handleGrant() {
     if (editingFolder === "") return;
     try {
@@ -642,14 +672,21 @@
           // 編集中のプリセットの押し直しは何もしない（D-13）
           if (name !== frame.editingName) frameGuarded(() => frame.select(name));
         }}
+        onBeforeRename={(name, start) => {
+          if (name === frame.editingName) return start();
+          frameGuarded(() => {
+            frame.select(name);
+            start();
+          });
+        }}
         onRename={frame.rename}
         onCreate={() => frameGuarded(frame.createNew)}
-        onDelete={frame.remove}
+        onDelete={(name) => (deletingPreset = name)}
       />
     {:else if mode === "sort"}
       <!-- 振り分けは左カラムを出さない（AppShell）。ここへは来ない -->
     {:else}
-      <FolderTree {currentFolder} onSelectFolder={handleSelectFolder} />
+      <FolderTree {tree} {currentFolder} onSelectFolder={handleSelectFolder} />
     {/if}
   {/snippet}
 
@@ -793,7 +830,7 @@
         blocker={sortBlock}
         onOptionsChange={() => void sort.saveOptions()}
         onPickFolder={(target) => void sort.pickFolder(target)}
-        onRun={() => void sort.run()}
+        onRun={handleSort}
       />
     {:else if mode === "frame"}
       <!-- frame.draft は getter しか持たず、型も ExifFrameConfig | null なので
@@ -812,7 +849,7 @@
           convertMode={convert.config.mode}
           onUsePad={() => (convert.config.mode = "pad")}
           onSave={() => void frame.save()}
-          onDelete={() => frame.remove(frame.editingName)}
+          onDelete={() => (deletingPreset = frame.editingName)}
         />
       {/if}
     {/if}
@@ -877,6 +914,14 @@
   />
 {/if}
 
+{#if deletingPreset !== null}
+  <DeletePresetDialog
+    name={deletingPreset}
+    onCancel={() => (deletingPreset = null)}
+    onConfirm={handleDeletePreset}
+  />
+{/if}
+
 {#if pendingFrameLeave !== null}
   <UnsavedChangesDialog
     name={frame.draft?.name ?? ""}
@@ -891,7 +936,7 @@
 {#if pendingLeave !== null}
   <UnsavedChangesDialog
     name={editingImage?.name ?? ""}
-    canSave={canWriteEditing && editingIsJpeg}
+    canSave={canWriteEditing && editingIsJpeg && metadata.loaded}
     saving={metadata.saving}
     onCancel={() => (pendingLeave = null)}
     onDiscard={handleDiscardAndLeave}

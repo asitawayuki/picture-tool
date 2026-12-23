@@ -412,7 +412,6 @@ export const sortPlan: SortPlan = {
     },
   ],
   root: "/home/user/Pictures/ILCE-7RM6",
-  warnings: ["受け箱の一部を読めませんでした"],
 };
 
 /** run_sort の戻り値（承認されたとき） */

@@ -208,7 +208,6 @@ export interface SortPlan {
   inbox: string;
   root: string;
   items: SortItem[];
-  warnings: string[];
 }
 
 export interface MovedPhoto {
