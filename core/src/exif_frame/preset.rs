@@ -58,10 +58,17 @@ pub fn save_preset(presets_dir: &Path, config: &ExifFrameConfig) -> Result<()> {
 }
 
 /// プリセットを削除
+///
+/// 別の名前が同じファイルになることがある（[`sanitize_filename`]）ので、中身の名前が違えば消さない。
+/// 改名（新しい名前で保存 → 古い名前を削除）が、保存したばかりのファイルを消さないため
 pub fn delete_preset(presets_dir: &Path, name: &str) -> Result<()> {
     let filename = sanitize_filename(name);
     let path = presets_dir.join(format!("{}.json", filename));
-    if path.exists() {
+    let holds_another = fs::read_to_string(&path)
+        .ok()
+        .and_then(|data| serde_json::from_str::<ExifFrameConfig>(&data).ok())
+        .is_some_and(|config| config.name != name);
+    if path.exists() && !holds_another {
         fs::remove_file(path)?;
     }
     Ok(())
@@ -134,5 +141,31 @@ mod tests {
         let all = list_all_presets(Some(dir.path()));
         assert!(all.iter().any(|p| p.name == "default"));
         assert!(all.iter().any(|p| p.name == "my_custom"));
+    }
+
+    /// `my preset` と `my_preset` は同じファイルになる。改名は「新しい名前で保存 → 古い名前を削除」なので、
+    /// 名前だけを見て消すと、保存したばかりのプリセットが消える
+    #[test]
+    fn deleting_the_old_name_after_a_rename_keeps_the_renamed_preset() {
+        let dir = TempDir::new().unwrap();
+        let mut config = ExifFrameConfig {
+            name: "my preset".to_string(),
+            ..Default::default()
+        };
+        save_preset(dir.path(), &config).unwrap();
+        config.name = "my_preset".to_string();
+        save_preset(dir.path(), &config).unwrap();
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "前提: 2 つの名前が同じファイルになる"
+        );
+
+        delete_preset(dir.path(), "my preset").unwrap();
+        let names: Vec<_> = load_user_presets(dir.path())
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(names, ["my_preset"]);
     }
 }
