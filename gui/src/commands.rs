@@ -256,6 +256,8 @@ pub async fn process_images(
 ) -> Result<ProcessBatchResponse, String> {
     // 振り分けと同時に走らせない（spec §8）。戻り値まで持ち、どの経路で抜けても戻る
     let _busy = BusyGuard::acquire(&state.busy)?;
+    // 検証や削除の確認の後で戻すと、その間に押された中止を消してしまう
+    state.cancel_flag.store(false, Ordering::Relaxed);
     core::validate_config(&config).map_err(|e| format!("{e:#}"))?;
 
     // 出力は利用者が明示的に許可したルート配下のみ。
@@ -287,8 +289,6 @@ pub async fn process_images(
     if !output.exists() {
         fs::create_dir_all(&output).map_err(|e| e.to_string())?;
     }
-
-    state.cancel_flag.store(false, Ordering::Relaxed);
 
     let cancel_flag = Arc::clone(&state.cancel_flag);
     let batch = run_batch(
@@ -539,17 +539,36 @@ pub fn load_favorites(app_handle: tauri::AppHandle) -> Result<Vec<String>, Strin
     }
 }
 
+/// 新しく加わるものは、実在するディレクトリの実体パスにする。
+///
+/// 既に保存してある値は検証せずに通す。外付けドライブを外している間も `load_favorites` は
+/// その値を返すので、ここで弾くと別のフォルダーの追加や削除まで失敗する
+fn validate_favorites(saved: &[String], requested: &[String]) -> Result<Vec<String>, String> {
+    let mut validated: Vec<String> = Vec::with_capacity(requested.len());
+    for raw in requested {
+        let path = if saved.contains(raw) {
+            raw.clone()
+        } else {
+            security::existing_dir(raw)?.to_string_lossy().into_owned()
+        };
+        if !validated.contains(&path) {
+            validated.push(path);
+        }
+    }
+    Ok(validated)
+}
+
 #[tauri::command(async)]
 pub fn save_favorites(app_handle: tauri::AppHandle, favorites: Vec<String>) -> Result<(), String> {
-    // 保存するのは実在するディレクトリの実体パスだけ。
-    let validated: Vec<String> = favorites
-        .iter()
-        .map(|raw| security::existing_dir(raw).map(|d| d.to_string_lossy().into_owned()))
-        .collect::<Result<_, _>>()?;
-
     let store = app_handle
         .store(FAVORITES_STORE)
         .map_err(|e| e.to_string())?;
+    // 読めない保存値は「何も保存していない」と同じ扱い（全件を検証する）
+    let saved: Vec<String> = store
+        .get(FAVORITES_KEY)
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let validated = validate_favorites(&saved, &favorites)?;
     store.set(FAVORITES_KEY, serde_json::json!(validated));
     store.save().map_err(|e| e.to_string())
 }
@@ -1142,6 +1161,44 @@ mod tests {
             size_limit_exceeded: false,
             warnings: Vec::new(),
         }
+    }
+
+    // --- お気に入り ---
+
+    #[test]
+    fn a_missing_saved_favorite_does_not_block_other_changes() {
+        let dir = TempDir::new().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let added = root.join("added");
+        fs::create_dir(&added).unwrap();
+        let [gone, gone_too] = ["gone", "gone-too"].map(|n| as_str(&root.join(n)));
+        let saved = [gone.clone(), gone_too.clone()];
+
+        // 追加
+        assert_eq!(
+            validate_favorites(&saved, &[gone.clone(), gone_too.clone(), as_str(&added)]),
+            Ok(vec![gone.clone(), gone_too.clone(), as_str(&added)])
+        );
+        // 片方を外す
+        assert_eq!(
+            validate_favorites(&saved, std::slice::from_ref(&gone)),
+            Ok(vec![gone.clone()])
+        );
+        // 保存していない値は、実在しなければ今までどおり断る
+        assert!(validate_favorites(&[], &[gone]).is_err());
+    }
+
+    #[test]
+    fn a_new_favorite_is_saved_once_as_its_real_path() {
+        let dir = TempDir::new().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let real = root.join("real");
+        fs::create_dir(&real).unwrap();
+        let spelled = as_str(&real.join("..").join("real"));
+        assert_eq!(
+            validate_favorites(&[as_str(&real)], &[as_str(&real), spelled]),
+            Ok(vec![as_str(&real)])
+        );
     }
 
     // --- Exif フレームのプレビュー: 写真が変わらない限りデコードし直さない ---
