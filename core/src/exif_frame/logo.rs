@@ -46,7 +46,7 @@ fn load_svg(path: &Path, max: (u32, u32)) -> Result<DynamicImage> {
 
 fn load_svg_from_bytes(svg_data: &[u8], max: (u32, u32)) -> Result<DynamicImage> {
     let options = usvg::Options::default();
-    let tree = usvg::Tree::from_data(svg_data, &options)?;
+    let tree = usvg::Tree::from_data(svg_data, &options, &usvg::Resolvers::default())?;
 
     let orig_size = tree.size();
     let orig_w = orig_size.width();
