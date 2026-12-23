@@ -174,7 +174,8 @@ fn run(
 
     before(Stage::WriteJpeg).map_err(failed)?;
     match (source, &item.paired_jpeg_path, header) {
-        (JpegSource::Paired, Some(paired), _) => copy_verified(paired, &p.tmp_jpeg),
+        (JpegSource::Paired, Some(paired), _) => copy_verified(paired, &p.tmp_jpeg)
+            .map(|()| keep_modified(paired, &p.tmp_jpeg, warnings)),
         (JpegSource::Generate, _, Some(header)) => {
             super::jpeg::write_distribution_jpeg(&item.jxl_path, header, quality, &p.tmp_jpeg)
                 .map(|w| warnings.extend(w))
@@ -187,6 +188,7 @@ fn run(
 
     before(Stage::CopyJxl).map_err(failed)?;
     copy_verified(&item.jxl_path, &p.tmp_jxl)
+        .map(|()| keep_modified(&item.jxl_path, &p.tmp_jxl, warnings))
         .and_then(|()| sync_file(&p.tmp_jxl))
         .map_err(failed)?;
 
@@ -331,6 +333,24 @@ fn copy_verified(src: &Path, dest: &Path) -> Result<()> {
         bail!("The copy {} differs from {}", dest.display(), src.display());
     }
     Ok(())
+}
+
+/// `src` の更新日時を `dest` に写す。写真そのものには関わらないので、失敗しても警告にして続ける
+fn keep_modified(src: &Path, dest: &Path, warnings: &mut Vec<String>) {
+    // Unix では、所有者なら読み取りのハンドルで日時を変えられる（コピーは読み取り専用のことがある）。
+    // Windows の `fs::copy` は日時も写すので、することが無い
+    #[cfg(unix)]
+    if let Err(e) = fs::metadata(src)
+        .and_then(|m| m.modified())
+        .and_then(|time| File::open(dest)?.set_modified(time))
+    {
+        warnings.push(format!(
+            "Could not keep the modification time of {}: {e}",
+            src.display()
+        ));
+    }
+    #[cfg(not(unix))]
+    let _ = (src, dest, warnings);
 }
 
 fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
@@ -998,5 +1018,29 @@ mod tests {
         assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
         assert_eq!(names_in(&d.inbox), Vec::<String>::new());
         assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
+    }
+
+    /// Linux の `fs::copy` は更新日時を写さない。移した写真の日時が全部「今」になる
+    #[test]
+    fn moved_files_keep_their_modification_time() {
+        let d = dirs();
+        let item = planned(&d, "a.jxl", Some("a.jpg"));
+        let taken = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for name in ["a.jxl", "a.jpg"] {
+            let file = File::options()
+                .write(true)
+                .open(d.inbox.join(name))
+                .unwrap();
+            file.set_modified(taken).unwrap();
+        }
+        moved(run(&d, &item, false, &NoTrash, &ok));
+        for name in ["a.jxl", "jpeg/a.jpg"] {
+            let path = d.root.join(DAY).join(name);
+            assert_eq!(
+                fs::metadata(path).unwrap().modified().unwrap(),
+                taken,
+                "{name}"
+            );
+        }
     }
 }

@@ -11,6 +11,7 @@
 
 mod date;
 mod jpeg;
+mod lock;
 mod run;
 mod scan;
 mod transfer;
