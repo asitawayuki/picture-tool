@@ -489,8 +489,17 @@ fn render_exif_bar(buf_w: u32, buf_h: u32, bar: &ExifBar) -> RgbaImage {
         )
     };
 
-    // 2行まとめて縦中央
-    let total_text_h = primary_size + secondary_size + 2.0;
+    // 描く段だけをまとめて縦中央に置く。2 段目は、1 段目があればその下から始まる
+    let secondary_offset = if primary_fitted.is_empty() {
+        0.0
+    } else {
+        primary_size + 2.0
+    };
+    let total_text_h = if secondary_fitted.is_empty() {
+        primary_size
+    } else {
+        secondary_offset + secondary_size
+    };
     let text_block_y = (buf_h as f32 - total_text_h) / 2.0;
 
     if !primary_fitted.is_empty() {
@@ -511,7 +520,7 @@ fn render_exif_bar(buf_w: u32, buf_h: u32, bar: &ExifBar) -> RgbaImage {
             secondary_size,
             &secondary_fitted,
             text_start_x as i32,
-            (text_block_y + primary_size + 2.0) as i32,
+            (text_block_y + secondary_offset) as i32,
             bar.secondary_color,
         );
     }
@@ -808,5 +817,42 @@ mod tests {
             drawn,
             expected
         );
+    }
+
+    /// 片方の段しか無いときは、その 1 行がバーの縦の中央に来る。両方あるときの位置は変えない
+    #[cfg(feature = "bundled-font")]
+    #[test]
+    fn a_single_line_of_text_is_centred_in_the_bar() {
+        const BUF_H: u32 = 200;
+        let font = text::load_font(None).unwrap();
+        let span = |primary_text: &str, secondary_text: &str| {
+            let config = ExifFrameConfig::default();
+            let bar = ExifBar {
+                font: &font,
+                config: &config,
+                primary_text,
+                secondary_text,
+                primary_color: Rgba([255, 255, 255, 255]),
+                secondary_color: Rgba([170, 170, 170, 255]),
+                maker_logo: None,
+                lens_logo: None,
+                photo_short_side: 2000,
+            };
+            let buf = render_exif_bar(800, BUF_H, &bar);
+            drawn_row_span(&buf, 0..800, 0..BUF_H, Rgba([0, 0, 0, 0]))
+                .expect("前提: 文字が描かれる")
+        };
+        // 文字の上下の余白（アセント・ディセント）の分だけ、行の箱の中央からずれる
+        for (primary, secondary) in [("HHH", ""), ("", "HHH")] {
+            let (top, bottom) = span(primary, secondary);
+            let centre = (top + bottom) as f32 / 2.0;
+            assert!(
+                (centre - BUF_H as f32 / 2.0).abs() <= 8.0,
+                "{primary:?}/{secondary:?}: 中央 {centre}"
+            );
+        }
+        // 対照: 2 行なら 1 段目は中央より上、2 段目は下
+        let (top, bottom) = span("HHH", "HHH");
+        assert!(top < 80 && bottom > 120, "{top}..{bottom}");
     }
 }

@@ -228,14 +228,11 @@ pub fn read_exif_info(path: &Path) -> Result<ExifInfo> {
 
     let shutter_speed = exif_data
         .get_field(exif::Tag::ExposureTime, exif::In::PRIMARY)
-        .map(|f| {
-            let s = f.display_value().to_string();
-            if s.ends_with(" s") {
-                s.replace(" s", "s")
-            } else {
-                format!("{s}s")
-            }
-        });
+        .and_then(|f| match &f.value {
+            exif::Value::Rational(v) => v.first().copied(),
+            _ => None,
+        })
+        .and_then(shutter_text);
 
     let focal_length = exif_data
         .get_field(exif::Tag::FocalLength, exif::In::PRIMARY)
@@ -288,6 +285,21 @@ pub fn read_exif_info(path: &Path) -> Result<ExifInfo> {
             .filter(|text| !text.is_empty()),
         orientation,
     })
+}
+
+/// 露出時間（秒）を、カメラの表示に倣った文字にする。0 秒と分母 0 は値が無いものとする
+///
+/// 1/4 秒より短ければ `1/N`（端数は丸める）、それより長ければ小数 1 桁の秒。ちょうど `1/N` で
+/// 表せるもの（1/2・1/3 秒）は分数のままにする
+fn shutter_text(exif::Rational { num, denom }: exif::Rational) -> Option<String> {
+    if num == 0 || denom == 0 {
+        return None;
+    }
+    let seconds = f64::from(num) / f64::from(denom);
+    if num < denom && (seconds < 0.25 || denom % num == 0) {
+        return Some(format!("1/{}s", (1.0 / seconds).round()));
+    }
+    Some(format!("{}s", (seconds * 10.0).round() / 10.0))
 }
 
 /// EXIF Orientation を画像に適用して「見たままの向き」に正規化する
@@ -477,6 +489,15 @@ fn process_image_unbudgeted(
     exif_frame_config: Option<&exif_frame::ExifFrameConfig>,
     assets: Option<&exif_frame::ExifAssets>,
 ) -> Result<ProcessResult> {
+    // デコーダは欠けた部分を灰色で埋めて成功させる。JPEG XL / AVIF と同じく失敗にする
+    let complete = decode::jpeg_is_complete(input_path)
+        .with_context(|| format!("Failed to read: {}", input_path.display()))?;
+    anyhow::ensure!(
+        complete,
+        "The JPEG data is truncated: {}",
+        input_path.display()
+    );
+
     // core はライブラリであり stdout/stderr を持たない（GUI には届かない）。
     // 処理は続行するが利用者に伝えるべき事象はここに積み、ProcessResult で呼び出し元へ返す。
     let mut warnings = Vec::new();
@@ -508,15 +529,6 @@ fn process_image_unbudgeted(
             None
         }
     };
-
-    let complete = decode::jpeg_is_complete(input_path)
-        .with_context(|| format!("Failed to read: {}", input_path.display()))?;
-    if !complete {
-        warnings.push(format!(
-            "The JPEG data is truncated, so the missing part of the output is filled with gray: {}",
-            input_path.display()
-        ));
-    }
 
     // ICC は sRGB へ変換済み（アルファを持ったまま変換してから、下で背景色へ合成する）
     let (img, decode_warnings) = decode::open_with_warnings(input_path, header)?;
@@ -655,7 +667,7 @@ fn process_image_unbudgeted(
 
     // 成功時のみ元ファイルを削除
     if config.delete_originals
-        && let Err(e) = delete_original(input_path, &output_path, complete)
+        && let Err(e) = delete_original(input_path, &output_path)
     {
         warnings.push(format!(
             "The original file was kept: {}: {e:#}",
@@ -677,10 +689,8 @@ fn process_image_unbudgeted(
     })
 }
 
-/// 変換の元を消す。出力が元の代わりにならないとき（元が途中で切れている・出力をディスクへ
-/// 書き出せない）は消さずに理由を返す
-fn delete_original(input: &Path, output: &Path, complete: bool) -> Result<()> {
-    anyhow::ensure!(complete, "its image data is truncated");
+/// 変換の元を消す。出力をディスクへ書き出せないときは消さずに理由を返す
+fn delete_original(input: &Path, output: &Path) -> Result<()> {
     durable::sync_file(output)?;
     if let Some(dir) = output.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         durable::sync_dir(dir)?;
@@ -1665,27 +1675,28 @@ mod tests {
         );
     }
 
-    /// 途中で切れた JPEG は、デコーダが残りを灰色で埋めて成功させる。元を消すと無傷の部分まで失う
+    /// 途中で切れた JPEG は、デコーダが残りを灰色で埋めて成功させる。JPEG XL / AVIF と同じく失敗にする
     #[test]
-    fn a_truncated_jpeg_is_converted_with_a_warning_and_never_deleted() {
+    fn a_truncated_jpeg_fails_without_output_and_is_never_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let out = tempfile::tempdir().unwrap();
         let input = dir.path().join("cut.jpg");
         create_test_image(&input, 400, 500);
         let whole = fs::read(&input).unwrap();
         fs::write(&input, &whole[..whole.len() * 7 / 10]).unwrap();
+        assert!(
+            image::open(&input).is_ok(),
+            "前提: デコーダだけでは欠けに気づけない"
+        );
 
         let config = ProcessingConfig {
             delete_originals: true,
             ..test_config()
         };
-        let result = process_image(&input, out.path(), &config, None, None).unwrap();
+        let error = process_image(&input, out.path(), &config, None, None).unwrap_err();
+        assert!(format!("{error:#}").contains("truncated"), "{error:#}");
         assert!(input.exists(), "欠けた写真の元ファイルを消した");
-        assert!(
-            result.warnings.iter().any(|w| w.contains("truncated")),
-            "欠けを伝えていない: {:?}",
-            result.warnings
-        );
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
     }
 
     /// 終端の後ろに別のデータ（MPF の 2 枚目など）が続く JPEG は、欠けていない
@@ -2226,41 +2237,81 @@ mod tests {
         assert_eq!(info.orientation, Some(8));
     }
 
-    /// 固定長の欄を NUL で詰めるカメラと、レンズ名を空で書くカメラがある
-    #[test]
-    fn nul_padded_and_blank_exif_text_is_cleaned() {
-        use exif::{Field, In, Tag, Value, experimental::Writer};
-        let ascii = |tag, parts: &[&[u8]]| Field {
-            tag,
-            ifd_num: In::PRIMARY,
-            value: Value::Ascii(parts.iter().map(|p| p.to_vec()).collect()),
-        };
-        let fields = [
-            ascii(Tag::Make, &[b"Canon", b"", b""]),
-            ascii(Tag::Model, &[b"EOS R5 "]),
-            ascii(Tag::LensModel, &[b"   "]),
-        ];
-        let mut writer = Writer::new();
+    /// `fields` だけを Exif に持つ JPEG を書く
+    fn write_jpeg_with_exif(path: &Path, fields: &[exif::Field]) {
+        let mut writer = exif::experimental::Writer::new();
         fields.iter().for_each(|f| writer.push_field(f));
         let mut tiff = std::io::Cursor::new(Vec::new());
         writer.write(&mut tiff, false).unwrap();
-
-        let dir = tempfile::tempdir().unwrap();
-        let input = dir.path().join("padded.jpg");
-        create_test_image(&input, 40, 50);
-        let jpeg = fs::read(&input).unwrap();
+        create_test_image(path, 40, 50);
+        let jpeg = fs::read(path).unwrap();
         let mut app1 = b"Exif\0\0".to_vec();
         app1.extend_from_slice(tiff.get_ref());
         let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE1];
         bytes.extend_from_slice(&(app1.len() as u16 + 2).to_be_bytes());
         bytes.extend_from_slice(&app1);
         bytes.extend_from_slice(&jpeg[2..]);
-        fs::write(&input, bytes).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
 
+    /// 固定長の欄を NUL で詰めるカメラと、レンズ名を空で書くカメラがある
+    #[test]
+    fn nul_padded_and_blank_exif_text_is_cleaned() {
+        use exif::{Field, In, Tag, Value};
+        let ascii = |tag, parts: &[&[u8]]| Field {
+            tag,
+            ifd_num: In::PRIMARY,
+            value: Value::Ascii(parts.iter().map(|p| p.to_vec()).collect()),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("padded.jpg");
+        write_jpeg_with_exif(
+            &input,
+            &[
+                ascii(Tag::Make, &[b"Canon", b"", b""]),
+                ascii(Tag::Model, &[b"EOS R5 "]),
+                ascii(Tag::LensModel, &[b"   "]),
+            ],
+        );
         let info = read_exif_info(&input).unwrap();
         assert_eq!(info.camera_make.as_deref(), Some("Canon"));
         assert_eq!(info.camera_model.as_deref(), Some("EOS R5"));
         assert_eq!(info.lens_model, None);
+    }
+
+    /// シャッター速度は出力画像に焼き込む。割り切れない値の桁を垂れ流さない
+    #[test]
+    fn shutter_speed_is_written_the_way_cameras_show_it() {
+        use exif::{Field, In, Rational, Tag, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("shutter.jpg");
+        for (num, denom, expected) in [
+            (1, 250, Some("1/250s")),
+            (10, 2500, Some("1/250s")),
+            (2499, 1_000_000, Some("1/400s")),
+            (1, 4, Some("1/4s")),
+            (1, 2, Some("1/2s")),
+            (10, 35, Some("0.3s")),
+            (3, 10, Some("0.3s")),
+            (6, 10, Some("0.6s")),
+            (1, 1, Some("1s")),
+            (13, 10, Some("1.3s")),
+            (4, 3, Some("1.3s")),
+            (30, 1, Some("30s")),
+            (0, 1, None),
+            (1, 0, None),
+        ] {
+            write_jpeg_with_exif(
+                &input,
+                &[Field {
+                    tag: Tag::ExposureTime,
+                    ifd_num: In::PRIMARY,
+                    value: Value::Rational(vec![Rational { num, denom }]),
+                }],
+            );
+            let info = read_exif_info(&input).unwrap();
+            assert_eq!(info.shutter_speed.as_deref(), expected, "{num}/{denom}");
+        }
     }
 
     #[test]
