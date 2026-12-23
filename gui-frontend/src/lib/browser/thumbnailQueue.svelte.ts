@@ -101,6 +101,8 @@ export function createThumbnailQueue(): ThumbnailQueue {
       queue.reset(primeCount);
       // 抑止はこのフォルダーの分で終わり。次のフォルダーでは改めて 1 件通知する
       errorReported = false;
+      // 失敗は一時的なこともある（ネットワークやクラウドのフォルダー）。開き直したらやり直す
+      failed.clear();
       // キャッシュは残す。同じフォルダーへ戻ったときに再取得しないため。
       // 溢れれば LRU が古いフォルダー分から順に落とす
     },

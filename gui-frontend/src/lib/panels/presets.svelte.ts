@@ -74,13 +74,16 @@ export function createPresetStore() {
         return false;
       }
     },
-    async remove(name: string): Promise<void> {
+    /** 削除できたら true。失敗したのに下書きを選び直すと、未保存の編集が消える */
+    async remove(name: string): Promise<boolean> {
       try {
         await deletePreset(name);
         await reload();
         toast.success(`プリセット「${name}」を削除しました`);
+        return true;
       } catch (e) {
         toast.error(`プリセットの削除に失敗しました: ${describeError(e)}`);
+        return false;
       }
     },
   };

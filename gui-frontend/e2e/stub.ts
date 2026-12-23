@@ -409,7 +409,6 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
           inbox: sortSettings.inbox ?? "",
           root: sortSettings.root ?? "",
           items: sortPlanItems,
-          warnings: [],
         }),
         run_sort: async () => {
           if (sortRunRefused) return null;
@@ -510,6 +509,8 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
         },
         async invoke(cmd: string, args: any) {
           recordCall(cmd, args);
+          // 画面を動かした後から失敗させる口。テストが `window.__stubFail` にコマンド名を並べる
+          if ((window as any).__stubFail?.includes(cmd)) throw new Error(`stub: ${cmd} の失敗`);
           const handler = handlers[cmd];
           if (!handler) throw new Error(`stub: 未対応のコマンド ${cmd}`);
           return handler(args ?? {});

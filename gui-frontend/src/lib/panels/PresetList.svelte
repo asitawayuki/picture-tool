@@ -10,22 +10,37 @@
     /** 未保存の変更があるプリセット名。印を出す。なければ null */
     unsavedName: string | null;
     onSelect: (name: string) => void;
+    /**
+     * 改名の前に、そのプリセットを編集中にする。`onRename` は編集中の下書きの名前を変えるので、
+     * 選ばずに始めると別のプリセットの名前が変わる。選べたら（未保存の確認で断られなければ）`start` を呼ぶ
+     */
+    onBeforeRename: (name: string, start: () => void) => void;
     /** ダブルクリックと ✎ での改名。名前を変えるだけで、旧名の削除は保存時 */
     onRename: (name: string) => void;
     onCreate: () => void;
     onDelete: (name: string) => void;
   }
 
-  let { presets, editingName, unsavedName, onSelect, onRename, onCreate, onDelete }: Props =
-    $props();
+  let {
+    presets,
+    editingName,
+    unsavedName,
+    onSelect,
+    onBeforeRename,
+    onRename,
+    onCreate,
+    onDelete,
+  }: Props = $props();
 
   let renaming = $state<string | null>(null);
   let renameValue = $state("");
 
   function startRename(name: string) {
     if (name === BUNDLED_PRESET_NAME) return; // 組み込みは改名できない
-    renaming = name;
-    renameValue = name;
+    onBeforeRename(name, () => {
+      renaming = name;
+      renameValue = name;
+    });
   }
 
   /**

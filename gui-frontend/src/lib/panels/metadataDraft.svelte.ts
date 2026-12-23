@@ -22,6 +22,8 @@ export function createMetadataDraft() {
   let saved = $state<MetadataValues>(emptyValues());
   let warnings = $state<string[]>([]);
   let loading = $state(false);
+  /** いまの写真の値を読めたか。読めないまま保存すると、空の欄が「消す」としてファイルへ書かれる */
+  let loaded = $state(false);
   let saving = $state(false);
   // getter で毎回比べると、読む側の $effect が値の編集 1 文字ごとに再実行される
   // （App.svelte はそのたびに set_unsaved_state を呼んでいた）。$derived は真偽が
@@ -45,6 +47,9 @@ export function createMetadataDraft() {
     get loading() {
       return loading;
     },
+    get loaded() {
+      return loaded;
+    },
     get saving() {
       return saving;
     },
@@ -56,6 +61,7 @@ export function createMetadataDraft() {
       path = next;
       const current = ++token;
       warnings = [];
+      loaded = false;
       saved = emptyValues();
       values = emptyValues();
       if (next === null) {
@@ -69,6 +75,7 @@ export function createMetadataDraft() {
         saved = toValues(read.metadata);
         values = toValues(read.metadata);
         warnings = read.warnings;
+        loaded = true;
       } finally {
         if (current === token) loading = false;
       }
@@ -76,7 +83,7 @@ export function createMetadataDraft() {
 
     /**
      * 保存する。**戻り値は「実際に書き込んだか」**（Task 15 / 裁定 R1）。
-     * `path === null` / 保存中 / 保存中に写真が変わった、の早期 return は
+     * `path === null` / 値を読めていない / 保存中 / 保存中に写真が変わった、の早期 return は
      * すべて `false` を返す ── 呼び出し元の未保存ガードはこれを「離脱してよいか」の
      * 判断に使うので、「何もしなかった」を「保存した」と区別できないと
      * 未保存の下書きを黙って捨てて離脱してしまう。
@@ -86,7 +93,7 @@ export function createMetadataDraft() {
      * 食い違って未保存表示が消えなくなる。
      */
     async save(): Promise<boolean> {
-      if (path === null || saving) return false;
+      if (path === null || !loaded || saving) return false;
       const target = path;
       const sending = toMetadata($state.snapshot(values));
       saving = true;

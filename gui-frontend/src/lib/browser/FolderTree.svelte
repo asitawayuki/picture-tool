@@ -37,7 +37,12 @@
   let favoriteNodes = $state<TreeNode[]>([]);
 
   function buildFavoriteNodes(paths: string[]): TreeNode[] {
-    return paths.map((path) => makeNode({ name: getFolderName(path), path }));
+    // 既にある行は使い回す。作り直すと、1 件の足し引きで開いていた階層が全部閉じる
+    return paths.map(
+      (path) =>
+        favoriteNodes.find((node) => node.entry.path === path) ??
+        makeNode({ name: getFolderName(path), path }),
+    );
   }
 
   async function initFavorites() {

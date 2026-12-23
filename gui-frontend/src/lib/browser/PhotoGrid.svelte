@@ -254,7 +254,11 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    const current = focusedIndex < 0 ? null : images[focusedIndex];
+    // Space と Enter は、フォーカスの枠が見えているタイルに効かせる。写真に触る前や、
+    // 触った写真が描画範囲の外へ出た後は、枠は `focusedIndex` と別のタイルにある
+    const tile = (event.target as HTMLElement).closest<HTMLElement>("[data-index]");
+    const index = tile ? Number(tile.dataset.index) : focusedIndex;
+    const current = images[index] ?? null;
     switch (event.key) {
       case "ArrowRight":
         event.preventDefault();

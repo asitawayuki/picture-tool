@@ -77,6 +77,8 @@
 
   let fullImageData = $state<string | null>(null);
   let loading = $state(false);
+  /** フル画像を読めなかった。トーストは最初の 1 件だけなので、写真の場所にも出す */
+  let failed = $state(false);
   let exifInfo = $state<ExifInfo | null>(null);
   let imageElement: HTMLImageElement | undefined = $state();
 
@@ -116,11 +118,15 @@
    */
   const NAV_SETTLE_MS = 80;
 
+  // `image` は★の保存や一覧の読み直しで別のオブジェクトになる。パスが同じなら読み直さない
+  const imagePath = $derived(image.path);
+
   $effect(() => {
-    const path = image.path;
+    const path = imagePath;
     const token = ++loadToken;
     // 表示は待たずに消す。前の写真が新しい写真の名前のまま残らないように
     loading = true;
+    failed = false;
     fullImageData = null;
     exifInfo = null;
     const timer = setTimeout(() => {
@@ -131,7 +137,7 @@
   });
 
   $effect(() => {
-    void image.path;
+    void imagePath;
     resetZoom();
   });
 
@@ -144,6 +150,7 @@
       fullImageData = data;
     } catch (e) {
       if (token !== loadToken) return;
+      failed = true;
       // 連続ナビで壊れた画像が並ぶとトーストで埋まるため最初の1件だけ通知する
       if (!imageErrorReported) {
         imageErrorReported = true;
@@ -366,6 +373,8 @@
     >
       {#if loading}
         <div class="loading">読み込み中...</div>
+      {:else if failed}
+        <div class="loading">画像を表示できません</div>
       {:else if fullImageData}
         <!-- ズーム操作はポインタ専用の補助機能。画像そのものに手を付けず、
              前面の操作面でマウスイベントを受ける（キーボードからは Escape で解除、
