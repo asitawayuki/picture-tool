@@ -138,11 +138,15 @@ pub(crate) fn transfer(
         },
         Err(reason) => {
             // 置き換え済みの一時ファイルはもう無いので、消せないのは正常
-            for tmp in [&paths.tmp_jpeg, &paths.tmp_jxl] {
-                let _ = fs::remove_file(tmp);
-            }
+            remove_temps(&paths);
             Outcome::Kept { reason, warnings }
         }
+    }
+}
+
+fn remove_temps(p: &Paths) {
+    for tmp in [&p.tmp_jpeg, &p.tmp_jxl] {
+        let _ = fs::remove_file(tmp);
     }
 }
 
@@ -164,6 +168,8 @@ fn run(
     fs::create_dir_all(&p.jpeg_dir)
         .with_context(|| format!("Failed to create {}", p.jpeg_dir.display()))
         .map_err(failed)?;
+    // 前回の途中終了の残骸。読み取り専用だと上書きで開けないので、先に消す
+    remove_temps(p);
 
     before(Stage::WriteJpeg).map_err(failed)?;
     match (source, &item.paired_jpeg_path, header) {
@@ -314,13 +320,32 @@ fn same_name_in(dir: &Path, name: &OsStr) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// 書いた中身をディスクへ書き出す。Windows の FlushFileBuffers は書き込み権限のハンドルを要るので write で開く
+/// 書いた中身をディスクへ書き出す。
+///
+/// `fs::copy` は権限も写すので、元が読み取り専用ならコピーも読み取り専用になっている。Unix の fsync は
+/// 読み取りのハンドルで足りる。Windows の FlushFileBuffers は書き込み権限のハンドルを要るので、
+/// 読み取り専用属性を一時的に外す
 fn sync_file(path: &Path) -> Result<()> {
-    fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .and_then(|f| f.sync_all())
-        .with_context(|| format!("Failed to flush {}", path.display()))
+    #[cfg(unix)]
+    let synced = File::open(path).and_then(|f| f.sync_all());
+    #[cfg(not(unix))]
+    let synced = (|| {
+        let original = fs::metadata(path)?.permissions();
+        if original.readonly() {
+            let mut writable = original.clone();
+            writable.set_readonly(false);
+            fs::set_permissions(path, writable)?;
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.sync_all())?;
+        if original.readonly() {
+            fs::set_permissions(path, original)?;
+        }
+        Ok::<(), std::io::Error>(())
+    })();
+    synced.with_context(|| format!("Failed to flush {}", path.display()))
 }
 
 /// フォルダーの中の名前の変更（作成・rename）をディスクへ書き出す。
@@ -986,5 +1011,31 @@ mod tests {
         assert_eq!(names_in(&d.inbox), Vec::<String>::new());
         assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
         assert_photo_survives(&d, "夜景 01.jxl", &jxl);
+    }
+
+    /// 権限も写すコピーだと、一時ファイルまで読み取り専用になる
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_photo_is_moved() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dirs();
+        let item = planned(&d, "a.jxl", Some("a.jpg"));
+        let inbox = ["a.jxl", "a.jpg"].map(|n| d.inbox.join(n));
+        let [jxl, jpeg] = inbox.each_ref().map(|p| read(p));
+        for p in &inbox {
+            fs::set_permissions(p, fs::Permissions::from_mode(0o444)).unwrap();
+            // 前提: 書き込みでは開けない（root で走らせると開けてしまい、検査にならない）
+            assert!(fs::OpenOptions::new().write(true).open(p).is_err());
+        }
+        // 前回の途中終了で、読み取り専用の一時ファイルが残っている
+        let stale = d.root.join(DAY).join(".a.jxl.picture-tool-tmp");
+        write(&d.root.join(DAY), ".a.jxl.picture-tool-tmp", b"stale");
+        fs::set_permissions(&stale, fs::Permissions::from_mode(0o444)).unwrap();
+
+        moved(run(&d, &item, false, &NoTrash, &ok));
+        assert_eq!(read(&d.root.join(DAY).join("a.jxl")), jxl);
+        assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
+        assert_eq!(names_in(&d.inbox), Vec::<String>::new());
+        assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
     }
 }
