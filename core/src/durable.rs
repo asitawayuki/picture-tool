@@ -4,7 +4,7 @@
 //! 新しいほうが空や途中までになり、元と両方を失いうる。
 
 use anyhow::{Context, Result};
-use std::fs::File;
+use std::fs;
 use std::path::Path;
 
 /// 書いた中身をディスクへ書き出す。
@@ -14,21 +14,23 @@ use std::path::Path;
 /// 読み取り専用属性を一時的に外す
 pub(crate) fn sync_file(path: &Path) -> Result<()> {
     #[cfg(unix)]
-    let synced = File::open(path).and_then(|f| f.sync_all());
+    let synced = fs::File::open(path).and_then(|f| f.sync_all());
     #[cfg(not(unix))]
     let synced = (|| {
-        let original = std::fs::metadata(path)?.permissions();
+        let original = fs::metadata(path)?.permissions();
         if original.readonly() {
             let mut writable = original.clone();
+            // Unix では誰でも書ける権限になるという警告。ここは Unix では使わない
+            #[allow(clippy::permissions_set_readonly_false)]
             writable.set_readonly(false);
-            std::fs::set_permissions(path, writable)?;
+            fs::set_permissions(path, writable)?;
         }
-        std::fs::OpenOptions::new()
+        fs::OpenOptions::new()
             .write(true)
             .open(path)
             .and_then(|f| f.sync_all())?;
         if original.readonly() {
-            std::fs::set_permissions(path, original)?;
+            fs::set_permissions(path, original)?;
         }
         Ok::<(), std::io::Error>(())
     })();
@@ -39,7 +41,7 @@ pub(crate) fn sync_file(path: &Path) -> Result<()> {
 /// Windows ではフォルダーをこの方法で開けないので何もしない
 pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
-    File::open(dir)
+    fs::File::open(dir)
         .and_then(|f| f.sync_all())
         .with_context(|| format!("Failed to flush the folder {}", dir.display()))?;
     #[cfg(not(unix))]
