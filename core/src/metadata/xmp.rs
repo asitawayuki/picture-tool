@@ -233,7 +233,7 @@ fn read_compact_attributes(
 /// 要素の中から最初の非空テキストを取る。`rdf:Alt` があれば
 /// `xml:lang="x-default"` の `rdf:li` を優先する。
 ///
-/// **1 つの値は、連続するテキストと参照のイベントをつないだもの。** quick-xml 0.38 以降は
+/// **1 つの値は、連続するテキスト・CDATA・参照のイベントをつないだもの。** quick-xml 0.38 以降は
 /// `A &amp; B` が `Text("A ")` `GeneralRef("amp")` `Text(" B")` の 3 つで届くので、
 /// 最初のテキストのイベントだけを拾うと `&` から後ろが黙って欠ける
 fn read_first_text(
@@ -249,6 +249,10 @@ fn read_first_text(
         let (ns, event) = reader.read_resolved_event()?;
         match event {
             Event::Text(ref text) => {
+                pending.push_str(text);
+                continue;
+            }
+            Event::CData(ref text) => {
                 pending.push_str(text);
                 continue;
             }
@@ -873,6 +877,20 @@ mod tests {
   </rdf:Description>
  </rdf:RDF>"#;
         assert_eq!(read(packet).unwrap().title.as_deref(), Some("港"));
+    }
+
+    /// CDATA も文字。読めないと欄が空に見え、そのままの保存でタイトルが消える
+    #[test]
+    fn cdata_is_read_as_text() {
+        let packet = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">夜の<![CDATA[港 & <灯>]]></rdf:li></rdf:Alt></dc:title>
+  </rdf:Description>
+ </rdf:RDF>"#;
+        assert_eq!(
+            read(packet).unwrap().title.as_deref(),
+            Some("夜の港 & <灯>")
+        );
     }
 
     /// 前提条件つきの否定形。XMP を持たない JPEG から取り出そうとしても落ちない
