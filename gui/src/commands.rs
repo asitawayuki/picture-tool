@@ -783,9 +783,10 @@ pub async fn run_sort(
     let report = tokio::task::spawn_blocking(move || {
         let on_progress = progress_callback(app_handle, SORT_PROGRESS_EVENT, cancel);
         core::sort::execute_sort(&plan, &config, true, Some(on_progress))
+            .map_err(|e| format!("{e:#}"))
     })
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())??;
 
     Ok(Some(report))
 }
@@ -947,13 +948,16 @@ pub async fn list_presets() -> Result<Vec<ExifFrameConfig>, String> {
 /// 名前もフォントも webview 由来なので、保存前に境界を通す。検証せずに書くと
 /// 不正な `font_path` が設定ファイルに焼き付き、CLI が同じプリセットを読むため
 /// webview の生存期間を越えて残る。
+///
+/// `replacing` は改名の元の名前。比べるだけで、パスの組み立てには使わない
 #[tauri::command]
-pub async fn save_preset(config: ExifFrameConfig) -> Result<(), String> {
+pub async fn save_preset(config: ExifFrameConfig, replacing: Option<String>) -> Result<(), String> {
     let dir = user_presets_dir()?;
     let mut config = config;
     security::preset_name(&config.name)?;
     resolve_font_path(&mut config)?;
-    exif_frame::preset::save_preset(&dir, &config).map_err(|e| format!("{e:#}"))
+    exif_frame::preset::save_preset(&dir, &config, replacing.as_deref())
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]

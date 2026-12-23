@@ -57,6 +57,25 @@ impl ProcessingState {
     }
 }
 
+/// ウィンドウを閉じる前の確認（OS のダイアログの題・本文・閉じるボタン）。要らなければ `None`
+pub fn close_prompt(busy: bool, unsaved: bool) -> Option<(&'static str, String, &'static str)> {
+    let mut lost = Vec::new();
+    if busy {
+        lost.push(
+            "変換または振り分けの途中です。\n終了すると、処理中の写真が終わったところで止め、残りは処理しません。",
+        );
+    }
+    if unsaved {
+        lost.push("保存していない変更があります。\n閉じると失われます。");
+    }
+    let (title, close_label) = match (busy, unsaved) {
+        (false, false) => return None,
+        (false, true) => ("保存せずに終了しますか？", "保存せずに終了"),
+        (true, _) => ("途中で終了しますか？", "止めて終了"),
+    };
+    Some((title, lost.join("\n\n"), close_label))
+}
+
 /// `busy` を必ず降ろす RAII ガード（`main.rs` の `PromptGuard` と同じ形）。
 /// 実行の途中で `?` で抜けても panic で巻き戻っても `Drop` で戻る。
 /// **戻していないと、以後は変換も振り分けも再起動するまで始められなくなる**
@@ -86,6 +105,19 @@ impl Default for ProcessingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_asks_only_when_something_would_be_lost() {
+        assert_eq!(close_prompt(false, false), None);
+        let body = |busy, unsaved| close_prompt(busy, unsaved).unwrap().1;
+        assert!(body(false, true).contains("保存していない変更"));
+        assert!(!body(false, true).contains("途中"));
+        assert!(body(true, false).contains("途中"));
+        assert!(!body(true, false).contains("保存していない変更"));
+        assert!(
+            body(true, true).contains("途中") && body(true, true).contains("保存していない変更")
+        );
+    }
 
     /// 変換と振り分けは同時に走らせない（spec §8）。片方が持っている間はもう片方が取れず、
     /// 終われば（ガードを落とせば）また取れる。**panic で巻き戻っても戻る** ──
