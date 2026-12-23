@@ -75,7 +75,6 @@ pub struct SortPlan {
     pub inbox: PathBuf,
     pub root: PathBuf,
     pub items: Vec<SortItem>,
-    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,12 +151,7 @@ pub fn plan_sort(inbox: &Path, root: &Path, config: &SortConfig) -> Result<SortP
     validate_sort_config(config)?;
     let (inbox, root) = validate_sort_folders(inbox, root)?;
     let items = scan::build_items(&inbox, &root, config)?;
-    Ok(SortPlan {
-        inbox,
-        root,
-        items,
-        warnings: Vec::new(),
-    })
+    Ok(SortPlan { inbox, root, items })
 }
 
 #[cfg(test)]

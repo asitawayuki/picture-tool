@@ -100,9 +100,6 @@ pub fn run(args: &SortArgs) -> Result<ExitCode> {
         quality: args.quality,
     };
     let plan = plan_sort(&args.inbox, &args.root, &config)?;
-    for warning in &plan.warnings {
-        eprintln!("Warning: {warning}");
-    }
 
     if args.dry_run {
         for item in &plan.items {

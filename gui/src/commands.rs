@@ -1640,7 +1640,6 @@ mod tests {
             inbox: PathBuf::from("/photos/inbox"),
             root: PathBuf::from("/photos/ILCE-7RM6"),
             items,
-            warnings: Vec::new(),
         }
     }
 
