@@ -282,7 +282,7 @@ fn resolve(
 /// 拡張子だけで、編集できる形式（JPEG・JPEG XL）かを見る。**中身は見ない** ──
 /// ここは「読みに行くかどうか」の分岐であって、正しさの判定ではない
 /// （読み方は中身で決める。JPEG の中身の検査は `header_bytes` の SOI 検査と `read_metadata` がやる）。
-/// JPEG の条件は `gui/src/security.rs` の `readable_jpeg` と同じ。
+/// 拡張子の条件は `gui/src/security.rs` の `readable_editable_image` と同じ。
 fn has_editable_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -330,7 +330,7 @@ pub fn read_metadata_header(path: &Path) -> Result<MetadataRead> {
 /// **段 1 は意図的に `read_metadata` と非対称**（`read_metadata` は JPEG でも JPEG XL でもなければ `Err`）。
 /// ★の読み取りは一覧表示の副作用なので、PNG が混ざっているだけで一覧が失敗したり
 /// 警告が出たりしてはいけない。段 1 に到達するのは `list_images` からの呼び出しだけで、
-/// 情報パネル側は `security::readable_jpeg` が先に非 JPEG を弾く。
+/// 情報パネル側は `security::readable_editable_image` が先に JPEG・JPEG XL 以外を弾く。
 pub fn read_metadata_fast(path: &Path) -> Result<MetadataRead> {
     if !has_editable_extension(path) {
         return Ok(MetadataRead::default());

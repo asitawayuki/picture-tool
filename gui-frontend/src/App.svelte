@@ -247,8 +247,8 @@
 
   // 編集対象が変わったら読み込む
   $effect(() => {
-    // 非 JPEG では読みに行かない。read_image_metadata は readable_jpeg で
-    // PNG / WebP / JPEG XL / AVIF を弾くので、無条件に呼ぶと情報モードで PNG をクリックするたびに
+    // 非 JPEG では読みに行かない。read_image_metadata は readable_editable_image で
+    // PNG / WebP / AVIF を弾くので、無条件に呼ぶと情報モードで PNG をクリックするたびに
     // エラートーストが出る（グリッドは PNG / WebP / JPEG XL / AVIF も並べる）
     const target = editingPath !== null && editingIsJpeg ? editingPath : null;
     // `untrack` で囲む ── `load` はストアの $state を書くので、

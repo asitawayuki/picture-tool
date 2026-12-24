@@ -38,7 +38,7 @@ export function sameValues(a: MetadataValues, b: MetadataValues): boolean {
   return a.title === b.title && a.comment === b.comment && a.rating === b.rating;
 }
 
-/** メタデータを編集できるのは JPEG だけ（Rust 側 `security.rs` の `readable_jpeg` と同条件） */
+/** ここで編集できると判定するのは JPEG だけ（Rust 側 `security.rs` の `readable_editable_image` は JPEG XL も通す） */
 export function isEditableImage(name: string): boolean {
   return /\.jpe?g$/i.test(name);
 }
