@@ -8,14 +8,13 @@
  *
  * ここの px はレイアウトの構造的な寸法であり、トークン化の対象ではない。
  *
- * **`GRID_GAP` と `GRID_PADDING` は `PhotoGrid.svelte` の CSS にも現れる**
- * （`gap: var(--space-2)` = 8px、`padding-left/right: var(--space-3)` = 12px）。
- * 同じ値であることが行位置の前提なので、**片方だけ変えないこと**。
+ * タイルの位置も `tilePosition` がここで決める。CSS の grid には並べさせない
+ * （理由は `PhotoGrid.svelte` の listbox のコメント）。
  */
 export const GRID_GAP = 8;
 export const GRID_PADDING = 12;
 /**
- * **タイルの中身の寸法。`PhotoGrid.svelte` の CSS と同じ値であること**（上の 2 つと同じ規則）。
+ * **タイルの中身の寸法。`PhotoGrid.svelte` の CSS と同じ値であること。** 片方だけ変えないこと。
  *
  * - `TILE_INSET`: 枠 2px ＋ `padding: var(--space-1)`（4px）。片側の量
  * - `TILE_INNER_GAP`: 写真・ファイル名・★の行の間（`gap: var(--space-1)`）
@@ -38,13 +37,15 @@ export interface GridMetrics {
   columns: number;
   tileWidth: number;
   /**
-   * タイル 1 枚の高さ。**行の高さはこの値で固定する**（`grid-auto-rows`）──
+   * タイル 1 枚の高さ。**描く高さはこの値で固定する** ──
    * 中身の高さに任せると、フォントや★の有無で 1px でもずれた瞬間に行位置が狂う
    */
   tileHeight: number;
   /** 行の送り（タイルの高さ ＋ 行間） */
   rowHeight: number;
   totalRows: number;
+  /** 一覧全体の高さ（上下の余白を含む）。描いている範囲によらず一定 */
+  contentHeight: number;
   /** getThumbnail に渡す maxDimension */
   thumbnailSize: number;
 }
@@ -63,11 +64,24 @@ export function computeGridMetrics(
   const tileHeight = TILE_INSET * 2 + photoHeight + (TILE_INNER_GAP + LABEL_LINE) * 2;
   const rowHeight = tileHeight + GRID_GAP;
   const totalRows = Math.ceil(itemCount / columns);
+  const contentHeight = GRID_PADDING * 2 + Math.max(0, totalRows * rowHeight - GRID_GAP);
   const thumbnailSize = Math.min(
     MAX_THUMB_SIZE,
     Math.max(MIN_THUMB_SIZE, Math.ceil(tileWidth / SIZE_STEP) * SIZE_STEP),
   );
-  return { columns, tileWidth, tileHeight, rowHeight, totalRows, thumbnailSize };
+  return { columns, tileWidth, tileHeight, rowHeight, totalRows, contentHeight, thumbnailSize };
+}
+
+/**
+ * `index` のタイルを置く位置（一覧の左上から）。
+ * **描画範囲を受け取らない** ── 範囲が入れ替わっても、同じ写真の位置は変わらない
+ */
+export function tilePosition(metrics: GridMetrics, index: number): { top: number; left: number } {
+  const { columns, tileWidth, rowHeight } = metrics;
+  return {
+    top: GRID_PADDING + Math.floor(index / columns) * rowHeight,
+    left: GRID_PADDING + (index % columns) * (tileWidth + GRID_GAP),
+  };
 }
 
 export interface VisibleRange {
@@ -76,8 +90,6 @@ export interface VisibleRange {
   startIndex: number;
   /** 最後に描く要素の index。要素が 0 件なら -1 */
   endIndex: number;
-  paddingTop: number;
-  paddingBottom: number;
 }
 
 export function computeVisibleRange(
@@ -94,14 +106,12 @@ export function computeVisibleRange(
       lastRow: -1,
       startIndex: 0,
       endIndex: -1,
-      paddingTop: 0,
-      paddingBottom: 0,
     };
   }
 
   // 末尾を超えた scrollTop でも firstRow が最終行を追い越さないよう抑える。
   // 列数を増やすと総高が縮み、要素側が clamp されるまでの 1 フレームだけ
-  // 古い scrollTop が残る。抑えないと paddingTop が総高を超えて画面が飛ぶ
+  // 古い scrollTop が残る。抑えないと 1 枚も描かれない
   const firstRow = Math.min(
     totalRows - 1,
     Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN_ROWS),
@@ -116,8 +126,6 @@ export function computeVisibleRange(
     lastRow,
     startIndex: firstRow * columns,
     endIndex: Math.min(itemCount - 1, (lastRow + 1) * columns - 1),
-    paddingTop: firstRow * rowHeight,
-    paddingBottom: (totalRows - 1 - lastRow) * rowHeight,
   };
 }
 

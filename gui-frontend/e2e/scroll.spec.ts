@@ -13,7 +13,7 @@ import { CACHE_BYTE_LIMIT } from "../src/lib/browser/thumbnailCache";
  * 平均は詰まりを均し、最大は 1 回の外れ値で決まるので使わない。
  *
  * **スクロールする箱は `role="listbox"` の要素ではない**（PhotoGrid.svelte の
- * コメント。仮想化の余白は listbox 側の padding にある）。`.scroller` を測る。
+ * コメント。一覧全体の高さは listbox 側が持つ）。`.scroller` を測る。
  */
 test.setTimeout(180_000);
 

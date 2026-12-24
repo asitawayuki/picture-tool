@@ -9,9 +9,8 @@ import { clearStorageOnce, installTauriStub } from "./stub";
  * 仮想化で DOM に出る枚数、キー割り当て（現行から変わる）、フォーカスの行方。
  */
 /**
- * スクロールする箱は `role="listbox"` の要素**ではない**。仮想化の余白は
- * listbox 側の padding で作っており、padding は要素自身の箱を膨らませるので、
- * スクローラーと兼ねられない（PhotoGrid.svelte のコメント）。
+ * スクロールする箱は `role="listbox"` の要素**ではない**。listbox は一覧全体の
+ * 高さを持つので、スクローラーと兼ねられない（PhotoGrid.svelte のコメント）。
  * 位置を動かすときは外側の `.scroller` を掴むこと。
  */
 const scrollerOf = (page: import("@playwright/test").Page) => page.locator(".scroller");
@@ -82,9 +81,9 @@ test.describe("写真グリッド", () => {
     expect(await focusedPos()).toBe("2");
 
     // 列数はウィンドウ幅から決まる。1 行下は「現在 + 列数」
-    const columns = await grid.evaluate(
-      (el) => getComputedStyle(el).gridTemplateColumns.split(" ").length,
-    );
+    const columns = await grid
+      .getByRole("option")
+      .evaluateAll((tiles) => new Set(tiles.map((t) => t.getBoundingClientRect().left)).size);
     await page.keyboard.press("ArrowDown");
     expect(Number(await focusedPos())).toBe(2 + columns);
   });

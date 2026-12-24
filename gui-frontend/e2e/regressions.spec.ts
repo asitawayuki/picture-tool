@@ -209,16 +209,25 @@ test("サムネイルの一時的な失敗は、フォルダーを開き直す�
   await openPhotos(page);
   // 前提: いまの 12 枚は取れている
   await expect(grid(page).locator("img")).toHaveCount(12);
+  // スタブの絵の幅は要求した解像度と同じなので、どの解像度の絵が出ているかを幅で見分ける
+  const shownWidth = () =>
+    grid(page)
+      .locator("img")
+      .first()
+      .evaluate((img: HTMLImageElement) => img.naturalWidth);
+  await expect.poll(shownWidth).toBeGreaterThan(0);
+  const before = await shownWidth();
   await failCommands(page, ["get_thumbnail"]);
   // 大きさを変えると別の解像度を取りに行き、全部失敗する
   const slider = page.getByRole("slider", { name: /サイズ|サムネイル/ });
   await slider.press("End");
   await expect(toasts(page).getByText("サムネイルを生成できない画像があります")).toBeVisible();
-  await expect(grid(page).locator("img")).toHaveCount(0);
+  // 新しい解像度は取れていないので、前の解像度の絵が残っている
+  expect(await shownWidth()).toBe(before);
 
   await failCommands(page, []);
   await page.getByRole("button", { name: "photos", exact: false }).first().click();
-  await expect(grid(page).locator("img").first()).toBeVisible();
+  await expect.poll(shownWidth).toBeGreaterThan(before);
 });
 
 test("お気に入りを足しても、開いていたお気に入りの階層は閉じない", async ({ page }) => {

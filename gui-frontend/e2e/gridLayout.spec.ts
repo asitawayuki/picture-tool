@@ -4,7 +4,7 @@ import { clearStorageOnce, installTauriStub } from "./stub";
 /**
  * 写真グリッドの**見た目の安定**（仮想スクロールの行位置）。
  *
- * 仮想スクロールは「行の高さ」を JS で計算して余白を作る。実際に描かれたタイルの
+ * 仮想スクロールは「行の高さ」を JS で計算してタイルを置く。実際に描かれたタイルの
  * 高さがその計算と 1px でも違うと、描画範囲が 1 行入れ替わるたびに中身が差の分だけ跳ね、
  * スクロール中にちらつく。ここでは計算式ではなく、**利用者に見える結果**を測る:
  * タイルの高さが揃っていること、スクロールした分だけ動くこと、
@@ -32,7 +32,12 @@ const renderedIndexes = (page: Page) =>
   );
 
 const columnsOf = (page: Page) =>
-  gridOf(page).evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length);
+  gridOf(page).evaluate((el) => {
+    const lefts = Array.from(el.querySelectorAll('[role="option"]')).map(
+      (t) => t.getBoundingClientRect().left,
+    );
+    return new Set(lefts).size;
+  });
 
 /** スクローラーの表示域に一部でも入っている最初のタイルの index */
 const firstVisibleIndex = (page: Page) =>

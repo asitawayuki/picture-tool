@@ -19,6 +19,7 @@ import {
   scrollTopKeepingAnchor,
   scrollTopToReveal,
   tileLabel,
+  tilePosition,
   type GridMetrics,
 } from "./gridMetrics";
 
@@ -93,15 +94,45 @@ describe("computeGridMetrics", () => {
   });
 });
 
+describe("タイルの位置と一覧の高さ", () => {
+  // 幅 800 / N=200 → 3 列・タイル幅 253.33px・行の送り 361.67px（上のテストの手計算）
+  const metrics = computeGridMetrics(800, 200, 10);
+
+  test("左上から列の順に並び、行が変わると左端へ戻る", () => {
+    const at = (index: number) => tilePosition(metrics, index);
+    expect(at(0)).toEqual({ top: 12, left: 12 });
+    expect(at(1).top).toBe(12);
+    expect(at(1).left).toBeCloseTo(273.33, 1);
+    expect(at(3).top).toBeCloseTo(373.67, 1);
+    expect(at(3).left).toBe(12);
+    expect(at(4).left).toBeCloseTo(273.33, 1);
+  });
+
+  test("右端の列は、右の余白 12px を残して収まる", () => {
+    expect(tilePosition(metrics, 2).left + metrics.tileWidth).toBeCloseTo(788, 5);
+  });
+
+  test("一覧の高さは、最後の行の下に余白 12px を足した位置で終わる", () => {
+    // 10 枚は 4 行。12 + 361.67×3 + 353.67 + 12 = 1462.67
+    expect(metrics.contentHeight).toBeCloseTo(1462.67, 1);
+    expect(tilePosition(metrics, 9).top + metrics.tileHeight + 12).toBeCloseTo(
+      metrics.contentHeight,
+      5,
+    );
+  });
+
+  test("0 件なら上下の余白だけになる", () => {
+    expect(computeGridMetrics(800, 200, 0).contentHeight).toBe(24);
+  });
+});
+
 describe("computeVisibleRange", () => {
   const metrics = computeGridMetrics(800, 200, 3000); // 3 列
 
-  test("先頭では前方の余白が 0 で、後方に残り全部が積まれる", () => {
+  test("先頭では最初の 1 枚から描く", () => {
     const r = computeVisibleRange(metrics, 0, 800, 3000);
     expect(r.firstRow).toBe(0);
     expect(r.startIndex).toBe(0);
-    expect(r.paddingTop).toBe(0);
-    expect(r.paddingBottom).toBeGreaterThan(0);
   });
 
   test("前後 OVERSCAN_ROWS 行分を余分に描く", () => {
@@ -109,21 +140,8 @@ describe("computeVisibleRange", () => {
     expect(r.firstRow).toBe(10 - OVERSCAN_ROWS);
   });
 
-  test("前後の余白の合計 ＋ 描画分の高さが総高と一致する", () => {
-    // ここがずれるとスクロールバーの長さが動き、スクロールが飛ぶ
-    for (const scrollTop of [0, 500, 5000, 50_000]) {
-      const r = computeVisibleRange(metrics, scrollTop, 800, 3000);
-      const rendered = (r.lastRow - r.firstRow + 1) * metrics.rowHeight;
-      expect(r.paddingTop + rendered + r.paddingBottom).toBeCloseTo(
-        metrics.totalRows * metrics.rowHeight,
-        5,
-      );
-    }
-  });
-
   test("描く範囲は必ず可視部分を覆う", () => {
-    // overscan の符号を間違えると「見えている行を描いていない」まま
-    // 上の高さ一致の検査は通ってしまう
+    // overscan の符号を間違えると、見えている行を描かない
     for (const scrollTop of [0, 500, 5000, 50_000]) {
       const r = computeVisibleRange(metrics, scrollTop, 800, 3000);
       const visibleTop = Math.min(scrollTop, (metrics.totalRows - 1) * metrics.rowHeight);
@@ -138,14 +156,12 @@ describe("computeVisibleRange", () => {
     const r = computeVisibleRange(metrics, 10_000_000, 800, 3000);
     expect(r.lastRow).toBe(metrics.totalRows - 1);
     expect(r.endIndex).toBe(2999);
-    expect(r.paddingBottom).toBe(0);
   });
 
-  test("末尾を超えた位置でも前方の余白が総高を超えない", () => {
+  test("末尾を超えた位置でも空の範囲にならない", () => {
     // 列数を増やすと総高が縮む。要素側が clamp されるまでの 1 フレーム、
-    // 古い scrollTop で描くことになる。ここで抑えないと画面が飛ぶ
+    // 古い scrollTop で描くことになる。ここで抑えないと 1 枚も描かれない
     const r = computeVisibleRange(metrics, 10_000_000, 800, 3000);
-    expect(r.paddingTop).toBeLessThanOrEqual(metrics.totalRows * metrics.rowHeight);
     expect(r.firstRow).toBeLessThanOrEqual(r.lastRow);
   });
 
@@ -154,8 +170,6 @@ describe("computeVisibleRange", () => {
     const r = computeVisibleRange(empty, 0, 800, 0);
     expect(r.startIndex).toBe(0);
     expect(r.endIndex).toBe(-1);
-    expect(r.paddingTop).toBe(0);
-    expect(r.paddingBottom).toBe(0);
   });
 
   test("幅も高さも 0 の初回描画でも、要素の範囲内の空でない範囲を返す", () => {
@@ -166,8 +180,6 @@ describe("computeVisibleRange", () => {
     expect(r.startIndex).toBe(0);
     expect(r.endIndex).toBeGreaterThanOrEqual(r.startIndex);
     expect(r.endIndex).toBeLessThanOrEqual(99);
-    expect(r.paddingTop).toBe(0);
-    expect(Number.isFinite(r.paddingBottom)).toBe(true);
   });
 });
 
@@ -190,7 +202,7 @@ describe("指定の1枚を可視範囲に入れる", () => {
     expect(scrollTopToReveal(metrics, 0, 2000, 600)).toBe(0);
   });
 
-  // 末尾を超えて飛ぶと paddingTop が総高を超えて画面が壊れる。
+  // 末尾を超えた位置はブラウザーがクランプするので、state と DOM が食い違う。
   // ここは bottom 分岐（bottom = totalRows*rowHeight を超えない）を通るので、
   // 戻り値は max と厳密に一致するはず ── toBeLessThanOrEqual だと
   // クランプが無くても数学的に成立してしまう恒真式になる（下のテストで実測済み）
@@ -235,6 +247,7 @@ describe("scrollTopKeepingAnchor", () => {
     tileWidth: 0,
     tileHeight: 0,
     totalRows: 1000,
+    contentHeight: 0,
     thumbnailSize: 256,
   });
 
