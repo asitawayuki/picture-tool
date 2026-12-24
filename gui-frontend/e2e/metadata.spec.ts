@@ -148,12 +148,47 @@ test.describe("メタデータモード", () => {
       .click();
     const panel = page.locator('[data-region="right"]');
     // 前提: JPEG のときはこの理由は出ない
-    await expect(panel.getByText("この形式には書き込めません（JPEG のみ）")).toHaveCount(0);
+    await expect(panel.getByText("この形式には書き込めません（JPEG・JPEG XL のみ）")).toHaveCount(
+      0,
+    );
 
     await grid.getByRole("option").nth(1).click();
     await expect(panel.getByText("photo-0001.png")).toBeVisible();
-    await expect(panel.getByText("この形式には書き込めません（JPEG のみ）")).toBeVisible();
+    await expect(panel.getByText("この形式には書き込めません（JPEG・JPEG XL のみ）")).toBeVisible();
     await expect(panel.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+  });
+
+  test("JPEG XL も編集して保存できる", async ({ page }) => {
+    await installTauriStub(page, { imageCount: 4, jxlIndexes: [1] });
+    await page.goto("/");
+    await page.getByRole("button", { name: "photos", exact: false }).first().click();
+    const grid = page.getByRole("listbox", { name: "写真" });
+    await grid.getByRole("option").first().click();
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "情報" })
+      .click();
+    const panel = page.locator('[data-region="right"]');
+
+    await grid.getByRole("option").nth(1).click();
+    // 前提条件: パネルは JPEG XL の写真に替わっている
+    await expect(panel.getByText("photo-0001.jxl")).toBeVisible();
+    await expect(panel.getByText("この形式には書き込めません（JPEG・JPEG XL のみ）")).toHaveCount(
+      0,
+    );
+
+    await panel.getByRole("button", { name: "許可する…" }).click();
+    await panel.getByLabel("タイトル").fill("夕暮れの港");
+    // 前提条件: 保存前は未保存表示が出ている
+    await expect(panel.getByText("未保存の変更があります")).toBeVisible();
+
+    const save = panel.getByRole("button", { name: "保存", exact: true });
+    await expect(save).toBeEnabled();
+    await save.click();
+    await expect(panel.getByText("未保存の変更があります")).toBeHidden();
+    // 書き込みの送り先は、選んだ JPEG XL
+    const requests = await page.evaluate(() => (window as any).__writeMetadataRequests);
+    expect(requests.at(-1)).toEqual({ path: "/photos/1.jxl" });
   });
 
   test("承認前は保存できない（spec §衝突2）", async ({ page }) => {
@@ -251,6 +286,31 @@ test.describe("メタデータモード", () => {
     await expect(
       page.locator('[data-region="right"]').getByText("他のアプリが書いた別の値", { exact: false }),
     ).toBeVisible();
+  });
+
+  test("節を畳んでいても、保存できない理由の警告が見える（spec §読み取り）", async ({ page }) => {
+    const reason =
+      "この JPEG XL は JPEG から可逆変換したもので、メタデータを書き込むと元の JPEG に戻せなくなるため保存できません";
+    await installTauriStub(page, { imageCount: 4, jxlIndexes: [1], metadataWarnings: [reason] });
+    await page.goto("/");
+    await page.getByRole("button", { name: "photos", exact: false }).first().click();
+    const grid = page.getByRole("listbox", { name: "写真" });
+    await grid.getByRole("option").first().click();
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "情報" })
+      .click();
+    const panel = page.locator('[data-region="right"]');
+    const toggle = panel.getByRole("button", { name: "タイトルとコメント" });
+    await toggle.click();
+
+    await grid.getByRole("option").nth(1).click();
+    // 前提条件: パネルは JPEG XL の写真に替わり、節は畳まれていて中の入力欄が見えない
+    await expect(panel.getByText("photo-0001.jxl")).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(panel.getByLabel("タイトル")).toBeHidden();
+
+    await expect(panel.getByText(reason)).toBeVisible();
   });
 
   test("「保存して次の写真へ」は編集対象を 1 つ進める", async ({ page }) => {

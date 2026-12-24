@@ -108,6 +108,9 @@ export function createFrameDraft(presets: ReturnType<typeof createPresetStore>) 
     return renamed() || frameFingerprint(draft) !== frameFingerprint(onDisk);
   }
 
+  // getter で毎回比べると、読む側の $effect が値の編集のたびに再実行される（metadataDraft と同じ理由）
+  const isDirty = $derived(dirty());
+
   return {
     get draft() {
       return draft;
@@ -133,11 +136,7 @@ export function createFrameDraft(presets: ReturnType<typeof createPresetStore>) 
       return draft !== null && draft.name.trim().length > 0 && !conflicting();
     },
     get isDirty(): boolean {
-      return dirty();
-    },
-    /** 既定値から起こしたまま触られていない下書き（一覧の読み込み前にフレームへ入った場合など） */
-    get isPristineFallback(): boolean {
-      return pristineFallback();
+      return isDirty;
     },
     get saving(): boolean {
       return saving;
@@ -200,8 +199,8 @@ export function createFrameDraft(presets: ReturnType<typeof createPresetStore>) 
      * 消したはずのプリセットが復活する。
      */
     async remove(name: string): Promise<void> {
-      await presets.remove(name);
-      if (editingName === name) select(presets.selectedName);
+      const removed = await presets.remove(name);
+      if (removed && editingName === name) select(presets.selectedName);
     },
   };
 }

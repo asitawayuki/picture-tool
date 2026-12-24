@@ -20,8 +20,8 @@ fixtures = []
 [dependencies]
 image.workspace = true
 ab_glyph = "0.2"
-resvg = "0.50"
-usvg = "0.50"
+resvg = "0.51"
+usvg = "0.51"
 rust-embed = { version = "8", features = ["include-exclude"] }
 dirs = "7"
 rayon.workspace = true

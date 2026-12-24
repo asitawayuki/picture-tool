@@ -43,6 +43,8 @@ pub struct KeptPhoto {
 /// 計画を実行する。`overwrite` が偽なら、上書きになる写真を `OverwriteNotApproved` で残して他を進める
 /// （CLI の `--overwrite` なし）。古い版は OS のゴミ箱へ送る。
 ///
+/// ほかの振り分けが実行中なら、何もせずに `Err`（[`super::lock`]）。
+///
 /// **予算待ちで呼び出し元のスレッドが止まることがある**（JPEG を作る写真だけが借りる）。
 /// `on_progress` の `total` は移しに着手しうる写真の数（`Move` のうち、上書きを承認されなかったものを除く）
 pub fn execute_sort(
@@ -50,15 +52,16 @@ pub fn execute_sort(
     config: &SortConfig,
     overwrite: bool,
     on_progress: Option<ProgressCallback>,
-) -> SortReport {
-    execute_with(
+) -> anyhow::Result<SortReport> {
+    let _lock = super::lock::SortLock::acquire()?;
+    Ok(execute_with(
         plan,
         config,
         overwrite,
         on_progress,
         &super::trash::OsTrash::default(),
         None,
-    )
+    ))
 }
 
 /// 1 枚の結果。`None` は取り消しで着手しなかった

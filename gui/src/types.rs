@@ -642,7 +642,6 @@ mod contract {
                         }));
                         items
                     },
-                    warnings: vec!["受け箱の一部を読めませんでした".to_string()],
                 },
             ),
             entry(

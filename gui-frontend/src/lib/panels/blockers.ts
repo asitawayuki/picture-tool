@@ -44,12 +44,16 @@ export function convertBlocker(s: {
 export function metadataBlocker(s: {
   editable: boolean;
   canWrite: boolean;
+  loading: boolean;
+  /** いまの写真の値を読めたか */
+  loaded: boolean;
   saving: boolean;
   dirty: boolean;
 }): Blocker | null {
-  if (!s.editable) return say("この形式には書き込めません（JPEG のみ）");
+  if (!s.editable) return say("この形式には書き込めません（JPEG・JPEG XL のみ）");
   if (!s.canWrite) return say("このフォルダーへの書き込みが未許可です", "grant");
-  if (s.saving) return silent;
+  if (s.saving || s.loading) return silent;
+  if (!s.loaded) return say("メタデータを読めなかったため保存できません");
   if (!s.dirty) return silent;
   return null;
 }
@@ -58,13 +62,15 @@ export function sortBlocker(s: {
   registered: boolean;
   running: boolean;
   converting: boolean;
+  /** 一覧を読み直している。出ている一覧は古く、実行すると別の行き先になりうる */
+  loading: boolean;
   plan: SortPlan | null;
 }): Blocker | null {
   if (!s.registered) return say("受け箱とルートを登録すると実行できます");
   if (s.converting) return say("変換の実行中は振り分けできません");
   if (s.running) return silent;
   // 一覧の読み込み中・失敗は、一覧の側に出ている
-  if (s.plan === null) return silent;
+  if (s.loading || s.plan === null) return silent;
   if (summarize(s.plan).photos === 0) return say("振り分けられる写真がありません");
   return null;
 }

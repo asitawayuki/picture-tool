@@ -102,8 +102,12 @@ export async function listPresets(): Promise<ExifFrameConfig[]> {
   return invoke("list_presets");
 }
 
-export async function savePreset(config: ExifFrameConfig): Promise<void> {
-  return invoke("save_preset", { config });
+/** `replacing` は改名の元の名前。同じファイルになる別のプリセットがあれば、Rust が断る */
+export async function savePreset(
+  config: ExifFrameConfig,
+  replacing: string | null = null,
+): Promise<void> {
+  return invoke("save_preset", { config, replacing });
 }
 
 export async function deletePreset(name: string): Promise<void> {

@@ -29,14 +29,6 @@
     </Button>
   </header>
 
-  {#if plan && plan.warnings.length > 0}
-    <ul class="warnings" aria-label="警告">
-      {#each plan.warnings as w, i (i)}
-        <li>{w}</li>
-      {/each}
-    </ul>
-  {/if}
-
   <div class="scroll">
     {#if !registered}
       <p class="empty">受け箱とルートを登録すると、ここに振り分けの一覧が出ます。</p>
@@ -128,15 +120,6 @@
 
   .moved {
     color: var(--md-sys-color-on-surface-variant);
-  }
-
-  .warnings {
-    flex-shrink: 0;
-    margin: 0;
-    padding: var(--space-2) var(--space-4) var(--space-2) var(--space-6);
-    font: var(--md-sys-typescale-body-sm);
-    color: var(--md-sys-color-on-surface-variant);
-    background: var(--md-sys-color-surface-container-low);
   }
 
   .scroll {

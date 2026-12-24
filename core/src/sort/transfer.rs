@@ -8,6 +8,7 @@
 use super::scan::{JPEG_DIR, JPEG_EXT};
 use super::{JpegSource, KeepReason, SortAction, SortItem};
 use crate::decode;
+use crate::durable::{sync_dir, sync_file};
 use anyhow::{Context, Result, anyhow, bail};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -138,11 +139,15 @@ pub(crate) fn transfer(
         },
         Err(reason) => {
             // 置き換え済みの一時ファイルはもう無いので、消せないのは正常
-            for tmp in [&paths.tmp_jpeg, &paths.tmp_jxl] {
-                let _ = fs::remove_file(tmp);
-            }
+            remove_temps(&paths);
             Outcome::Kept { reason, warnings }
         }
+    }
+}
+
+fn remove_temps(p: &Paths) {
+    for tmp in [&p.tmp_jpeg, &p.tmp_jxl] {
+        let _ = fs::remove_file(tmp);
     }
 }
 
@@ -164,10 +169,13 @@ fn run(
     fs::create_dir_all(&p.jpeg_dir)
         .with_context(|| format!("Failed to create {}", p.jpeg_dir.display()))
         .map_err(failed)?;
+    // 前回の途中終了の残骸。読み取り専用だと上書きで開けないので、先に消す
+    remove_temps(p);
 
     before(Stage::WriteJpeg).map_err(failed)?;
     match (source, &item.paired_jpeg_path, header) {
-        (JpegSource::Paired, Some(paired), _) => copy_verified(paired, &p.tmp_jpeg),
+        (JpegSource::Paired, Some(paired), _) => copy_verified(paired, &p.tmp_jpeg)
+            .map(|()| keep_modified(paired, &p.tmp_jpeg, warnings)),
         (JpegSource::Generate, _, Some(header)) => {
             super::jpeg::write_distribution_jpeg(&item.jxl_path, header, quality, &p.tmp_jpeg)
                 .map(|w| warnings.extend(w))
@@ -180,6 +188,7 @@ fn run(
 
     before(Stage::CopyJxl).map_err(failed)?;
     copy_verified(&item.jxl_path, &p.tmp_jxl)
+        .map(|()| keep_modified(&item.jxl_path, &p.tmp_jxl, warnings))
         .and_then(|()| sync_file(&p.tmp_jxl))
         .map_err(failed)?;
 
@@ -314,27 +323,6 @@ fn same_name_in(dir: &Path, name: &OsStr) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// 書いた中身をディスクへ書き出す。Windows の FlushFileBuffers は書き込み権限のハンドルを要るので write で開く
-fn sync_file(path: &Path) -> Result<()> {
-    fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .and_then(|f| f.sync_all())
-        .with_context(|| format!("Failed to flush {}", path.display()))
-}
-
-/// フォルダーの中の名前の変更（作成・rename）をディスクへ書き出す。
-/// Windows ではフォルダーをこの方法で開けないので何もしない
-fn sync_dir(dir: &Path) -> Result<()> {
-    #[cfg(unix)]
-    File::open(dir)
-        .and_then(|f| f.sync_all())
-        .with_context(|| format!("Failed to flush the folder {}", dir.display()))?;
-    #[cfg(not(unix))]
-    let _ = dir;
-    Ok(())
-}
-
 /// `src` を `dest` へコピーし、中身が元と同じことをバイト比較で確かめる
 fn copy_verified(src: &Path, dest: &Path) -> Result<()> {
     fs::copy(src, dest)
@@ -345,6 +333,24 @@ fn copy_verified(src: &Path, dest: &Path) -> Result<()> {
         bail!("The copy {} differs from {}", dest.display(), src.display());
     }
     Ok(())
+}
+
+/// `src` の更新日時を `dest` に写す。写真そのものには関わらないので、失敗しても警告にして続ける
+fn keep_modified(src: &Path, dest: &Path, warnings: &mut Vec<String>) {
+    // Unix では、所有者なら読み取りのハンドルで日時を変えられる（コピーは読み取り専用のことがある）。
+    // Windows の `fs::copy` は日時も写すので、することが無い
+    #[cfg(unix)]
+    if let Err(e) = fs::metadata(src)
+        .and_then(|m| m.modified())
+        .and_then(|time| File::open(dest)?.set_modified(time))
+    {
+        warnings.push(format!(
+            "Could not keep the modification time of {}: {e}",
+            src.display()
+        ));
+    }
+    #[cfg(not(unix))]
+    let _ = (src, dest, warnings);
 }
 
 fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
@@ -986,5 +992,55 @@ mod tests {
         assert_eq!(names_in(&d.inbox), Vec::<String>::new());
         assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
         assert_photo_survives(&d, "夜景 01.jxl", &jxl);
+    }
+
+    /// 権限も写すコピーだと、一時ファイルまで読み取り専用になる
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_photo_is_moved() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dirs();
+        let item = planned(&d, "a.jxl", Some("a.jpg"));
+        let inbox = ["a.jxl", "a.jpg"].map(|n| d.inbox.join(n));
+        let [jxl, jpeg] = inbox.each_ref().map(|p| read(p));
+        for p in &inbox {
+            fs::set_permissions(p, fs::Permissions::from_mode(0o444)).unwrap();
+            // 前提: 書き込みでは開けない（root で走らせると開けてしまい、検査にならない）
+            assert!(fs::OpenOptions::new().write(true).open(p).is_err());
+        }
+        // 前回の途中終了で、読み取り専用の一時ファイルが残っている
+        let stale = d.root.join(DAY).join(".a.jxl.picture-tool-tmp");
+        write(&d.root.join(DAY), ".a.jxl.picture-tool-tmp", b"stale");
+        fs::set_permissions(&stale, fs::Permissions::from_mode(0o444)).unwrap();
+
+        moved(run(&d, &item, false, &NoTrash, &ok));
+        assert_eq!(read(&d.root.join(DAY).join("a.jxl")), jxl);
+        assert_eq!(read(&d.root.join(DAY).join("jpeg/a.jpg")), jpeg);
+        assert_eq!(names_in(&d.inbox), Vec::<String>::new());
+        assert_eq!(temps_left(&d), Vec::<PathBuf>::new());
+    }
+
+    /// Linux の `fs::copy` は更新日時を写さない。移した写真の日時が全部「今」になる
+    #[test]
+    fn moved_files_keep_their_modification_time() {
+        let d = dirs();
+        let item = planned(&d, "a.jxl", Some("a.jpg"));
+        let taken = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for name in ["a.jxl", "a.jpg"] {
+            let file = File::options()
+                .write(true)
+                .open(d.inbox.join(name))
+                .unwrap();
+            file.set_modified(taken).unwrap();
+        }
+        moved(run(&d, &item, false, &NoTrash, &ok));
+        for name in ["a.jxl", "jpeg/a.jpg"] {
+            let path = d.root.join(DAY).join(name);
+            assert_eq!(
+                fs::metadata(path).unwrap().modified().unwrap(),
+                taken,
+                "{name}"
+            );
+        }
     }
 }

@@ -41,10 +41,10 @@ fn list_names(dir: &Path) -> Result<NameSet> {
         .collect()
 }
 
-/// 受け箱の直下のファイル（シンボリックリンクは辿らない）を、JPEG XL と JPEG に分ける
 /// 小文字の stem から、その名前の JPEG（名前順）
 type JpegsByStem = HashMap<String, Vec<Entry>>;
 
+/// 受け箱の直下のファイル（シンボリックリンクは辿らない）を、JPEG XL と JPEG に分ける
 fn list_inbox(inbox: &Path) -> Result<(Vec<Entry>, JpegsByStem)> {
     let mut jxls = Vec::new();
     let mut jpegs: HashMap<String, Vec<Entry>> = HashMap::new();
@@ -165,11 +165,13 @@ pub(super) fn build_items(inbox: &Path, root: &Path, config: &SortConfig) -> Res
 
     // 行き先ごとの既存の名前。同じフォルダーは 1 回だけ読む
     let mut listings: HashMap<PathBuf, Result<NameSet, String>> = HashMap::new();
-    let mut existing = |dir: PathBuf| -> Result<NameSet, String> {
+    let mut has_name = |dir: PathBuf, name: &str| -> Result<bool, String> {
         listings
-            .entry(dir.clone())
-            .or_insert_with(|| list_names(&dir).map_err(|e| format!("{e:#}")))
-            .clone()
+            .entry(dir)
+            .or_insert_with_key(|dir| list_names(dir).map_err(|e| format!("{e:#}")))
+            .as_ref()
+            .map(|names| names.contains(name))
+            .map_err(Clone::clone)
     };
 
     struct Row {
@@ -209,16 +211,13 @@ pub(super) fn build_items(inbox: &Path, root: &Path, config: &SortConfig) -> Res
                         .to_string_lossy()
                         .to_lowercase()
                 );
-                match (existing(day.clone()), existing(day.join(JPEG_DIR))) {
-                    (Ok(in_day), Ok(in_jpeg)) => {
-                        let overwrite = in_day.contains(&entry.name.to_lowercase())
-                            || in_jpeg.contains(&jpeg_name);
-                        SortAction::Move {
-                            folder,
-                            jpeg,
-                            overwrite,
-                        }
-                    }
+                let in_jpeg = has_name(day.join(JPEG_DIR), &jpeg_name);
+                match (has_name(day, &entry.name.to_lowercase()), in_jpeg) {
+                    (Ok(in_day), Ok(in_jpeg)) => SortAction::Move {
+                        folder,
+                        jpeg,
+                        overwrite: in_day || in_jpeg,
+                    },
                     (Err(message), _) | (_, Err(message)) => SortAction::Keep {
                         reason: KeepReason::Unreadable { message },
                     },

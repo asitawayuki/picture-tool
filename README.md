@@ -9,11 +9,11 @@ Instagram投稿用の画像一括変換ツール。写真を4:5アスペクト�
 - **Exifフレーム** — 余白にカメラ・レンズ・撮影パラメータとメーカーロゴを描画（**padモード限定**）
 - **並列処理** — rayonによる高速バッチ処理
 - **GUIアプリ** — フォルダー参照 → 写真選択 → プレビュー → 変換の一連のフロー
-- **メタデータ編集** — JPEG のタイトル・コメント・★を GUI から読み書き（元ファイルへ保存）
+- **メタデータ編集** — JPEG と JPEG XL のタイトル・コメント・★を GUI から読み書き（元ファイルへ保存）。器（コンテナ）を持たない JPEG XL や JPEG から可逆変換した JPEG XL など、書き込めない形もある
 - **検索・並び替え** — グリッドをファイル名で絞り込み、名前 / 更新日 / 作成日で並べ替え
 - **元ファイル削除オプション** — 変換完了後に元ファイルを自動削除可能
 - **色とメタデータを保つ書き出し** — 出力は sRGB の ICC プロファイルと Exif（位置情報・シリアル番号・所有者名・作者名は除く）を持つ
-- **対応フォーマット** — JPEG, PNG, WebP, JPEG XL, AVIF（出力は常にJPEG。メタデータ編集は JPEG のみ）
+- **対応フォーマット** — JPEG, PNG, WebP, JPEG XL, AVIF（出力は常にJPEG。メタデータ編集は JPEG と JPEG XL のみ）
 
 ## セットアップ
 
@@ -43,7 +43,9 @@ Developer Command Prompt で開く必要はありません。meson が MSVC を�
   - 例: `winget install bloodrock.pkg-config-lite`。PATH は新しいシェルから有効になります
 - **ビルド時のネットワーク接続**（`code.videolan.org` から dav1d を取得する）
 
-環境変数 `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always` を、**ビルドのたびに**ビルドするシェルで設定します。
+内部ビルドには環境変数 `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always` が要ります。
+`make`（`make release` など）は Windows ではこれを自動で設定します。
+`cargo` を直接実行するときは、**ビルドのたびに**ビルドするシェルで設定します。
 PowerShell の例:
 
 ```powershell
@@ -267,7 +269,7 @@ picture-tool-rust/
 
 - 入力の ICC プロファイルを見て、JPEG / PNG / WebP は sRGB に変換する。出力には sRGB の ICC プロファイルを埋め込む
 - ファイル名: `{元のファイル名}_processed.jpg`（重複時は連番追加）
-- 元の画像ファイルは上書きしない（`--delete-originals`で明示的に削除）
+- 元の画像ファイルは上書きしない（`--delete-originals`で明示的に削除。途中で切れたJPEGは変換に失敗し、元は残る）
 - 読み込み失敗した画像はスキップして継続
 - JPEG XL / AVIF の向きは画像本体の情報（JPEG XL はコードストリーム、AVIF は `irot` / `imir`）に従い、Exif の Orientation は使わない
 - 既知の制限: AVIF の切り抜き（`clap`）・グリッド分割された画像・アニメーション（`avis`）には対応しない。HDR・広色域の JPEG XL / AVIF は色管理せず 8bit に落とすため、色がずれることがある
@@ -288,7 +290,7 @@ picture-tool-rust/
   処理は続く。スワップ（スワップ領域・zram・ページファイル）の無い PC では、単独処理の最中に OS がプロセスを終了させることがある
 - AVIF についての既知の制限（デコーダを libdav1d に替えたことによるもの）
   - 壊れた AVIF を読むと、libdav1d のログや内部エラーのメッセージが stderr に出ることがある（読み込みは 1 枚の失敗として扱われ、処理は続く）
-  - ★（評価）の読み書きは JPEG のみ。JPEG XL / AVIF は常に「未評価」になる
+  - ★（評価）の読み書きは JPEG と JPEG XL のみ。AVIF は常に「未評価」になる
   - 主ブランド（`ftyp` の major brand）が `avif` 以外の AVIF は開けない（互換ブランドだけに `avif` があるものを含む）
   - 仕様に反する次のファイルは開けない: 行列係数が予約値 3 の AVIF、1 つの AV1 データにシーケンスヘッダが 2 個以上ある AVIF、
     アルファの寸法が主画像と違う AVIF
@@ -301,6 +303,7 @@ picture-tool-rust/
 |---|---|
 | `0` | 全部変換できた（画像が1枚も見つからなかった場合も `0`） |
 | `1` | **1枚でも変換できなかった**、または起動時に失敗した（入力フォルダーが無い等） |
+| `2` | 引数の指定が誤っている（必須の引数が無い、値が範囲外など。`sort` も同じ） |
 
 `--max-size` に収まらなかった枚数は失敗に数えません（変換自体はできています）。
 警告として stderr に出るだけで、終了コードは `0` のままです。
@@ -363,7 +366,7 @@ This software is based in part on the work of the Independent JPEG Group.
 `{名前}_light.svg` / `{名前}_light.png`（SVG 優先）。
 どのメーカー名（Exif の Make タグ）でどのファイルを使うかは、
 `assets/` の1つ上（例: `~/.config/picture-tool/model_map_custom.json`）に置いた
-JSON で上書きできます。`logo_match` と `lens_brand_match` は**両方とも必須**です。
+JSON で上書きできます。`logo_match` と `lens_brand_match` は、どちらか片方だけでも構いません。
 
 ```json
 {

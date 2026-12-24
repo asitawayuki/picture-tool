@@ -122,7 +122,8 @@ fn main() -> Result<ExitCode> {
         let mut config = if let Some(ref path) = args.preset_file {
             let json = std::fs::read_to_string(path)
                 .with_context(|| format!("Failed to read preset file: {}", path.display()))?;
-            serde_json::from_str::<core::exif_frame::ExifFrameConfig>(&json)?
+            serde_json::from_str::<core::exif_frame::ExifFrameConfig>(&json)
+                .with_context(|| format!("Failed to parse preset file: {}", path.display()))?
         } else {
             let all = core::exif_frame::preset::list_all_presets(dirs.user_presets_dir.as_deref());
             let (config, warning) = select_preset(all, &args.preset);
@@ -236,7 +237,7 @@ fn main() -> Result<ExitCode> {
             }
             Err(e) => {
                 eprintln!(
-                    "[{}/{}] {} ✗ Error: {}",
+                    "[{}/{}] {} ✗ Error: {:#}",
                     i + 1,
                     total_count,
                     display_name(path),

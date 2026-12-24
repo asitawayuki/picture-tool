@@ -74,7 +74,7 @@
 <!-- role="list" は付けない。付けると子に role="listitem" が要り、
      それは button ロールを上書きしてしまう（「押せるもの」として
      支援技術に伝わらなくなる）。枚数と位置は各ボタンの aria-label が持つ -->
-<div class="strip" aria-label={label} bind:this={stripElement}>
+<div class="strip" role="group" aria-label={label} bind:this={stripElement}>
   {#each images as item, index (item.path)}
     {@const thumb = thumbnailFor(item.path, STRIP_THUMB)}
     {@const current = index === currentIndex}

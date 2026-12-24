@@ -100,9 +100,6 @@ pub fn run(args: &SortArgs) -> Result<ExitCode> {
         quality: args.quality,
     };
     let plan = plan_sort(&args.inbox, &args.root, &config)?;
-    for warning in &plan.warnings {
-        eprintln!("Warning: {warning}");
-    }
 
     if args.dry_run {
         for item in &plan.items {
@@ -121,7 +118,7 @@ pub fn run(args: &SortArgs) -> Result<ExitCode> {
         }
         true // CLI版はキャンセルなし
     };
-    let report = execute_sort(&plan, &config, args.overwrite, Some(Box::new(on_progress)));
+    let report = execute_sort(&plan, &config, args.overwrite, Some(Box::new(on_progress)))?;
     if interactive {
         eprintln!("\r\x1b[K");
     }

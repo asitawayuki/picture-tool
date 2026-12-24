@@ -17,8 +17,9 @@ static BUNDLED_FONT: OnceLock<FontArc> = OnceLock::new();
 pub fn load_font(path: Option<&str>) -> Result<FontArc> {
     match path {
         Some(p) => {
-            let data = std::fs::read(p).context("failed to read font file")?;
-            FontArc::try_from_vec(data).map_err(|_| anyhow::anyhow!("invalid font file"))
+            let data =
+                std::fs::read(p).with_context(|| format!("failed to read font file: {p}"))?;
+            FontArc::try_from_vec(data).map_err(|_| anyhow::anyhow!("invalid font file: {p}"))
         }
         // 呼び出し元（`render_exif_frame`）は Result を返し、`process_image` は
         // 失敗時に pad へフォールバックする。ここで panic するとその経路を丸ごと

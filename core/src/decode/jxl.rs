@@ -12,13 +12,17 @@ use super::isobmff;
 use anyhow::{Result, bail};
 use std::io::{self, Read, Seek, SeekFrom};
 
-pub(super) const CONTAINER_SIGNATURE: &[u8] = b"\0\0\0\x0CJXL \r\n\x87\n";
+pub(crate) const CONTAINER_SIGNATURE: &[u8] = b"\0\0\0\x0CJXL \r\n\x87\n";
 
 /// Exif（TIFF）の長さの上限
 ///
 /// JPEG の APP1 に入る Exif は 64KB までで、JPEG から作った JPEG XL もこれに収まる。
 /// 1MiB を超えるものは壊れているか細工されたものとみなし、読まない（`brob` の展開爆弾対策）。
 const MAX_EXIF_LEN: u64 = 1 << 20;
+
+/// XMP パケットを読む長さの上限。振り分けの読み取り（[`find_box`]）とメタデータの読み書きが
+/// 同じ値を使う
+pub(crate) const MAX_XMP_LEN: u64 = MAX_EXIF_LEN;
 
 /// コンテナを剥がしてコードストリーム（`jxlc` / `jxlp` の中身）だけを返す `Read`。
 /// 素のコードストリームはそのまま返す
@@ -147,7 +151,8 @@ pub(super) fn raw_xmp(r: impl Read + Seek) -> Result<Option<Vec<u8>>> {
 }
 
 /// 種類が `kind` の箱（または中身が `kind` の `brob`）の中身を、[`MAX_EXIF_LEN`] の上限つきで返す。
-/// 最初に見つかった 1 つだけを見る。無ければ、上限を超えれば `None`
+/// 最初に見つかった 1 つだけを見る。無ければ、上限を超えれば `None`。
+/// XMP に対する上限は [`MAX_XMP_LEN`]（同じ値）
 fn find_box(mut r: impl Read + Seek, kind: &[u8; 4]) -> Result<Option<Vec<u8>>> {
     if !starts_with_container_signature(&mut r)? {
         return Ok(None);
@@ -183,7 +188,7 @@ fn find_box(mut r: impl Read + Seek, kind: &[u8; 4]) -> Result<Option<Vec<u8>>> 
     Ok(None)
 }
 
-/// [`MAX_EXIF_LEN`] まで読む。超えたら `None`
+/// [`MAX_EXIF_LEN`]（XMP の上限 [`MAX_XMP_LEN`] と同じ値）まで読む。超えたら `None`
 fn read_capped(r: impl Read) -> io::Result<Option<Vec<u8>>> {
     let mut payload = Vec::new();
     r.take(MAX_EXIF_LEN + 1).read_to_end(&mut payload)?;

@@ -22,7 +22,7 @@ function keep(reason: KeepReason): SortItem {
 }
 
 function planOf(items: SortItem[]): SortPlan {
-  return { inbox: "/i", root: "/r", items, warnings: [] };
+  return { inbox: "/i", root: "/r", items };
 }
 
 describe("summarize（右パネルの要約: {photos} 枚 → {folders} フォルダー / うち上書き / 受け箱に残る）", () => {

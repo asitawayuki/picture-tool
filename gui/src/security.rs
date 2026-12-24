@@ -15,7 +15,7 @@
 //! | ファイル内容の読み出し | 実体パスが対応画像の拡張子を持つこと |
 //! | フォントの読み出し | 実体がユーザーフォントディレクトリ配下の ttf/otf であること |
 //! | 書き込み（変換の出力） | ネイティブダイアログで許可したルート配下 |
-//! | 書き込み（メタデータ編集） | 利用者がフォルダー単位で承認したルート配下の、既存の JPEG のみ |
+//! | 書き込み（メタデータ編集） | 利用者がフォルダー単位で承認したルート配下の、既存の JPEG と JPEG XL のみ |
 //! | 元ファイルの削除 | 実行ごとに OS ネイティブの確認ダイアログで承認されること |
 //! | 振り分けの登録（受け箱・ルート） | Rust 側が開いたフォルダー選択ダイアログの戻り値だけ。Rust が保存し Rust が読む。webview はパスを渡せない |
 //! | 振り分けの移動（受け箱から消す） | 受け箱の直下の `.jxl` と対の JPEG のうち、同じ中身が行き先にあることを確かめたものだけ。元ファイルの削除の確認は出さない（移動であって写真は失われない） |
@@ -40,7 +40,7 @@
 //! `writable_roots` と `metadata_roots`）。**それぞれのダイアログが承認したことだけを
 //! 承認する**ため ── 「出力先フォルダーを選択」のダイアログは既存写真の書き換えについて
 //! 一言も触れておらず、出力先に自分の写真フォルダーを選ぶのはごく普通の操作である。
-//! 集合を共有していると、その選択だけで webview が追加の同意なしに配下の全 JPEG の
+//! 集合を共有していると、その選択だけで webview が追加の同意なしに配下の全 JPEG・JPEG XL の
 //! メタデータを書き換えられてしまう（フロントの承認表示も実権限より狭くなり、
 //! 「まだ許可されていません」と出したまま書き込めてしまう）。
 //!
@@ -199,18 +199,26 @@ pub fn preset_name(raw: &str) -> Result<String, String> {
     Ok(raw.to_string())
 }
 
-/// メタデータを読み書きしてよい JPEG として検証し、実体のパスを返す
+/// メタデータを読み書きしてよい画像（JPEG・JPEG XL）として検証し、実体のパスを返す
 ///
-/// `readable_image` より**強い**。メタデータ編集の対象は JPEG だけで
-/// （spec §スコープ）、PNG / WebP / JPEG XL / AVIF は core の `metadata` が扱わない。
-pub fn readable_jpeg(raw: &str) -> Result<PathBuf, String> {
+/// `readable_image` より**強い**。メタデータ編集の対象は JPEG と JPEG XL だけで、
+/// PNG / WebP / AVIF は core の `metadata` が扱わない。見るのは拡張子だけで、
+/// 器を持たない JPEG XL など書き込めない形は core が中止する。
+pub fn readable_editable_image(raw: &str) -> Result<PathBuf, String> {
     let resolved = readable_image(raw)?;
-    let is_jpeg = resolved
+    let is_editable = resolved
         .extension()
         .and_then(OsStr::to_str)
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"));
-    if !is_jpeg {
-        return Err(format!("Metadata editing supports JPEG only: {}", raw));
+        .is_some_and(|ext| {
+            ["jpg", "jpeg", "jxl"]
+                .iter()
+                .any(|editable| ext.eq_ignore_ascii_case(editable))
+        });
+    if !is_editable {
+        return Err(format!(
+            "Metadata editing supports JPEG and JPEG XL only: {}",
+            raw
+        ));
     }
     Ok(resolved)
 }
@@ -218,7 +226,7 @@ pub fn readable_jpeg(raw: &str) -> Result<PathBuf, String> {
 /// 書き込んでよい画像として検証し、実体のパスを返す
 ///
 /// 条件は 3 つ:
-/// 1. 実体が JPEG であること
+/// 1. 実体が JPEG か JPEG XL であること
 /// 2. 承認済みルート配下であること
 /// 3. **既に存在するファイルであること**（`readable_image` が `is_file` を見る）
 ///
@@ -226,7 +234,7 @@ pub fn readable_jpeg(raw: &str) -> Result<PathBuf, String> {
 /// 無いので、塞げる分は塞ぐ。`writable_dir` が未作成パスを許すのと対照的なのは、
 /// あちらが「出力先フォルダーを作る」用途だから。
 pub fn writable_image(roots: &WritableRoots, raw: &str) -> Result<PathBuf, String> {
-    let resolved = readable_jpeg(raw)?;
+    let resolved = readable_editable_image(raw)?;
     if !roots.allows(&resolved) {
         return Err(format!(
             "This folder has not been approved for metadata editing: {}",
@@ -312,6 +320,13 @@ mod tests {
     fn write_real_jpeg(path: &Path) {
         let img = image::RgbImage::from_pixel(4, 4, image::Rgb([120, 120, 120]));
         image::DynamicImage::ImageRgb8(img).save(path).unwrap();
+    }
+
+    /// 器を持つ本物の JPEG XL を置く（`write_real_jpeg` と同じ理由で中身も本物にする）
+    fn write_real_jxl(path: &Path) {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/split.jxl");
+        fs::copy(fixture, path).unwrap();
     }
 
     // --- 読み出しの境界: 実体が対応画像形式のときだけ許可する ---
@@ -567,7 +582,7 @@ mod tests {
         assert!(writable_dir(&roots, "").is_err());
     }
 
-    // --- 書き込みの境界（メタデータ編集）: 承認済みルート配下の既存 JPEG のみ ---
+    // --- 書き込みの境界（メタデータ編集）: 承認済みルート配下の既存 JPEG・JPEG XL のみ ---
 
     #[test]
     fn writable_image_rejects_everything_before_the_user_approves_a_folder() {
@@ -586,6 +601,22 @@ mod tests {
         let roots = WritableRoots::default();
         roots.grant(fs::canonicalize(dir.path()).unwrap());
         assert!(writable_image(&roots, &as_str(&photo)).is_ok());
+    }
+
+    #[test]
+    fn writable_image_accepts_an_existing_jxl_under_an_approved_folder() {
+        let dir = TempDir::new().unwrap();
+        let roots = WritableRoots::default();
+        roots.grant(fs::canonicalize(dir.path()).unwrap());
+        for name in ["a.jxl", "B.JXL"] {
+            let photo = dir.path().join(name);
+            write_real_jxl(&photo);
+            assert_eq!(
+                writable_image(&roots, &as_str(&photo)),
+                Ok(fs::canonicalize(&photo).unwrap()),
+                "{name}"
+            );
+        }
     }
 
     /// **新規ファイル作成は一切許可しない。** メタデータ編集が新しいファイルを
@@ -614,7 +645,7 @@ mod tests {
         assert!(writable_image(&roots, &as_str(&photo)).is_err());
     }
 
-    /// JPEG 以外は、承認済みフォルダーの中にあっても拒否する
+    /// JPEG・JPEG XL 以外は、承認済みフォルダーの中にあっても拒否する
     #[test]
     fn writable_image_rejects_formats_the_metadata_module_cannot_handle() {
         let dir = TempDir::new().unwrap();
@@ -669,6 +700,29 @@ mod tests {
         // 落ちているのではない）
         assert!(readable_image(&as_str(&link)).is_ok());
         assert!(writable_image(&roots, &as_str(&link)).is_err());
+    }
+
+    /// 上と同じ分離を `.jxl` という名前のリンクでも行う
+    #[cfg(unix)]
+    #[test]
+    fn writable_image_rejects_a_jxl_named_symlink_whose_target_is_a_png() {
+        let approved = TempDir::new().unwrap();
+        let png = approved.path().join("real.png");
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3])))
+            .save(&png)
+            .unwrap();
+        let link = approved.path().join("innocent.jxl");
+        std::os::unix::fs::symlink(&png, &link).unwrap();
+
+        let roots = WritableRoots::default();
+        roots.grant(fs::canonicalize(approved.path()).unwrap());
+        // 前提条件: リンクは辿れて画像として読める
+        assert!(readable_image(&as_str(&link)).is_ok());
+        let error = writable_image(&roots, &as_str(&link)).unwrap_err();
+        assert!(
+            error.starts_with("Metadata editing supports JPEG and JPEG XL only: "),
+            "{error}"
+        );
     }
 
     /// **変換の出力先として承認しただけのフォルダーでは、メタデータ編集を拒否する。**
