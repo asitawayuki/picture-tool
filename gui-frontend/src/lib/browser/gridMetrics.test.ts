@@ -11,14 +11,16 @@ import { describe, expect, test } from "bun:test";
 import {
   GRID_GAP,
   GRID_PADDING,
-  LABEL_HEIGHT,
   MAX_THUMB_SIZE,
   MIN_THUMB_SIZE,
   OVERSCAN_ROWS,
   computeGridMetrics,
   computeVisibleRange,
+  scrollTopKeepingAnchor,
   scrollTopToReveal,
   tileLabel,
+  tilePosition,
+  type GridMetrics,
 } from "./gridMetrics";
 
 describe("computeGridMetrics", () => {
@@ -82,24 +84,55 @@ describe("computeGridMetrics", () => {
     expect(computeGridMetrics(800, 200, 0).totalRows).toBe(0);
   });
 
-  test("行高は 4:5 のタイル ＋ ファイル名 ＋ gap", () => {
+  test("行の送りは、4:5 の写真 ＋ ファイル名と★の 2 行 ＋ 枠 ＋ 行間", () => {
+    // 幅 800 / N=200 → 3 列・タイル幅 253.33px。枠の内側 241.33px に 4:5 の写真 301.67px、
+    // 枠と内側の余白 12px、ファイル名と★の行 (4+16)×2 = 40px でタイル 353.67px、
+    // 行間 8px を足して 361.67px（手計算した値。式を書き写すと式ごと間違えても一致する）
     const m = computeGridMetrics(800, 200, 200);
-    expect(m.rowHeight).toBeGreaterThan((m.tileWidth * 5) / 4);
-    // 行高がタイル分しか無いと、ファイル名の行だけ毎行はみ出て
-    // 仮想化の行位置が下へずれていく
-    expect(m.rowHeight - (m.tileWidth * 5) / 4).toBeCloseTo(LABEL_HEIGHT + GRID_GAP, 5);
+    expect(m.tileHeight).toBeCloseTo(353.67, 1);
+    expect(m.rowHeight).toBeCloseTo(361.67, 1);
+  });
+});
+
+describe("タイルの位置と一覧の高さ", () => {
+  // 幅 800 / N=200 → 3 列・タイル幅 253.33px・行の送り 361.67px（上のテストの手計算）
+  const metrics = computeGridMetrics(800, 200, 10);
+
+  test("左上から列の順に並び、行が変わると左端へ戻る", () => {
+    const at = (index: number) => tilePosition(metrics, index);
+    expect(at(0)).toEqual({ top: 12, left: 12 });
+    expect(at(1).top).toBe(12);
+    expect(at(1).left).toBeCloseTo(273.33, 1);
+    expect(at(3).top).toBeCloseTo(373.67, 1);
+    expect(at(3).left).toBe(12);
+    expect(at(4).left).toBeCloseTo(273.33, 1);
+  });
+
+  test("右端の列は、右の余白 12px を残して収まる", () => {
+    expect(tilePosition(metrics, 2).left + metrics.tileWidth).toBeCloseTo(788, 5);
+  });
+
+  test("一覧の高さは、最後の行の下に余白 12px を足した位置で終わる", () => {
+    // 10 枚は 4 行。12 + 361.67×3 + 353.67 + 12 = 1462.67
+    expect(metrics.contentHeight).toBeCloseTo(1462.67, 1);
+    expect(tilePosition(metrics, 9).top + metrics.tileHeight + 12).toBeCloseTo(
+      metrics.contentHeight,
+      5,
+    );
+  });
+
+  test("0 件なら上下の余白だけになる", () => {
+    expect(computeGridMetrics(800, 200, 0).contentHeight).toBe(24);
   });
 });
 
 describe("computeVisibleRange", () => {
   const metrics = computeGridMetrics(800, 200, 3000); // 3 列
 
-  test("先頭では前方の余白が 0 で、後方に残り全部が積まれる", () => {
+  test("先頭では最初の 1 枚から描く", () => {
     const r = computeVisibleRange(metrics, 0, 800, 3000);
     expect(r.firstRow).toBe(0);
     expect(r.startIndex).toBe(0);
-    expect(r.paddingTop).toBe(0);
-    expect(r.paddingBottom).toBeGreaterThan(0);
   });
 
   test("前後 OVERSCAN_ROWS 行分を余分に描く", () => {
@@ -107,21 +140,8 @@ describe("computeVisibleRange", () => {
     expect(r.firstRow).toBe(10 - OVERSCAN_ROWS);
   });
 
-  test("前後の余白の合計 ＋ 描画分の高さが総高と一致する", () => {
-    // ここがずれるとスクロールバーの長さが動き、スクロールが飛ぶ
-    for (const scrollTop of [0, 500, 5000, 50_000]) {
-      const r = computeVisibleRange(metrics, scrollTop, 800, 3000);
-      const rendered = (r.lastRow - r.firstRow + 1) * metrics.rowHeight;
-      expect(r.paddingTop + rendered + r.paddingBottom).toBeCloseTo(
-        metrics.totalRows * metrics.rowHeight,
-        5,
-      );
-    }
-  });
-
   test("描く範囲は必ず可視部分を覆う", () => {
-    // overscan の符号を間違えると「見えている行を描いていない」まま
-    // 上の高さ一致の検査は通ってしまう
+    // overscan の符号を間違えると、見えている行を描かない
     for (const scrollTop of [0, 500, 5000, 50_000]) {
       const r = computeVisibleRange(metrics, scrollTop, 800, 3000);
       const visibleTop = Math.min(scrollTop, (metrics.totalRows - 1) * metrics.rowHeight);
@@ -136,14 +156,12 @@ describe("computeVisibleRange", () => {
     const r = computeVisibleRange(metrics, 10_000_000, 800, 3000);
     expect(r.lastRow).toBe(metrics.totalRows - 1);
     expect(r.endIndex).toBe(2999);
-    expect(r.paddingBottom).toBe(0);
   });
 
-  test("末尾を超えた位置でも前方の余白が総高を超えない", () => {
+  test("末尾を超えた位置でも空の範囲にならない", () => {
     // 列数を増やすと総高が縮む。要素側が clamp されるまでの 1 フレーム、
-    // 古い scrollTop で描くことになる。ここで抑えないと画面が飛ぶ
+    // 古い scrollTop で描くことになる。ここで抑えないと 1 枚も描かれない
     const r = computeVisibleRange(metrics, 10_000_000, 800, 3000);
-    expect(r.paddingTop).toBeLessThanOrEqual(metrics.totalRows * metrics.rowHeight);
     expect(r.firstRow).toBeLessThanOrEqual(r.lastRow);
   });
 
@@ -152,8 +170,6 @@ describe("computeVisibleRange", () => {
     const r = computeVisibleRange(empty, 0, 800, 0);
     expect(r.startIndex).toBe(0);
     expect(r.endIndex).toBe(-1);
-    expect(r.paddingTop).toBe(0);
-    expect(r.paddingBottom).toBe(0);
   });
 
   test("幅も高さも 0 の初回描画でも、要素の範囲内の空でない範囲を返す", () => {
@@ -164,8 +180,6 @@ describe("computeVisibleRange", () => {
     expect(r.startIndex).toBe(0);
     expect(r.endIndex).toBeGreaterThanOrEqual(r.startIndex);
     expect(r.endIndex).toBeLessThanOrEqual(99);
-    expect(r.paddingTop).toBe(0);
-    expect(Number.isFinite(r.paddingBottom)).toBe(true);
   });
 });
 
@@ -188,7 +202,7 @@ describe("指定の1枚を可視範囲に入れる", () => {
     expect(scrollTopToReveal(metrics, 0, 2000, 600)).toBe(0);
   });
 
-  // 末尾を超えて飛ぶと paddingTop が総高を超えて画面が壊れる。
+  // 末尾を超えた位置はブラウザーがクランプするので、state と DOM が食い違う。
   // ここは bottom 分岐（bottom = totalRows*rowHeight を超えない）を通るので、
   // 戻り値は max と厳密に一致するはず ── toBeLessThanOrEqual だと
   // クランプが無くても数学的に成立してしまう恒真式になる（下のテストで実測済み）
@@ -223,5 +237,45 @@ describe("tileLabel", () => {
     expect(tileLabel("a.jpg", 3, false)).toBe("a.jpg ★3");
     expect(tileLabel("a.jpg", null, true)).toBe("a.jpg 未保存");
     expect(tileLabel("a.jpg", 5, true)).toBe("a.jpg ★5 未保存");
+  });
+});
+
+describe("scrollTopKeepingAnchor", () => {
+  const grid = (columns: number, rowHeight: number): GridMetrics => ({
+    columns,
+    rowHeight,
+    tileWidth: 0,
+    tileHeight: 0,
+    totalRows: 1000,
+    contentHeight: 0,
+    thumbnailSize: 256,
+  });
+
+  test("列が減ったら、先頭の行の最初の 1 枚がある行へ移す", () => {
+    // 4 列・行 300px で 10 行目の先頭 = 40 枚目。2 列・行 400px では 20 行目 = 8000px
+    expect(scrollTopKeepingAnchor(grid(4, 300), grid(2, 400), 3000)).toBe(8000);
+  });
+
+  test("列が増えたら、手前の位置へ戻す", () => {
+    // 2 列・行 400px で 20 行目 = 40 枚目。4 列・行 300px では 10 行目 = 3000px
+    expect(scrollTopKeepingAnchor(grid(2, 400), grid(4, 300), 8000)).toBe(3000);
+  });
+
+  test("行の途中まで見えていた割合も引き継ぐ", () => {
+    // 10.5 行目（半分スクロール済み）→ 20.5 行目 = 8200px
+    expect(scrollTopKeepingAnchor(grid(4, 300), grid(2, 400), 3150)).toBe(8200);
+  });
+
+  test("基準の 1 枚が新しい列数で行の途中に来るなら、その 1 枚を含む行へ", () => {
+    // 3 列で 5 行目の先頭 = 15 枚目。2 列では 7 行目（14・15 枚目）= 700px
+    expect(scrollTopKeepingAnchor(grid(3, 100), grid(2, 100), 500)).toBe(700);
+  });
+
+  test("先頭にいるなら先頭のまま", () => {
+    expect(scrollTopKeepingAnchor(grid(4, 300), grid(2, 400), 0)).toBe(0);
+  });
+
+  test("行の高さが未確定（0）なら動かさない", () => {
+    expect(scrollTopKeepingAnchor(grid(1, 0), grid(4, 300), 500)).toBe(500);
   });
 });

@@ -2,11 +2,13 @@
   import { tick, untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
   import {
-    GRID_PADDING,
     computeGridMetrics,
     computeVisibleRange,
+    scrollTopKeepingAnchor,
     scrollTopToReveal,
     tileLabel,
+    tilePosition,
+    type GridMetrics,
   } from "./gridMetrics";
   import type { RequestKind } from "./requestQueue";
   import type { ImageEntry } from "../types";
@@ -64,9 +66,9 @@
     onRevealDone,
   }: Props = $props();
 
-  /** スクロールする箱。仮想化の余白は持たない */
+  /** スクロールする箱。一覧の高さは持たない */
   let scroller: HTMLDivElement | undefined = $state();
-  /** role="listbox" の箱。仮想化の余白と列指定はこちらに付く */
+  /** role="listbox" の箱。一覧全体の高さはこちらに付く */
   let listbox: HTMLDivElement | undefined = $state();
   let containerWidth = $state(0);
   let viewportHeight = $state(0);
@@ -74,7 +76,7 @@
   // mount 時に親が持っている位置へ戻す。以降は onscroll が親へ書き戻す。
   //
   // **`$effect.pre` にしてあるのは、state だけを書く経路の受け皿だから。**
-  // 仮想化余白の更新（render effect）より後に回すと、一覧が縮んだ総高で
+  // 一覧の高さの更新（render effect）より後に回すと、一覧が縮んだ総高で
   // ブラウザーがクランプした値が scroll イベント経由で onscroll から書き戻され、
   // 親が書いた位置が DOM へ届く前に潰れる。一覧が縮む turn は実在する
   // （★で絞り込み中に「保存して次の写真へ」→ `revealPath` の doc を見よ）。
@@ -88,10 +90,10 @@
   //
   // **幅と高さがどちらも測れてから。** 幅は `bind:clientWidth` が後から入れるので、mount 直後は
   // 0 のことがあり、そのまま計算すると 1 列として誤った位置を書いて `gridScrollTop` の復元を上書きする。
-  // **書くのは新しい列数で仮想化の余白が描き直された後。** 余白が伸びる前に `scrollTop` を書くと、
+  // **書くのは新しい列数で一覧の高さが描き直された後。** 高さが伸びる前に `scrollTop` を書くと、
   // ブラウザーが今の（短い）高さでクランプして狙った位置に届かない。`$effect`（`$effect.pre` ではない）
-  // にしても、幅が入った同じフラッシュの中ではまだ DOM が古いことを実測した（列指定が `repeat(1, 1fr)`、
-  // `scrollHeight` 79,185px のまま。要る高さは約 23 万 px）。`tick()` で描き直しを待ってから書く
+  // にしても、幅が入った同じフラッシュの中ではまだ DOM が古いことを実測した
+  // （`scrollHeight` 79,185px のまま。要る高さは約 23 万 px）。`tick()` で描き直しを待ってから書く
   $effect(() => {
     const path = pendingReveal;
     if (path === null || containerWidth <= 0 || viewportHeight <= 0) return;
@@ -111,6 +113,41 @@
   });
 
   let metrics = $derived(computeGridMetrics(containerWidth, tileWidth, images.length));
+
+  /**
+   * 列数か行の高さが変わったら（ウィンドウ幅・パネルの開閉・サイズのスライダー）、
+   * 先頭に見えていた写真を先頭に保つ。`scrollTop` は px なので、何もしなければ
+   * 列数が変わった瞬間に別の写真が先頭に来る。
+   *
+   * **幅が測れる前の寸法は基準にしない。** mount 直後は幅 0（1 列扱い）で、そこから
+   * 実際の幅へ変わるのを「列数の変化」と見ると、親から復元した位置を書き換えてしまう。
+   *
+   * DOM へは一覧の高さが描き直された後（`tick()`）にも書く。列が減ると総高が伸びるが、
+   * 伸びる前に書くとブラウザーが今の高さでクランプして狙いに届かない
+   * （`pendingReveal` の `$effect` と同じ理由）
+   */
+  let laidOut: GridMetrics | null = null;
+  $effect.pre(() => {
+    const next = metrics;
+    if (containerWidth <= 0) return;
+    const previous = laidOut;
+    laidOut = next;
+    if (
+      previous === null ||
+      (previous.columns === next.columns && previous.rowHeight === next.rowHeight)
+    ) {
+      return;
+    }
+    const target = scrollTopKeepingAnchor(
+      previous,
+      next,
+      untrack(() => scrollTop),
+    );
+    scrollTop = target;
+    void tick().then(() => {
+      if (scroller && scroller.scrollTop !== target) scroller.scrollTop = target;
+    });
+  });
   let range = $derived(computeVisibleRange(metrics, scrollTop, viewportHeight, images.length));
   let visible = $derived(
     range.endIndex < range.startIndex ? [] : images.slice(range.startIndex, range.endIndex + 1),
@@ -225,7 +262,7 @@
    * 保存した 1 枚の `rating` をその場で書き換えるので、★で絞り込み中なら
    * **保存した写真自身が絞り込みから外れて一覧が 1 枚縮む**。
    * 「未評価だけ」で絞り込んで★を付けながら送る選別作業では毎回必ず起きる。
-   * state だけを書くと、余白が縮んだ瞬間にブラウザーが `scrollTop` を新しい末尾へ
+   * state だけを書くと、一覧の高さが縮んだ瞬間にブラウザーが `scrollTop` を新しい末尾へ
    * クランプし、その `scroll` を `onscroll` が書き戻して最大 1 行分ずれる
    */
   export function revealPath(path: string) {
@@ -240,13 +277,13 @@
    * 先頭へ戻す。呼ぶのは App の「絞り込みと並び順が変わったら先頭へ戻す」だけ。
    *
    * **`scrollTop` への代入だけでは足りず、`scroller` も同じ turn で 0 にする。**
-   * 一覧が短くなると仮想化の余白が縮み、その瞬間にブラウザーが `scrollTop` を
+   * 一覧が短くなると高さが縮み、その瞬間にブラウザーが `scrollTop` を
    * 新しい末尾へクランプして `scroll` イベントを撒く。`onscroll` がそれを
    * 書き戻すと、親が state に書いた 0 は DOM へ届く前に消える
    * （実測: 全体 e2e の約半分で「絞り込んだ結果の末尾」が出たまま固定された。
    * `$effect.pre` に寄せてもこの順は保証できない ── 親の書き込みで初めて
-   * dirty になった pre effect は、余白の更新より後のフラッシュへ回されうる）。
-   * 余白が縮む前にここで DOM を 0 にしておけば、クランプ自体が起きない
+   * dirty になった pre effect は、高さの更新より後のフラッシュへ回されうる）。
+   * 高さが縮む前にここで DOM を 0 にしておけば、クランプ自体が起きない
    */
   export function scrollToTop() {
     scrollTop = 0;
@@ -303,22 +340,17 @@
 </script>
 
 <div class="photo-grid">
-  <!-- 可視高はこの外枠（スクロールする箱）で測る。**仮想化の余白
-       （padding-top / padding-bottom）が付く要素の clientHeight を bind しては
-       ならない** ── 測る対象と変える対象が同じになり、
-       「余白が伸びる → 測り直す → 描画範囲が変わる → 余白が縮む」の
-       帰還路ができてフレームごとに振動する（実測: 可視範囲が
-       [0,14] と [0,2993] を延々と往復し、毎回 3,000 件の要求を捨てる）。
-       外枠には余白が付かないので高さが動かない -->
-  <!-- **スクロールする箱と listbox を分ける。**
-       仮想化の余白（padding-top / padding-bottom）はスクロールする箱には
-       付けられない ── padding は要素自身の padding box を膨らませるので、
-       `overflow-y: auto` の要素に 34 万 px の padding を付けると、
-       その要素自体が 34 万 px の高さになってスクロールしなくなる
-       （実測: `clientHeight` も 340,977px になり、可視高の測定も壊れる）。
-       余白は内側の listbox に付け、スクロールと可視高は外側の箱が持つ。
-       spec §4-1 の「スペーサー要素を listbox の直接の子にしてはならない」は
-       これで満たされている（listbox の子は option だけ）。 -->
+  <!-- **スクロールする箱と listbox を分ける。** 一覧全体の高さは内側の listbox が持ち、
+       スクロールと可視高は外側の箱が持つ。高さを持つ要素の clientHeight を bind しては
+       ならない ── 測る対象と変える対象が同じになり、描画範囲と高さが互いを動かして振動する。
+       spec §4-1 の「スペーサー要素を listbox の直接の子にしてはならない」も
+       これで満たされている（listbox の子は option だけ）。
+
+       **タイルは 1 枚ずつ絶対位置に置く。CSS の grid に並べさせない。**
+       出荷先の WebKitGTK（2.54）は、grid の先頭に行を足した直後の 1 フレームだけ、残りのタイルを
+       1 行下に置く。スクロールで描画範囲が入れ替わるたびに写真が跳ねてちらつく
+       （実測: 420 フレーム中 44。余白を transform に替えても、grid-area で行と列を
+       明示しても残り、絶対位置で 0 になった）。Chromium では起きないので e2e は検知できない -->
   <div
     class="scroller"
     bind:this={scroller}
@@ -334,12 +366,11 @@
       bind:this={listbox}
       bind:clientWidth={containerWidth}
       onkeydown={handleKeydown}
-      style:grid-template-columns="repeat({metrics.columns}, 1fr)"
-      style:padding-top="{GRID_PADDING + range.paddingTop}px"
-      style:padding-bottom="{GRID_PADDING + range.paddingBottom}px"
+      style:height="{metrics.contentHeight}px"
     >
       {#each visible as image, offset (image.path)}
         {@const index = range.startIndex + offset}
+        {@const position = tilePosition(metrics, index)}
         {@const thumb = thumbnailFor(image.path, metrics.thumbnailSize)}
         {@const stars = image.rating}
         {@const unsaved = unsavedPath === image.path}
@@ -359,6 +390,10 @@
           aria-label={tileLabel(image.name, stars, unsaved)}
           tabindex={index === rovingIndex ? 0 : -1}
           data-index={index}
+          style:top="{position.top}px"
+          style:left="{position.left}px"
+          style:width="{metrics.tileWidth}px"
+          style:height="{metrics.tileHeight}px"
           onclick={(e) => {
             // tabindex="-1" の要素はクリックでフォーカスされるが、エンジンによって
             // 挙動が違う（出荷先は WebKitGTK）。上の $effect が「グリッド内に
@@ -382,12 +417,15 @@
             {/if}
           </div>
           <span class="filename">{image.name}</span>
-          {#if unsaved}
-            <span class="unsaved-mark" title="未保存の変更があります" aria-hidden="true">●</span>
-          {/if}
-          {#if stars}
-            <span class="stars" aria-hidden="true">{"★".repeat(stars)}</span>
-          {/if}
+          <!-- ★と未保存の印の行。**どちらも無くても場所を取る**（gridMetrics.ts の LABEL_LINE） -->
+          <span class="marks" aria-hidden="true">
+            {#if unsaved}
+              <span class="unsaved-mark" title="未保存の変更があります">●</span>
+            {/if}
+            {#if stars}
+              <span class="stars">{"★".repeat(stars)}</span>
+            {/if}
+          </span>
         </div>
       {/each}
     </div>
@@ -410,19 +448,19 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* ブラウザーのスクロールアンカリングを切る。タイルが入れ替わるたびに
+       ブラウザーが独自に scrollTop を補正し、行位置の計算と食い違う
+       （位置を保つのは PhotoGrid の $effect.pre が受け持つ） */
+    overflow-anchor: none;
   }
 
-  /* gap と左右 padding は gridMetrics.ts の GRID_GAP / GRID_PADDING と
-     同じ値であることが行位置の前提。片方だけ変えないこと */
   .grid {
-    display: grid;
-    gap: var(--space-2);
-    align-content: start;
-    padding-left: var(--space-3);
-    padding-right: var(--space-3);
+    position: relative;
   }
 
+  /* 位置と大きさは gridMetrics.ts が決める（中身の高さに任せない） */
   .tile {
+    position: absolute;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -431,8 +469,11 @@
     border-radius: var(--md-sys-shape-corner-sm);
     cursor: pointer;
     color: var(--md-sys-color-on-surface);
-    /* 選択とフォーカスの枠がタイル幅を変えないよう、常に同じ太さの枠を持つ */
+    /* 選択とフォーカスの枠がタイル幅を変えないよう、常に同じ太さの枠を持つ。
+       枠・padding・gap は gridMetrics.ts の TILE_INSET / TILE_INNER_GAP と同じ値であること */
     border: 2px solid transparent;
+    min-height: 0;
+    overflow: hidden;
   }
 
   .tile.selected {
@@ -445,10 +486,12 @@
     box-shadow: var(--md-sys-elevation-shadow-2);
   }
 
+  /* 高さは行の残り（JS が 4:5 になるよう行の高さを決めている） */
   .thumb {
     position: relative;
+    flex: 1 1 0;
+    min-height: 0;
     width: 100%;
-    aspect-ratio: 4 / 5;
     overflow: hidden;
     border-radius: var(--shape-thumb);
     background: var(--md-sys-color-surface-container-high);
@@ -486,6 +529,19 @@
     color: var(--md-sys-color-on-primary);
     font: var(--md-sys-typescale-body-sm);
     font-weight: 700;
+  }
+
+  /* 2 行とも高さは gridMetrics.ts の LABEL_LINE */
+  .filename,
+  .marks {
+    flex: none;
+    height: 16px;
+    line-height: 16px;
+  }
+
+  .marks {
+    display: flex;
+    gap: var(--space-1);
   }
 
   .filename {

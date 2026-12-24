@@ -16,6 +16,11 @@ import { RequestQueue, type RequestKind } from "./requestQueue";
  * 待ち行列は RequestQueue が持つ。3 つとも役割が分かれている。
  */
 export interface ThumbnailQueue {
+  /**
+   * その解像度の絵。**まだ無ければ同じ写真の別の解像度の絵**（最後に届いたもの）を返す。
+   * タイルの大きさが変わると解像度（キャッシュの鍵）も変わるので、届くまでの間に
+   * 表示済みの絵がプレースホルダーへ戻ってちらつかないようにする。要求は別に `request` で出す
+   */
   get(path: string, maxDimension: number): string | undefined;
   request(path: string, maxDimension: number, kind?: RequestKind, index?: number): void;
   setVisibleRange(start: number, end: number): void;
@@ -42,6 +47,9 @@ export function createThumbnailQueue(): ThumbnailQueue {
   /** 処理中のキー。範囲外の破棄はここには効かない（spec §4-2） */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   const inFlight = new Set<string>();
+  /** 写真ごとに最後に届いた解像度の鍵。`get` の代わりの絵に使う。LRU で消えていれば使わない */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const latestKey = new Map<string, string>();
 
   /** 写真ごとに最後に見た版。同じ名前で書き出し直した写真に古い絵を出さないため */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
@@ -61,6 +69,7 @@ export function createThumbnailQueue(): ThumbnailQueue {
       getThumbnail(request.path, request.size)
         .then((base64) => {
           values.set(request.key, base64);
+          latestKey.set(request.path, request.key);
           // base64 は ASCII なので、文字数がそのまま保持バイト数の目安になる
           for (const evicted of budget.admit(request.key, base64.length)) {
             values.delete(evicted);
@@ -86,7 +95,11 @@ export function createThumbnailQueue(): ThumbnailQueue {
 
   return {
     get(path, maxDimension) {
-      const key = keyOf(path, maxDimension);
+      // 欲しい解像度を先に読む。無くてもリアクティブな依存はここで張られるので、
+      // 届いた時点で描き直される
+      const exact = keyOf(path, maxDimension);
+      const fallback = latestKey.get(path);
+      const key = values.has(exact) || fallback === undefined ? exact : fallback;
       const value = values.get(key);
       // 参照されたら LRU 上で新しい扱いにする。値そのものは変えないので
       // リアクティブな読み取りの中から呼んでも再描画は誘発しない
