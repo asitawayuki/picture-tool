@@ -50,7 +50,7 @@ export function metadataBlocker(s: {
   saving: boolean;
   dirty: boolean;
 }): Blocker | null {
-  if (!s.editable) return say("この形式には書き込めません（JPEG のみ）");
+  if (!s.editable) return say("この形式には書き込めません（JPEG・JPEG XL のみ）");
   if (!s.canWrite) return say("このフォルダーへの書き込みが未許可です", "grant");
   if (s.saving || s.loading) return silent;
   if (!s.loaded) return say("メタデータを読めなかったため保存できません");

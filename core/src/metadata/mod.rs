@@ -8,11 +8,15 @@
 //! **両方**へ同じ値を書く。両者は根拠タグが完全に分離しており、片方だけでは
 //! もう一方のアプリから「未設定」に見えるため。詳細は
 //! `docs/superpowers/specs/2026-08-18-metadata-editing-design.md`。
+//!
+//! JPEG XL は XMP だけを読み書きする（`Exif` ボックスは見ない）→
+//! `docs/superpowers/specs/2026-12-10-jxl-metadata-editing-design.md`。
 
 mod atomic;
 mod exif;
 pub(crate) mod header;
 mod jpeg;
+mod jxl;
 mod preserve;
 pub(crate) mod xmp;
 
@@ -109,11 +113,14 @@ pub(crate) fn percent_to_stars(percent: u16) -> Option<u8> {
     }
 }
 
+use crate::decode;
 use anyhow::{Context, Result};
 use img_parts::Bytes;
 use img_parts::jpeg::Jpeg;
 use little_exif::filetype::FileExtension;
 use little_exif::metadata::Metadata;
+use std::fs::File;
+use std::io::{BufReader, Cursor};
 use std::path::Path;
 
 /// 1 箇所ぶんの候補。`&'static str` は利用者に見せる場所の名前
@@ -146,13 +153,16 @@ fn pick(label: &str, candidates: Vec<Candidate>, warnings: &mut Vec<String>) -> 
     chosen
 }
 
-/// 画像から、人が編集する 3 項目を読む。
+/// 画像（JPEG・JPEG XL。中身で見分ける）から、人が編集する 3 項目を読む。
 ///
 /// 箇所ごとに値が食い違っていた場合は優先順位で 1 つ採り、
-/// 捨てた値の存在を `warnings` に積む。
+/// 捨てた値の存在を `warnings` に積む（保存できない JPEG XL では積まず、保存できない理由だけを積む）。
 pub fn read_metadata(path: &Path) -> Result<MetadataRead> {
-    let raw =
-        std::fs::read(path).with_context(|| format!("ファイルを読めません: {}", path.display()))?;
+    let unreadable = || format!("ファイルを読めません: {}", path.display());
+    let raw = std::fs::read(path).with_context(unreadable)?;
+    if decode::sniff_bytes(&raw) == decode::Format::Jxl {
+        return jxl::read(Cursor::new(raw)).with_context(unreadable);
+    }
     read_metadata_bytes(raw, path)
 }
 
@@ -208,6 +218,16 @@ pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
             }
         };
 
+    let metadata = resolve(&exif_side, &xmp_side, &mut warnings);
+    Ok(MetadataRead { metadata, warnings })
+}
+
+/// Exif と XMP の生の値から、優先順位で 3 項目を決める。捨てた値があれば `warnings` に積む
+fn resolve(
+    exif_side: &exif::ExifSide,
+    xmp_side: &xmp::XmpSide,
+    warnings: &mut Vec<String>,
+) -> EditableMetadata {
     let title = pick(
         "タイトル",
         vec![
@@ -215,7 +235,7 @@ pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
             ("Exif XPTitle", exif_side.title_xp.clone()),
             ("Exif ImageDescription", exif_side.title_description.clone()),
         ],
-        &mut warnings,
+        warnings,
     );
 
     let comment = pick(
@@ -225,7 +245,7 @@ pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
             ("Exif UserComment", exif_side.comment_user.clone()),
             ("Exif XPComment", exif_side.comment_xp.clone()),
         ],
-        &mut warnings,
+        warnings,
     );
 
     // ★は型が違うので、いったん文字列に寄せてから同じ仕組みに通す
@@ -248,28 +268,29 @@ pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
                     .map(|s| s.to_string()),
             ),
         ],
-        &mut warnings,
+        warnings,
     )
     .and_then(|s| s.parse::<u8>().ok());
 
-    Ok(MetadataRead {
-        metadata: EditableMetadata {
-            title,
-            comment,
-            rating,
-        },
-        warnings,
-    })
+    EditableMetadata {
+        title,
+        comment,
+        rating,
+    }
 }
 
-/// 拡張子だけで JPEG かどうかを見る。**中身は見ない** ──
+/// 拡張子だけで、編集できる形式（JPEG・JPEG XL）かを見る。**中身は見ない** ──
 /// ここは「読みに行くかどうか」の分岐であって、正しさの判定ではない
-/// （中身の検査は `header_bytes` の SOI 検査と `read_metadata` がやる）。
-/// 条件は `gui/src/security.rs` の `readable_jpeg` と同じ。
-fn has_jpeg_extension(path: &Path) -> bool {
+/// （読み方は中身で決める。JPEG の中身の検査は `header_bytes` の SOI 検査と `read_metadata` がやる）。
+/// 拡張子の条件は `gui/src/security.rs` の `readable_editable_image` と同じ。
+fn has_editable_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"))
+        .is_some_and(|ext| {
+            ["jpg", "jpeg", "jxl"]
+                .iter()
+                .any(|editable| ext.eq_ignore_ascii_case(editable))
+        })
 }
 
 /// JPEG の先頭（SOI〜SOS）だけから、人が編集する 3 項目を読む。
@@ -295,23 +316,30 @@ pub fn read_metadata_header(path: &Path) -> Result<MetadataRead> {
 ///
 /// | 段 | 動き |
 /// |---|---|
-/// | 1 | 拡張子が JPEG でなければ `Ok`（全項目 `None`） |
-/// | 2 | [`read_metadata_header`] で先頭だけ読む。`Ok` ならそれを返す |
-/// | 3 | `Err` なら [`read_metadata`]（全体読み）へフォールバック |
+/// | 1 | 拡張子が JPEG・JPEG XL でなければ `Ok`（全項目 `None`） |
+/// | 2 | 中身が JPEG XL なら、ボックスの見出しと `xml ` の中身だけを読んで返す（3・4 へは進まない） |
+/// | 3 | [`read_metadata_header`] で先頭だけ読む。`Ok` ならそれを返す |
+/// | 4 | `Err` なら [`read_metadata`]（全体読み）へフォールバック |
 ///
-/// **段 3 が要る理由**: 手書きの走査は「境界が 0xFF で始まっていない」等で `Err` を
+/// **段 4 が要る理由**: 手書きの走査は「境界が 0xFF で始まっていない」等で `Err` を
 /// 返すが、`read_metadata` は `img_parts` / `little_exif` にバイト列ごと渡すので
 /// 多少歪んでいても APP1 に辿り着けば読める。フォールバックが無いと、
 /// **いままで情報パネルで開けていた写真がエラートーストになる**（編集して保存する
 /// 導線ごと塞がる）。落ちるのは歪んだファイルだけなので、性能は現行以上に悪くならない。
 ///
-/// **段 1 は意図的に `read_metadata` と非対称**（`read_metadata` は非 JPEG で `Err`）。
+/// **段 1 は意図的に `read_metadata` と非対称**（`read_metadata` は JPEG でも JPEG XL でもなければ `Err`）。
 /// ★の読み取りは一覧表示の副作用なので、PNG が混ざっているだけで一覧が失敗したり
 /// 警告が出たりしてはいけない。段 1 に到達するのは `list_images` からの呼び出しだけで、
-/// 情報パネル側は `security::readable_jpeg` が先に非 JPEG を弾く。
+/// 情報パネル側は `security::readable_editable_image` が先に JPEG・JPEG XL 以外を弾く。
 pub fn read_metadata_fast(path: &Path) -> Result<MetadataRead> {
-    if !has_jpeg_extension(path) {
+    if !has_editable_extension(path) {
         return Ok(MetadataRead::default());
+    }
+    // 開けないファイルはここでは扱わず、下の全体読みに理由を言わせる
+    if matches!(decode::sniff(path), Ok(decode::Format::Jxl)) {
+        let unreadable = || format!("ファイルを読めません: {}", path.display());
+        let file = File::open(path).with_context(unreadable)?;
+        return jxl::read(BufReader::new(file)).with_context(unreadable);
     }
     match read_metadata_header(path) {
         Ok(read) => Ok(read),
@@ -352,6 +380,9 @@ impl EditableMetadata {
 
 /// 画像のメタデータセグメントだけを差し替える。**画素は再エンコードしない。**
 ///
+/// JPEG XL（中身で見分ける）は `xml ` ボックスだけを差し替える（無ければ足す）。`Exif` ボックスを
+/// 含むほかのボックスは変えない。書けない形（`jbrd` を持つなど）は理由を付けて Err にする。
+///
 /// `little_exif` は `unwrap()` が多数残っており、壊れた Exif で panic しうる既知の
 /// issue（#77）がある。core が panic するとアプリごと落ちるため `catch_unwind` で包む。
 ///
@@ -381,11 +412,14 @@ pub fn write_metadata(path: &Path, values: &EditableMetadata) -> Result<Vec<Stri
 fn write_inner(path: &Path, values: &EditableMetadata) -> Result<Vec<String>> {
     let original =
         std::fs::read(path).with_context(|| format!("ファイルを読めません: {}", path.display()))?;
-    let patched = build(&original, values)?;
+    let patched = match decode::sniff_bytes(&original) {
+        decode::Format::Jxl => jxl::build(&original, values)?,
+        _ => build(&original, values)?,
+    };
     atomic::replace_verified(path, &original, patched, values)
 }
 
-/// メタデータを差し替えたバイト列を作る。**ファイルには触らない。**
+/// JPEG のメタデータを差し替えたバイト列を作る。**ファイルには触らない。**
 ///
 /// XMP パケットは **`little_exif` を通す前の原本から**取り出す。順序を逆にすると、
 /// EXIF の書き込みが XMP セグメントに何をするかに依存してしまう。
@@ -1177,6 +1211,60 @@ mod tests {
         assert!(read.warnings.is_empty());
     }
 
+    #[test]
+    fn fast_and_full_reads_agree_on_jxl() {
+        use jxl::testing::{lrc_like, packet, refused_shapes};
+
+        let dir = tempfile::tempdir().unwrap();
+        let rated = lrc_like(Some(&packet("xmp:Rating=\"4\"", "")));
+        let mut shapes = vec![
+            ("rated.jxl".to_string(), rated.clone()),
+            ("plain.jxl".to_string(), lrc_like(None)),
+            // 拡張子と中身が食い違うもの
+            ("jxl-named.jpg".to_string(), rated),
+        ];
+        for (refusal, data) in refused_shapes() {
+            shapes.push((format!("{refusal:?}.jxl"), data));
+        }
+        let (_jpeg_dir, jpeg) = scratch("exif-only.jpg");
+        write_metadata(
+            &jpeg,
+            &EditableMetadata {
+                rating: Some(3),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        shapes.push(("jpeg-named.jxl".to_string(), std::fs::read(&jpeg).unwrap()));
+
+        let mut reads = std::collections::HashMap::new();
+        for (name, data) in shapes {
+            let path = dir.path().join(&name);
+            std::fs::write(&path, data).unwrap();
+            let full = read_metadata(&path).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            let fast = read_metadata_fast(&path).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            assert_eq!(fast.metadata, full.metadata, "{name}");
+            assert_eq!(fast.warnings, full.warnings, "{name}");
+            reads.insert(name, full);
+        }
+
+        // 前提条件: 比べた中身が空ばかりではない
+        assert_eq!(reads["rated.jxl"].metadata.rating, Some(4));
+        assert_eq!(reads["jxl-named.jpg"].metadata.rating, Some(4));
+        assert_eq!(reads["jpeg-named.jxl"].metadata.rating, Some(3));
+        assert!(!reads["Bare.jxl"].warnings.is_empty());
+    }
+
+    #[test]
+    fn uppercase_jxl_extension_is_read() {
+        use jxl::testing::{lrc_like, packet};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("PHOTO.JXL");
+        std::fs::write(&path, lrc_like(Some(&packet("xmp:Rating=\"4\"", "")))).unwrap();
+        assert_eq!(read_metadata_fast(&path).unwrap().metadata.rating, Some(4));
+    }
+
     /// **APP1 を持たない JPEG は、フォールバックへ落ちずに `Ok` かつ全項目 `None`。**
     ///
     /// これを `read_metadata_fast` で見てはならない ── 先頭走査が組み立てた
@@ -1261,5 +1349,367 @@ mod tests {
         let error = format!("{:#}", write_metadata(&path, &values).unwrap_err());
         assert!(error.contains("Exif が大きすぎ"), "{error}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    // --- JPEG XL の書き込み -------------------------------------------------
+
+    /// `data` を `name` で書いた作業用フォルダー
+    fn jxl_scratch(name: &str, data: &[u8]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        std::fs::write(&path, data).unwrap();
+        (dir, path)
+    }
+
+    /// ボックスを (種類, 見出しを含む全バイト) に切り分ける。
+    /// **実装の走査とは独立に書く**（同じ走査で比べると、走査の誤りが両側で打ち消し合う）
+    fn split_boxes(data: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let mut boxes = Vec::new();
+        let mut at = 0;
+        while at < data.len() {
+            let size32 = u32::from_be_bytes(data[at..at + 4].try_into().unwrap());
+            let size = match size32 {
+                0 => data.len() - at,
+                1 => u64::from_be_bytes(data[at + 8..at + 16].try_into().unwrap()) as usize,
+                n => n as usize,
+            };
+            let kind = String::from_utf8_lossy(&data[at + 4..at + 8]).into_owned();
+            boxes.push((kind, data[at..at + size].to_vec()));
+            at += size;
+        }
+        boxes
+    }
+
+    fn kinds(data: &[u8]) -> Vec<String> {
+        split_boxes(data)
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect()
+    }
+
+    fn without_xml(data: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let mut boxes = split_boxes(data);
+        boxes.retain(|(kind, _)| kind != "xml ");
+        boxes
+    }
+
+    fn xml_body(data: &[u8]) -> String {
+        let (_, whole) = split_boxes(data)
+            .into_iter()
+            .find(|(kind, _)| kind == "xml ")
+            .expect("xml ボックスが無い");
+        String::from_utf8(whole[8..].to_vec()).unwrap()
+    }
+
+    fn jxl_values() -> EditableMetadata {
+        EditableMetadata {
+            title: Some("港".into()),
+            comment: Some("夕方".into()),
+            rating: Some(2),
+        }
+    }
+
+    fn stars(rating: u8) -> EditableMetadata {
+        EditableMetadata {
+            rating: Some(rating),
+            ..Default::default()
+        }
+    }
+
+    const LRC_ORDER: [&str; 6] = ["JXL ", "ftyp", "jxlp", "Exif", "xml ", "jxlp"];
+
+    /// Lightroom の現像設定のうち 2 つ（元のパケットに書かれている形のまま）
+    const CRS: [&str; 2] = [
+        r#"crs:RawFileName="DSC05240.ARW""#,
+        r#"crs:Contrast2012="+18""#,
+    ];
+
+    #[test]
+    fn saving_to_a_lightroom_jxl_round_trips_and_keeps_other_boxes() {
+        use jxl::testing::{lightroom_packet, lrc_like};
+        let original = lrc_like(Some(&lightroom_packet()));
+        // 前提条件: LrC の並びで、保存前は値が入っていない
+        assert_eq!(kinds(&original), LRC_ORDER);
+        let (dir, path) = jxl_scratch("photo.jxl", &original);
+        assert_eq!(
+            read_metadata(&path).unwrap().metadata,
+            EditableMetadata::default()
+        );
+
+        let warnings = write_metadata(&path, &jxl_values()).unwrap();
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let read = read_metadata(&path).unwrap();
+        assert_eq!(read.metadata, jxl_values());
+        assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(kinds(&saved), LRC_ORDER);
+        assert_eq!(without_xml(&saved), without_xml(&original));
+        assert_eq!(entries(dir.path()), ["photo.jxl"]);
+    }
+
+    #[test]
+    fn saving_keeps_foreign_xmp_properties() {
+        use jxl::testing::{lightroom_packet, lrc_like};
+        let packet = lightroom_packet();
+        for property in CRS {
+            assert!(
+                packet.contains(property),
+                "前提条件が崩れている: {property}"
+            );
+        }
+        let (_dir, path) = jxl_scratch("photo.jxl", &lrc_like(Some(&packet)));
+
+        write_metadata(&path, &jxl_values()).unwrap();
+
+        let saved = xml_body(&std::fs::read(&path).unwrap());
+        // 前提条件: 中身は実際に書き換わっている
+        assert_ne!(saved, packet);
+        for property in CRS {
+            assert!(saved.contains(property), "{property} が消えた");
+        }
+    }
+
+    #[test]
+    fn saving_twice_keeps_the_layout() {
+        use jxl::testing::{lightroom_packet, lrc_like};
+        let original = lrc_like(Some(&lightroom_packet()));
+        let (_dir, path) = jxl_scratch("photo.jxl", &original);
+        write_metadata(&path, &jxl_values()).unwrap();
+
+        let second = EditableMetadata {
+            rating: Some(5),
+            ..jxl_values()
+        };
+        write_metadata(&path, &second).unwrap();
+
+        let read = read_metadata(&path).unwrap();
+        assert_eq!(read.metadata, second);
+        assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(kinds(&saved), LRC_ORDER);
+        assert_eq!(without_xml(&saved), without_xml(&original));
+        let body = xml_body(&saved);
+        for property in CRS {
+            assert!(body.contains(property), "{property} が消えた");
+        }
+    }
+
+    /// 8 バイトでない見出し（64 ビット長・長さ 0）を持つ器でも、置き換える範囲を取り違えない
+    #[test]
+    fn saving_to_a_jxl_with_a_64_bit_and_a_to_the_end_box() {
+        use jxl::testing::{container, packet, split_fixture_boxes};
+        let [exif, first, mut last]: [Vec<u8>; 3] = split_fixture_boxes().try_into().unwrap();
+        last[..4].copy_from_slice(&0_u32.to_be_bytes());
+        let xmp = packet("xmp:Rating=\"5\"", "");
+        let large = [
+            &1_u32.to_be_bytes()[..],
+            b"xml ",
+            &(16 + xmp.len() as u64).to_be_bytes(),
+            xmp.as_bytes(),
+        ]
+        .concat();
+        let original = container(&[first, exif, large, last]);
+        // 前提条件: 並びは LrC と同じで、保存前の★が読める
+        assert_eq!(kinds(&original), LRC_ORDER);
+        let (_dir, path) = jxl_scratch("photo.jxl", &original);
+        assert_eq!(read_metadata(&path).unwrap().metadata, stars(5));
+
+        let warnings = write_metadata(&path, &jxl_values()).unwrap();
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let read = read_metadata(&path).unwrap();
+        assert_eq!(read.metadata, jxl_values());
+        assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(kinds(&saved), LRC_ORDER);
+        assert_eq!(without_xml(&saved), without_xml(&original));
+    }
+
+    #[test]
+    fn a_jxl_without_xmp_gets_one_before_the_first_codestream_box() {
+        use jxl::testing::{fixture, lrc_like};
+        let cases: [(Vec<u8>, &[&str]); 2] = [
+            (
+                fixture("hdr_hlg.jxl"),
+                &["JXL ", "ftyp", "jxll", "xml ", "jxlc"],
+            ),
+            (
+                lrc_like(None),
+                &["JXL ", "ftyp", "xml ", "jxlp", "Exif", "jxlp"],
+            ),
+        ];
+        for (original, order) in cases {
+            // 前提条件: XMP を持たない
+            assert!(!kinds(&original).contains(&"xml ".to_string()));
+            let (_dir, path) = jxl_scratch("photo.jxl", &original);
+
+            write_metadata(&path, &stars(3)).unwrap();
+
+            let saved = std::fs::read(&path).unwrap();
+            assert_eq!(kinds(&saved), order);
+            assert_eq!(without_xml(&saved), split_boxes(&original));
+            assert_eq!(read_metadata(&path).unwrap().metadata, stars(3));
+        }
+    }
+
+    #[test]
+    fn saving_empty_values_to_a_jxl_without_xmp() {
+        use jxl::testing::lrc_like;
+        let (_dir, path) = jxl_scratch("photo.jxl", &lrc_like(None));
+
+        write_metadata(&path, &EditableMetadata::default()).unwrap();
+
+        let read = read_metadata(&path).unwrap();
+        assert_eq!(read.metadata, EditableMetadata::default());
+        assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+    }
+
+    #[test]
+    fn a_saved_jxl_still_decodes() {
+        use jxl::testing::{fixture, lrc_like};
+        for original in [lrc_like(None), fixture("hdr_hlg.jxl")] {
+            let (_dir, path) = jxl_scratch("photo.jxl", &original);
+            let before = crate::open_image_oriented(&path).unwrap();
+
+            write_metadata(&path, &jxl_values()).unwrap();
+
+            // 前提条件: ファイルは実際に書き換わっている
+            assert_ne!(std::fs::read(&path).unwrap(), original);
+            let after = crate::open_image_oriented(&path).unwrap();
+            assert_eq!(
+                (after.width(), after.height()),
+                (before.width(), before.height())
+            );
+        }
+    }
+
+    /// 保存が中止され、元ファイルが 1 バイトも変わらず、一時ファイルも残らないこと。
+    /// 返すのは利用者に見せるメッセージ
+    fn assert_refused(data: &[u8], values: &EditableMetadata) -> String {
+        let (dir, path) = jxl_scratch("photo.jxl", data);
+        let error = format!("{:#}", write_metadata(&path, values).unwrap_err());
+        assert!(error.contains("元ファイルは変更していません"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), data, "ファイルが変わった");
+        assert_eq!(entries(dir.path()), ["photo.jxl"]);
+        error
+    }
+
+    #[test]
+    fn refused_shapes_are_left_untouched() {
+        let shapes = jxl::testing::refused_shapes();
+        assert_eq!(shapes.len(), 7);
+        for (refusal, data) in shapes {
+            let error = assert_refused(&data, &stars(1));
+            assert!(error.contains(refusal.message()), "{refusal:?}: {error}");
+            // 保存の前に止まっている（一時ファイルを書いた後の検証ではない）
+            assert!(!error.contains("読み戻し"), "{refusal:?}: {error}");
+        }
+    }
+
+    const PACKET_TOO_LARGE: &str =
+        "書き込み後の XMP が 64KB を超え、振り分けで作る JPEG に入らなくなるため保存できません";
+
+    /// `attributes` に加えて、長さ `pad` の他名前空間の値を持つパケット
+    fn padded(attributes: &str, pad: usize) -> String {
+        jxl::testing::packet(
+            &format!("{attributes} other:pad=\"{}\"", "a".repeat(pad)),
+            "",
+        )
+    }
+
+    #[test]
+    fn a_packet_over_the_limit_after_patching_is_refused() {
+        use jxl::testing::lrc_like;
+        let titled = EditableMetadata {
+            title: Some("a".repeat(1000)),
+            ..stars(2)
+        };
+        let base = padded("", 0);
+        let growth =
+            |values: &EditableMetadata| xmp::patch(&base, values).unwrap().len() - base.len();
+        let by_stars = growth(&stars(2));
+        let by_title = growth(&titled);
+        assert!(by_title > by_stars);
+
+        let packet = padded("", xmp::MAX_XMP_PACKET_LEN - by_stars - base.len());
+        assert_eq!(packet.len(), xmp::MAX_XMP_PACKET_LEN - by_stars);
+        let data = lrc_like(Some(&packet));
+        // 前提条件: 同じ器に★だけなら、ちょうど上限で保存できる
+        let (_dir, path) = jxl_scratch("photo.jxl", &data);
+        write_metadata(&path, &stars(2)).unwrap();
+        assert_eq!(
+            xml_body(&std::fs::read(&path).unwrap()).len(),
+            xmp::MAX_XMP_PACKET_LEN
+        );
+
+        let error = assert_refused(&data, &titled);
+        assert!(error.contains(PACKET_TOO_LARGE), "{error}");
+    }
+
+    #[test]
+    fn a_packet_that_grows_when_divergent_properties_are_dropped_is_refused() {
+        use jxl::testing::lrc_like;
+        // 単一引用符の中の `"` は、属性を落として組み直すと `&quot;` に伸びる
+        let attributes = format!(
+            "xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" tiff:Orientation=\"1\" other:q='{}'",
+            "\"".repeat(1000)
+        );
+        let base_len = padded(&attributes, 0).len();
+        let packet = padded(&attributes, xmp::MAX_XMP_PACKET_LEN - 1000 - base_len);
+        let patched = xmp::patch(&packet, &stars(2)).unwrap();
+        let distributed = xmp::without_properties(&patched, &xmp::DIVERGENT).unwrap();
+        // 前提条件: 保存する中身は上限以下で、配布用に落とした後だけ超える
+        assert!(
+            patched.len() <= xmp::MAX_XMP_PACKET_LEN,
+            "{}",
+            patched.len()
+        );
+        assert!(
+            distributed.len() > xmp::MAX_XMP_PACKET_LEN,
+            "{}",
+            distributed.len()
+        );
+
+        let error = assert_refused(&lrc_like(Some(&packet)), &stars(2));
+        assert!(error.contains(PACKET_TOO_LARGE), "{error}");
+    }
+
+    /// 配布用に落とせば収まっても、JPEG XL に残る側が上限を超えるなら保存しない
+    /// （保存すると「64KB を超える XMP」になり、次から書けなくなる）
+    #[test]
+    fn a_packet_that_fits_only_after_dropping_properties_is_refused() {
+        use jxl::testing::lrc_like;
+        let attributes = "xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" tiff:Orientation=\"1\"";
+        let base = padded(attributes, 0);
+        let growth = xmp::patch(&base, &stars(2)).unwrap().len() - base.len();
+        let packet = padded(
+            attributes,
+            xmp::MAX_XMP_PACKET_LEN + 10 - growth - base.len(),
+        );
+        let patched = xmp::patch(&packet, &stars(2)).unwrap();
+        let distributed = xmp::without_properties(&patched, &xmp::DIVERGENT).unwrap();
+        // 前提条件: 元は上限以下で、保存する中身だけが超える
+        assert!(packet.len() <= xmp::MAX_XMP_PACKET_LEN, "{}", packet.len());
+        assert!(patched.len() > xmp::MAX_XMP_PACKET_LEN, "{}", patched.len());
+        assert!(
+            distributed.len() <= xmp::MAX_XMP_PACKET_LEN,
+            "{}",
+            distributed.len()
+        );
+
+        let error = assert_refused(&lrc_like(Some(&packet)), &stars(2));
+        assert!(error.contains(PACKET_TOO_LARGE), "{error}");
+    }
+
+    #[test]
+    fn an_unparsable_xmp_is_not_overwritten() {
+        use jxl::testing::{lrc_like, packet};
+        let broken = packet("xmp:Rating=\"5\"", "<a></b>");
+        let error = assert_refused(&lrc_like(Some(&broken)), &stars(1));
+        assert!(
+            error.contains("既存の XMP を読めないため書き込みを中止しました"),
+            "{error}"
+        );
     }
 }

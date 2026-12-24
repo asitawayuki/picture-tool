@@ -6,14 +6,14 @@
 use anyhow::{Context, Result, bail};
 use std::io::{self, Read, Seek, SeekFrom};
 
-pub(super) struct BoxHeader {
+pub(crate) struct BoxHeader {
     pub kind: [u8; 4],
     /// 中身の長さ。`None` はファイル末尾まで（size 0）
     pub body_len: Option<u64>,
 }
 
 /// 次の箱のヘッダを読む。ちょうどファイル末尾なら `None`
-pub(super) fn read_header(r: &mut impl Read) -> Result<Option<BoxHeader>> {
+pub(crate) fn read_header(r: &mut impl Read) -> Result<Option<BoxHeader>> {
     let mut head = [0u8; 8];
     let mut filled = 0;
     while filled < head.len() {
@@ -48,7 +48,7 @@ pub(super) fn read_header(r: &mut impl Read) -> Result<Option<BoxHeader>> {
 }
 
 /// 箱の中身を読み飛ばす
-pub(super) fn skip(r: &mut impl Seek, body_len: u64) -> io::Result<()> {
+pub(crate) fn skip(r: &mut impl Seek, body_len: u64) -> io::Result<()> {
     let offset = i64::try_from(body_len).map_err(io::Error::other)?;
     r.seek(SeekFrom::Current(offset)).map(drop)
 }

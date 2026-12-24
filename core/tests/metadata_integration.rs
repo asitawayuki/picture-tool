@@ -3,7 +3,10 @@
 //! 合成画像だけでは spec の「未検証リスク」を踏み抜く。**実写真由来の Exif** と、
 //! **他名前空間を含む実物の XMP パケット**に対して検査する。
 
-use picture_tool_core::metadata::{EditableMetadata, read_metadata, write_metadata};
+use picture_tool_core::metadata::{
+    EditableMetadata, read_metadata, read_metadata_fast, write_metadata,
+};
+use picture_tool_core::open_image_oriented;
 use std::path::{Path, PathBuf};
 
 fn scratch(name: &str) -> (tempfile::TempDir, PathBuf) {
@@ -529,3 +532,157 @@ fn reading_a_jpeg_without_any_exif_segment_reports_no_warning() {
 
 /// XMP パケットを見分ける APP1 の識別子
 const XMP_NAMESPACE: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+
+// --- 実物の JPEG XL ----------------------------------------------------
+
+/// ボックスを (種類, 見出しを含む全バイト) に切り分ける。
+/// **`metadata::jxl` とは独立に書く**（同じ走査で比べると、走査の誤りが両側で打ち消し合う）
+fn jxl_boxes(data: &[u8]) -> Vec<(String, &[u8])> {
+    let mut boxes = Vec::new();
+    let mut at = 0;
+    while at < data.len() {
+        let size = match u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) {
+            0 => data.len() - at,
+            1 => u64::from_be_bytes(data[at + 8..at + 16].try_into().unwrap()) as usize,
+            n => n as usize,
+        };
+        assert!(size >= 8, "ボックスの長さが壊れている（offset {at}）");
+        let kind = String::from_utf8_lossy(&data[at + 4..at + 8]).into_owned();
+        boxes.push((kind, &data[at..at + size]));
+        at += size;
+    }
+    boxes
+}
+
+/// `xml ` ボックスの中身（見出しは 8 バイトの前提。LrC の書き出しも本ツールの保存もこの形）
+fn jxl_xmp(data: &[u8]) -> &str {
+    let (_, whole) = jxl_boxes(data)
+        .into_iter()
+        .find(|(kind, _)| kind == "xml ")
+        .expect("xml ボックスが無い");
+    std::str::from_utf8(&whole[8..]).expect("XMP は UTF-8")
+}
+
+/// `crs:` の属性・要素の名前の集合
+fn crs_names(packet: &str) -> std::collections::BTreeSet<String> {
+    packet
+        .match_indices("crs:")
+        // 値の中の `crs:` は数えない（名前は空白か `<` か `/` の直後に始まる）
+        .filter(|(at, _)| {
+            packet[..*at].ends_with(|c: char| c.is_ascii_whitespace() || c == '<' || c == '/')
+        })
+        .map(|(at, prefix)| {
+            packet[at + prefix.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                .collect()
+        })
+        .collect()
+}
+
+/// 利用者の LrC が書き出した JPEG XL（のコピー）で、保存と読み戻しを確かめる。
+/// 写真はリポジトリに入れないので、フォルダーを環境変数で渡して手で回す
+#[test]
+#[ignore = "PICTURE_TOOL_REAL_JXL_DIR に実物の JPEG XL が要る"]
+fn real_lrc_jxl_round_trip() {
+    let source = std::env::var_os("PICTURE_TOOL_REAL_JXL_DIR")
+        .expect("PICTURE_TOOL_REAL_JXL_DIR に実物の JPEG XL のフォルダーを指定する");
+    let mut sources: Vec<PathBuf> = std::fs::read_dir(source)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jxl"))
+        })
+        .collect();
+    sources.sort();
+    assert!(!sources.is_empty(), "フォルダーに .jxl が無い");
+
+    let wanted = EditableMetadata {
+        title: Some("テスト".into()),
+        comment: Some("確認".into()),
+        rating: Some(3),
+    };
+
+    for (index, source) in sources.iter().enumerate() {
+        let number = index + 1;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.jxl");
+        std::fs::copy(source, &path).unwrap();
+        let original = std::fs::read(&path).unwrap();
+
+        // 前提条件: LrC の並びで、XMP に現像設定があり、保存する値はまだ入っていない
+        let kinds: Vec<String> = jxl_boxes(&original).into_iter().map(|b| b.0).collect();
+        assert_eq!(
+            kinds,
+            ["JXL ", "ftyp", "jxlp", "Exif", "xml ", "jxlp"],
+            "写真 {number}"
+        );
+        let names = crs_names(jxl_xmp(&original));
+        assert!(!names.is_empty(), "写真 {number}: crs: が無い");
+        let fast = read_metadata_fast(&path).unwrap();
+        let full = read_metadata(&path).unwrap();
+        assert_eq!(fast.metadata, full.metadata, "写真 {number}");
+        assert_eq!(fast.warnings, full.warnings, "写真 {number}");
+        assert_ne!(full.metadata, wanted, "写真 {number}");
+        let size_before = open_image_oriented(&path).unwrap();
+        let size_before = (size_before.width(), size_before.height());
+
+        let started = std::time::Instant::now();
+        let warnings = write_metadata(&path, &wanted).unwrap();
+        let elapsed = started.elapsed();
+
+        assert!(warnings.is_empty(), "写真 {number}: {warnings:?}");
+        for read in [
+            read_metadata_fast(&path).unwrap(),
+            read_metadata(&path).unwrap(),
+        ] {
+            assert_eq!(read.metadata, wanted, "写真 {number}");
+            assert!(
+                read.warnings.is_empty(),
+                "写真 {number}: {:?}",
+                read.warnings
+            );
+        }
+
+        let saved = std::fs::read(&path).unwrap();
+        let saved_kinds: Vec<String> = jxl_boxes(&saved).into_iter().map(|b| b.0).collect();
+        assert_eq!(
+            saved_kinds, kinds,
+            "写真 {number}: ボックスの並びが変わった"
+        );
+        let without_xml = |data| {
+            let mut boxes = jxl_boxes(data);
+            boxes.retain(|(kind, _)| kind != "xml ");
+            boxes
+        };
+        // `assert_eq!` は使わない（落ちると画像データ数 MB を丸ごと表示する）
+        assert!(
+            without_xml(&saved) == without_xml(&original),
+            "写真 {number}: xml 以外のボックスが変わった"
+        );
+        let missing: Vec<String> = names
+            .difference(&crs_names(jxl_xmp(&saved)))
+            .cloned()
+            .collect();
+        assert!(missing.is_empty(), "写真 {number}: 消えた crs: {missing:?}");
+
+        let after = open_image_oriented(&path).unwrap();
+        assert_eq!(
+            (after.width(), after.height()),
+            size_before,
+            "写真 {number}"
+        );
+
+        eprintln!(
+            "写真 {number}: ★ {:?} / xml {} -> {} バイト / crs {} 種 / {}x{} / 保存 {} ms",
+            full.metadata.rating,
+            jxl_xmp(&original).len(),
+            jxl_xmp(&saved).len(),
+            names.len(),
+            size_before.0,
+            size_before.1,
+            elapsed.as_millis()
+        );
+    }
+}

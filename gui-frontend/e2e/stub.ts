@@ -94,8 +94,10 @@ export interface StubOptions {
   holdPresets?: boolean;
   /** `save_preset` を必ず失敗させる（保存して移動の失敗経路の検査用） */
   failSavePreset?: boolean;
-  /** 一覧のうち、この index の写真を PNG にする（JPEG 以外には書き込めない画面の検査用） */
+  /** 一覧のうち、この index の写真を PNG にする（編集できない形式の画面の検査用） */
   pngIndexes?: number[];
+  /** 一覧のうち、この index の写真を JPEG XL にする（JPEG XL も編集できることの検査用） */
+  jxlIndexes?: number[];
   /**
    * 計画と結果に、表示名がまったく同じ写真を 2 枚ずつ入れる。
    * 表示名は `to_string_lossy` で作るので、別の写真が同じ名前で届きうる
@@ -130,6 +132,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       holdPresets: boolean;
       failSavePreset: boolean;
       pngIndexes: number[];
+      jxlIndexes: number[];
       sortDuplicateNames: boolean;
       template: Template;
     }) => {
@@ -151,6 +154,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
         holdPresets,
         failSavePreset,
         pngIndexes,
+        jxlIndexes,
         sortDuplicateNames,
         template,
       } = opts;
@@ -185,7 +189,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       }
 
       function indexOfPath(path: string): number {
-        const m = /(\d+)\.(?:jpg|png)$/.exec(path);
+        const m = /(\d+)\.(?:jpg|png|jxl)$/.exec(path);
         return m ? Number(m[1]) : 0;
       }
 
@@ -231,7 +235,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       function imagesFor(folder: string) {
         const dir = folder.replace(/\/+$/, "") || "/photos";
         return Array.from({ length: imageCount }, (_, i) => {
-          const ext = pngIndexes.includes(i) ? "png" : "jpg";
+          const ext = pngIndexes.includes(i) ? "png" : jxlIndexes.includes(i) ? "jxl" : "jpg";
           const path = `${dir}/${i}.${ext}`;
           const saved = stored.get(path) as { rating: number | null } | undefined;
           return {
@@ -535,6 +539,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       holdPresets: options.holdPresets ?? false,
       failSavePreset: options.failSavePreset ?? false,
       pngIndexes: options.pngIndexes ?? [],
+      jxlIndexes: options.jxlIndexes ?? [],
       sortDuplicateNames: options.sortDuplicateNames ?? false,
       template: TEMPLATE,
     },

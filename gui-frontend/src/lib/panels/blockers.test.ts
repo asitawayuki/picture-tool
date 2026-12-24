@@ -60,9 +60,9 @@ const metaReady = {
 
 describe("metadataBlocker（情報「保存」「保存して次の写真へ」）", () => {
   test("すべて揃えば押せる", () => expect(metadataBlocker(metaReady)).toBeNull());
-  test("JPEG でない", () =>
+  test("編集できない形式", () =>
     expect(metadataBlocker({ ...metaReady, editable: false })).toEqual({
-      message: "この形式には書き込めません（JPEG のみ）",
+      message: "この形式には書き込めません（JPEG・JPEG XL のみ）",
       action: null,
     }));
   test("書き込みが未許可ならリンクを添える", () =>
@@ -90,9 +90,9 @@ describe("metadataBlocker（情報「保存」「保存して次の写真へ」�
       message: null,
       action: null,
     }));
-  test("JPEG でなく未許可でも JPEG の理由が勝つ", () =>
+  test("編集できない形式で未許可でも形式の理由が勝つ", () =>
     expect(metadataBlocker({ ...metaReady, editable: false, canWrite: false })?.message).toBe(
-      "この形式には書き込めません（JPEG のみ）",
+      "この形式には書き込めません（JPEG・JPEG XL のみ）",
     ));
   test("未許可は保存中・変更なしより上", () =>
     expect(

@@ -1021,7 +1021,7 @@ fn scan_user_fonts(dir: &Path) -> Vec<FontInfo> {
 /// 編集対象の現在値と、箇所ごとの値の食い違いを返す
 #[tauri::command]
 pub async fn read_image_metadata(path: String) -> Result<core::metadata::MetadataRead, String> {
-    let file = security::readable_jpeg(&path)?;
+    let file = security::readable_editable_image(&path)?;
     tokio::task::spawn_blocking(move || {
         core::metadata::read_metadata_fast(&file).map_err(|e| format!("{e:#}"))
     })
@@ -1405,7 +1405,7 @@ mod tests {
     /// `pick_output_folder` のダイアログは「出力先フォルダーを選択」としか言っておらず、
     /// 既存写真の書き換えについては何も述べていない。利用者が出力先に自分の写真
     /// フォルダーを選ぶのは普通の操作なので、そこを兼ねてしまうと追加の同意なしに
-    /// 配下の全 JPEG が書き換え可能になる。
+    /// 配下の全 JPEG・JPEG XL が書き換え可能になる。
     #[test]
     fn approving_an_output_folder_does_not_approve_metadata_writing() {
         let dir = TempDir::new().unwrap();
