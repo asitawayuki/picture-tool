@@ -13,6 +13,8 @@ mod atomic;
 mod exif;
 pub(crate) mod header;
 mod jpeg;
+#[cfg_attr(not(test), allow(dead_code))]
+mod jxl;
 mod preserve;
 pub(crate) mod xmp;
 

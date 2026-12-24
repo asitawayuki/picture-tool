@@ -43,8 +43,8 @@
 
 mod av1;
 mod avif;
-mod isobmff;
-mod jxl;
+pub(crate) mod isobmff;
+pub(crate) mod jxl;
 mod jxl_hdr;
 mod yuv;
 
@@ -87,7 +87,7 @@ pub(crate) fn sniff(path: &Path) -> Result<Format> {
 
 const JXL_CODESTREAM: [u8; 2] = [0xFF, 0x0A];
 
-fn sniff_bytes(head: &[u8]) -> Format {
+pub(crate) fn sniff_bytes(head: &[u8]) -> Format {
     if head.starts_with(&JXL_CODESTREAM) || head.starts_with(jxl::CONTAINER_SIGNATURE) {
         return Format::Jxl;
     }
