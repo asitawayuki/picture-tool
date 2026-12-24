@@ -374,4 +374,30 @@
 
 ## 実施メモ
 
-（実装時に書く）
+### Task 3
+
+検証を 1 つずつ外し、`metadata::` のテストが落ちることを確かめた（毎回ファイルを戻した）。
+
+| 外したもの | 落ちたテストと落ち方 |
+|---|---|
+| (a) `same_boxes_except_xmp` の呼び出し | `replace_verified_refuses_a_jxl_whose_other_boxes_changed` / `..._that_lost_a_box`: 壊れた結果で置き換わる |
+| (b) 挿入位置を末尾に | `a_jxl_without_xmp_gets_one_before_the_first_codestream_box`: 並びの不一致 |
+| (c) `build` の中止を `jbrd` だけ外す | `build_refuses_each_shape_with_its_reason`: `Ok` になる。`refused_shapes_are_left_untouched`: 保存前でなく読み戻しの検証で止まり失敗 |
+| (d) 属性を落とした後の長さの検査 | `a_packet_that_grows_when_divergent_properties_are_dropped_is_refused`: `Ok` になる |
+| (e) 属性を落とす前の長さの検査 | `a_packet_that_fits_only_after_dropping_properties_is_refused`: 保存前でなく読み戻しの検証で止まり失敗 |
+
+残り: ボックスがちょうど 1024 個で `xml ` の無い JPEG XL は、選んだ時点で警告が出ず、保存は一時ファイルの検証で中止される（元写真は変わらない）。
+
+### Task 4
+
+LrC が書き出した実物 4 枚（コピー）で `real_lrc_jxl_round_trip` を release で実行した（2026-12-24）。
+
+| 写真 | 保存前の★ | `xml ` の中身（保存前 → 後、バイト） | `crs:` の名前の数 | 寸法 | 保存の時間 |
+|---|---|---|---|---|---|
+| 写真 1 | 4 | 13,675 → 13,754 | 139 | 9984x6656 | 7 ms |
+| 写真 2 | 4 | 13,675 → 13,754 | 139 | 9984x6656 | 22 ms |
+| 写真 3 | 3 | 13,898 → 13,958 | 139 | 9984x6656 | 20 ms |
+| 写真 4 | 2 | 13,728 → 13,804 | 140 | 9984x6656 | 7 ms |
+
+結果: PASS（テスト全体 38.41 秒）。4 枚とも、ボックスの並びは spec の実測どおり、先頭読みと全体読みが一致、
+保存した値を警告なしで読み戻せ、`xml ` 以外のボックスはバイト単位で不変、`crs:` の名前は欠けず、開いた寸法は同じ。

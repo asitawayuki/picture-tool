@@ -1495,6 +1495,37 @@ mod tests {
         }
     }
 
+    /// 8 バイトでない見出し（64 ビット長・長さ 0）を持つ器でも、置き換える範囲を取り違えない
+    #[test]
+    fn saving_to_a_jxl_with_a_64_bit_and_a_to_the_end_box() {
+        use jxl::testing::{container, packet, split_fixture_boxes};
+        let [exif, first, mut last]: [Vec<u8>; 3] = split_fixture_boxes().try_into().unwrap();
+        last[..4].copy_from_slice(&0_u32.to_be_bytes());
+        let xmp = packet("xmp:Rating=\"5\"", "");
+        let large = [
+            &1_u32.to_be_bytes()[..],
+            b"xml ",
+            &(16 + xmp.len() as u64).to_be_bytes(),
+            xmp.as_bytes(),
+        ]
+        .concat();
+        let original = container(&[first, exif, large, last]);
+        // 前提条件: 並びは LrC と同じで、保存前の★が読める
+        assert_eq!(kinds(&original), LRC_ORDER);
+        let (_dir, path) = jxl_scratch("photo.jxl", &original);
+        assert_eq!(read_metadata(&path).unwrap().metadata, stars(5));
+
+        let warnings = write_metadata(&path, &jxl_values()).unwrap();
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let read = read_metadata(&path).unwrap();
+        assert_eq!(read.metadata, jxl_values());
+        assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(kinds(&saved), LRC_ORDER);
+        assert_eq!(without_xml(&saved), without_xml(&original));
+    }
+
     #[test]
     fn a_jxl_without_xmp_gets_one_before_the_first_codestream_box() {
         use jxl::testing::{fixture, lrc_like};
