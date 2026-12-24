@@ -156,7 +156,7 @@ fn pick(label: &str, candidates: Vec<Candidate>, warnings: &mut Vec<String>) -> 
 /// 画像（JPEG・JPEG XL。中身で見分ける）から、人が編集する 3 項目を読む。
 ///
 /// 箇所ごとに値が食い違っていた場合は優先順位で 1 つ採り、
-/// 捨てた値の存在を `warnings` に積む。
+/// 捨てた値の存在を `warnings` に積む（保存できない JPEG XL では積まず、保存できない理由だけを積む）。
 pub fn read_metadata(path: &Path) -> Result<MetadataRead> {
     let unreadable = || format!("ファイルを読めません: {}", path.display());
     let raw = std::fs::read(path).with_context(unreadable)?;
