@@ -8,6 +8,9 @@
 //! **両方**へ同じ値を書く。両者は根拠タグが完全に分離しており、片方だけでは
 //! もう一方のアプリから「未設定」に見えるため。詳細は
 //! `docs/superpowers/specs/2026-08-18-metadata-editing-design.md`。
+//!
+//! JPEG XL は XMP だけを読む（`Exif` ボックスは見ない）→
+//! `docs/superpowers/specs/2026-12-10-jxl-metadata-editing-design.md`。
 
 mod atomic;
 mod exif;
@@ -111,11 +114,14 @@ pub(crate) fn percent_to_stars(percent: u16) -> Option<u8> {
     }
 }
 
+use crate::decode;
 use anyhow::{Context, Result};
 use img_parts::Bytes;
 use img_parts::jpeg::Jpeg;
 use little_exif::filetype::FileExtension;
 use little_exif::metadata::Metadata;
+use std::fs::File;
+use std::io::{BufReader, Cursor};
 use std::path::Path;
 
 /// 1 箇所ぶんの候補。`&'static str` は利用者に見せる場所の名前
@@ -148,13 +154,16 @@ fn pick(label: &str, candidates: Vec<Candidate>, warnings: &mut Vec<String>) -> 
     chosen
 }
 
-/// 画像から、人が編集する 3 項目を読む。
+/// 画像（JPEG・JPEG XL。中身で見分ける）から、人が編集する 3 項目を読む。
 ///
 /// 箇所ごとに値が食い違っていた場合は優先順位で 1 つ採り、
 /// 捨てた値の存在を `warnings` に積む。
 pub fn read_metadata(path: &Path) -> Result<MetadataRead> {
-    let raw =
-        std::fs::read(path).with_context(|| format!("ファイルを読めません: {}", path.display()))?;
+    let unreadable = || format!("ファイルを読めません: {}", path.display());
+    let raw = std::fs::read(path).with_context(unreadable)?;
+    if decode::sniff_bytes(&raw) == decode::Format::Jxl {
+        return jxl::read(Cursor::new(raw)).with_context(unreadable);
+    }
     read_metadata_bytes(raw, path)
 }
 
@@ -210,6 +219,16 @@ pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
             }
         };
 
+    let metadata = resolve(&exif_side, &xmp_side, &mut warnings);
+    Ok(MetadataRead { metadata, warnings })
+}
+
+/// Exif と XMP の生の値から、優先順位で 3 項目を決める。捨てた値があれば `warnings` に積む
+fn resolve(
+    exif_side: &exif::ExifSide,
+    xmp_side: &xmp::XmpSide,
+    warnings: &mut Vec<String>,
+) -> EditableMetadata {
     let title = pick(
         "タイトル",
         vec![
@@ -217,7 +236,7 @@ pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
             ("Exif XPTitle", exif_side.title_xp.clone()),
             ("Exif ImageDescription", exif_side.title_description.clone()),
         ],
-        &mut warnings,
+        warnings,
     );
 
     let comment = pick(
@@ -227,7 +246,7 @@ pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
             ("Exif UserComment", exif_side.comment_user.clone()),
             ("Exif XPComment", exif_side.comment_xp.clone()),
         ],
-        &mut warnings,
+        warnings,
     );
 
     // ★は型が違うので、いったん文字列に寄せてから同じ仕組みに通す
@@ -250,28 +269,29 @@ pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
                     .map(|s| s.to_string()),
             ),
         ],
-        &mut warnings,
+        warnings,
     )
     .and_then(|s| s.parse::<u8>().ok());
 
-    Ok(MetadataRead {
-        metadata: EditableMetadata {
-            title,
-            comment,
-            rating,
-        },
-        warnings,
-    })
+    EditableMetadata {
+        title,
+        comment,
+        rating,
+    }
 }
 
-/// 拡張子だけで JPEG かどうかを見る。**中身は見ない** ──
+/// 拡張子だけで、編集できる形式（JPEG・JPEG XL）かを見る。**中身は見ない** ──
 /// ここは「読みに行くかどうか」の分岐であって、正しさの判定ではない
-/// （中身の検査は `header_bytes` の SOI 検査と `read_metadata` がやる）。
-/// 条件は `gui/src/security.rs` の `readable_jpeg` と同じ。
-fn has_jpeg_extension(path: &Path) -> bool {
+/// （読み方は中身で決める。JPEG の中身の検査は `header_bytes` の SOI 検査と `read_metadata` がやる）。
+/// JPEG の条件は `gui/src/security.rs` の `readable_jpeg` と同じ。
+fn has_editable_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"))
+        .is_some_and(|ext| {
+            ["jpg", "jpeg", "jxl"]
+                .iter()
+                .any(|editable| ext.eq_ignore_ascii_case(editable))
+        })
 }
 
 /// JPEG の先頭（SOI〜SOS）だけから、人が編集する 3 項目を読む。
@@ -297,23 +317,30 @@ pub fn read_metadata_header(path: &Path) -> Result<MetadataRead> {
 ///
 /// | 段 | 動き |
 /// |---|---|
-/// | 1 | 拡張子が JPEG でなければ `Ok`（全項目 `None`） |
-/// | 2 | [`read_metadata_header`] で先頭だけ読む。`Ok` ならそれを返す |
-/// | 3 | `Err` なら [`read_metadata`]（全体読み）へフォールバック |
+/// | 1 | 拡張子が JPEG・JPEG XL でなければ `Ok`（全項目 `None`） |
+/// | 2 | 中身が JPEG XL なら、ボックスの見出しと `xml ` の中身だけを読んで返す（3・4 へは進まない） |
+/// | 3 | [`read_metadata_header`] で先頭だけ読む。`Ok` ならそれを返す |
+/// | 4 | `Err` なら [`read_metadata`]（全体読み）へフォールバック |
 ///
-/// **段 3 が要る理由**: 手書きの走査は「境界が 0xFF で始まっていない」等で `Err` を
+/// **段 4 が要る理由**: 手書きの走査は「境界が 0xFF で始まっていない」等で `Err` を
 /// 返すが、`read_metadata` は `img_parts` / `little_exif` にバイト列ごと渡すので
 /// 多少歪んでいても APP1 に辿り着けば読める。フォールバックが無いと、
 /// **いままで情報パネルで開けていた写真がエラートーストになる**（編集して保存する
 /// 導線ごと塞がる）。落ちるのは歪んだファイルだけなので、性能は現行以上に悪くならない。
 ///
-/// **段 1 は意図的に `read_metadata` と非対称**（`read_metadata` は非 JPEG で `Err`）。
+/// **段 1 は意図的に `read_metadata` と非対称**（`read_metadata` は JPEG でも JPEG XL でもなければ `Err`）。
 /// ★の読み取りは一覧表示の副作用なので、PNG が混ざっているだけで一覧が失敗したり
 /// 警告が出たりしてはいけない。段 1 に到達するのは `list_images` からの呼び出しだけで、
 /// 情報パネル側は `security::readable_jpeg` が先に非 JPEG を弾く。
 pub fn read_metadata_fast(path: &Path) -> Result<MetadataRead> {
-    if !has_jpeg_extension(path) {
+    if !has_editable_extension(path) {
         return Ok(MetadataRead::default());
+    }
+    // 開けないファイルはここでは扱わず、下の全体読みに理由を言わせる
+    if matches!(decode::sniff(path), Ok(decode::Format::Jxl)) {
+        let unreadable = || format!("ファイルを読めません: {}", path.display());
+        let file = File::open(path).with_context(unreadable)?;
+        return jxl::read(BufReader::new(file)).with_context(unreadable);
     }
     match read_metadata_header(path) {
         Ok(read) => Ok(read),
@@ -1177,6 +1204,60 @@ mod tests {
         let read = read_metadata_fast(&path).unwrap();
         assert_eq!(read.metadata, EditableMetadata::default());
         assert!(read.warnings.is_empty());
+    }
+
+    #[test]
+    fn fast_and_full_reads_agree_on_jxl() {
+        use jxl::testing::{lrc_like, packet, refused_shapes};
+
+        let dir = tempfile::tempdir().unwrap();
+        let rated = lrc_like(Some(&packet("xmp:Rating=\"4\"", "")));
+        let mut shapes = vec![
+            ("rated.jxl".to_string(), rated.clone()),
+            ("plain.jxl".to_string(), lrc_like(None)),
+            // 拡張子と中身が食い違うもの
+            ("jxl-named.jpg".to_string(), rated),
+        ];
+        for (refusal, data) in refused_shapes() {
+            shapes.push((format!("{refusal:?}.jxl"), data));
+        }
+        let (_jpeg_dir, jpeg) = scratch("exif-only.jpg");
+        write_metadata(
+            &jpeg,
+            &EditableMetadata {
+                rating: Some(3),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        shapes.push(("jpeg-named.jxl".to_string(), std::fs::read(&jpeg).unwrap()));
+
+        let mut reads = std::collections::HashMap::new();
+        for (name, data) in shapes {
+            let path = dir.path().join(&name);
+            std::fs::write(&path, data).unwrap();
+            let full = read_metadata(&path).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            let fast = read_metadata_fast(&path).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            assert_eq!(fast.metadata, full.metadata, "{name}");
+            assert_eq!(fast.warnings, full.warnings, "{name}");
+            reads.insert(name, full);
+        }
+
+        // 前提条件: 比べた中身が空ばかりではない
+        assert_eq!(reads["rated.jxl"].metadata.rating, Some(4));
+        assert_eq!(reads["jxl-named.jpg"].metadata.rating, Some(4));
+        assert_eq!(reads["jpeg-named.jxl"].metadata.rating, Some(3));
+        assert!(!reads["Bare.jxl"].warnings.is_empty());
+    }
+
+    #[test]
+    fn uppercase_jxl_extension_is_read() {
+        use jxl::testing::{lrc_like, packet};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("PHOTO.JXL");
+        std::fs::write(&path, lrc_like(Some(&packet("xmp:Rating=\"4\"", "")))).unwrap();
+        assert_eq!(read_metadata_fast(&path).unwrap().metadata.rating, Some(4));
     }
 
     /// **APP1 を持たない JPEG は、フォールバックへ落ちずに `Ok` かつ全項目 `None`。**

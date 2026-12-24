@@ -1,13 +1,15 @@
-//! JPEG XL の器（ISO/IEC 18181-2 のボックス）の走査と、メタデータを書けない形の判定。
+//! JPEG XL の器（ISO/IEC 18181-2 のボックス）の走査、メタデータを書けない形の判定、XMP の読み取り。
 //!
-//! 見るのは各ボックスの見出し（と `brob` の中身の種類）だけで、中身は読まない。
+//! 走査が見るのは各ボックスの見出し（と `brob` の中身の種類）だけで、中身を読むのは `xml ` だけ。
 //! 見出しの読み方は [`crate::decode::isobmff::read_header`] を共有する。
 //!
 //! 設計: `docs/superpowers/specs/2026-12-10-jxl-metadata-editing-design.md`
 
 use crate::decode::isobmff;
 use crate::decode::jxl::{CONTAINER_SIGNATURE, MAX_XMP_LEN};
-use crate::metadata::xmp::MAX_XMP_PACKET_LEN;
+use crate::metadata::exif::ExifSide;
+use crate::metadata::xmp::{self, MAX_XMP_PACKET_LEN, XmpSide};
+use crate::metadata::{MetadataRead, resolve};
 use std::io::{self, Read, Seek, SeekFrom};
 
 /// 走査するボックス数の上限。超えたら壊れているとみなす（小さいボックスを並べた細工で、
@@ -196,6 +198,43 @@ fn judge(boxes: &[BoxSpan]) -> Option<Refusal> {
     }
 }
 
+/// 全体読み・先頭読みの共通の実装。Err は I/O の失敗だけ
+///
+/// 見るのは XMP だけで、`Exif` ボックスは読まない。読むのはボックスの見出しと `xml ` の中身だけ
+pub(super) fn read(mut r: impl Read + Seek) -> io::Result<MetadataRead> {
+    let layout = scan(&mut r)?;
+    let mut warnings: Vec<String> = layout
+        .refusal
+        .iter()
+        .map(|refusal| refusal.message().to_string())
+        .collect();
+    let mut xmp_side = XmpSide::default();
+    if let Some(span) = layout.xmp() {
+        // `xmp()` が返すのは `MAX_XMP_LEN` 以下のものだけ
+        let mut body = vec![0; (span.end - span.body_start) as usize];
+        r.seek(SeekFrom::Start(span.body_start))?;
+        match r.read_exact(&mut body) {
+            Ok(()) => match parse_xmp(&body) {
+                Ok(side) => xmp_side = side,
+                Err(error) => warnings.push(format!("XMP を解析できませんでした: {error:#}")),
+            },
+            // 走査の後にファイルが縮んだ。`scan` の途中切れと同じ扱い
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                warnings.push(Refusal::Broken.message().to_string());
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let metadata = resolve(&ExifSide::default(), &xmp_side, &mut warnings);
+    Ok(MetadataRead { metadata, warnings })
+}
+
+fn parse_xmp(body: &[u8]) -> anyhow::Result<XmpSide> {
+    let packet = std::str::from_utf8(body)
+        .map_err(|error| anyhow::anyhow!("XMP が UTF-8 として読めません: {error}"))?;
+    xmp::read(packet)
+}
+
 #[cfg(test)]
 pub(super) mod testing {
     use crate::decode::isobmff;
@@ -203,7 +242,7 @@ pub(super) mod testing {
     use std::io::Cursor;
     use std::path::PathBuf;
 
-    fn fixture(name: &str) -> Vec<u8> {
+    pub fn fixture(name: &str) -> Vec<u8> {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(name);
@@ -252,14 +291,12 @@ pub(super) mod testing {
     }
 
     /// Lightroom が書いた XMP。★・タイトル・説明は持たない
-    #[allow(dead_code)] // 読み書きのテストで使う
     pub fn lightroom_packet() -> String {
         let jpeg = img_parts::jpeg::Jpeg::from_bytes(fixture("lightroom-xmp.jpg").into()).unwrap();
         crate::metadata::xmp::extract(&jpeg).unwrap().unwrap()
     }
 
     /// `ImageDescription` だけを持つ最小の TIFF（リトルエンディアン）
-    #[allow(dead_code)] // 読み書きのテストで使う
     pub fn tiff_with_image_description(text: &str) -> Vec<u8> {
         let value = [text.as_bytes(), b"\0"].concat();
         let count = u32::try_from(value.len()).unwrap();
@@ -283,9 +320,59 @@ pub(super) mod testing {
     }
 
     /// `Exif` ボックス（中身は 4 バイトのオフセット 0 + `tiff`）
-    #[allow(dead_code)] // 読み書きのテストで使う
     pub fn exif_box(tiff: &[u8]) -> Vec<u8> {
         boxed(b"Exif", &[&[0; 4][..], tiff].concat())
+    }
+
+    /// `rdf:Description` の属性が `attributes`、子要素が `elements` の XMP パケット
+    pub fn packet(attributes: &str, elements: &str) -> String {
+        format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\
+<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" \
+xmlns:MicrosoftPhoto=\"http://ns.microsoft.com/photo/1.0/\" \
+xmlns:other=\"urn:other\" {attributes}>{elements}</rdf:Description>\
+</rdf:RDF></x:xmpmeta>"
+        )
+    }
+
+    /// `len` バイトを超えるまで他の名前空間の値で水増しした、★5 の正しいパケット
+    pub fn padded_packet(len: usize) -> String {
+        packet(
+            &format!("xmp:Rating=\"5\" other:pad=\"{}\"", "a".repeat(len)),
+            "",
+        )
+    }
+
+    /// 書けない形を 1 つずつ。どれも `xml ` の中身は★5
+    pub fn refused_shapes() -> Vec<(super::Refusal, Vec<u8>)> {
+        use super::Refusal::*;
+        let rated = packet("xmp:Rating=\"5\"", "");
+        let xml = boxed(b"xml ", rated.as_bytes());
+        let with = |extra: &[Vec<u8>]| {
+            let codestream = boxed(b"jxlc", &[0xFF, 0x0A]);
+            container(&[extra, &[codestream]].concat())
+        };
+        let mut cut = lrc_like(Some(&rated));
+        cut.pop();
+        let over_1mib = padded_packet(crate::decode::jxl::MAX_XMP_LEN as usize);
+        let over_jpeg = padded_packet(crate::metadata::xmp::MAX_XMP_PACKET_LEN);
+        vec![
+            (Bare, [&[0xFF, 0x0A][..], rated.as_bytes()].concat()),
+            (Broken, cut),
+            (MultipleXmp, with(&[xml.clone(), xml.clone()])),
+            (
+                CompressedXmp,
+                with(&[xml.clone(), boxed(b"brob", b"xml \x01\x02")]),
+            ),
+            (TooLargeXmp, lrc_like(Some(&over_1mib))),
+            (TooLargeForJpeg, lrc_like(Some(&over_jpeg))),
+            (
+                JpegReconstruction,
+                [lrc_like(Some(&rated)), boxed(b"jbrd", b"data")].concat(),
+            ),
+        ]
     }
 }
 
@@ -293,23 +380,14 @@ pub(super) mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
-    use crate::decode::jxl::MAX_XMP_LEN;
-    use crate::metadata::xmp::MAX_XMP_PACKET_LEN;
-    use std::io::{self, Cursor, Read, Seek, SeekFrom};
-    use std::path::PathBuf;
+    use crate::metadata::EditableMetadata;
+    use std::io::Cursor;
 
     const XMP: &str = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>";
     const JBRD_MESSAGE: &str = "この JPEG XL は JPEG から可逆変換したもので、メタデータを書き込むと元の JPEG に戻せなくなるため保存できません";
 
     fn layout(data: &[u8]) -> Layout {
         scan(Cursor::new(data)).unwrap()
-    }
-
-    fn fixture(name: &str) -> Vec<u8> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(name);
-        std::fs::read(path).unwrap()
     }
 
     fn codestream() -> Vec<u8> {
@@ -575,5 +653,238 @@ mod tests {
             assert_eq!(refusal.message(), message, "{refusal:?}");
             assert_eq!(refusal.still_readable(), readable, "{refusal:?}");
         }
+    }
+
+    fn read_bytes(data: &[u8]) -> MetadataRead {
+        read(Cursor::new(data)).unwrap()
+    }
+
+    fn values(title: Option<&str>, comment: Option<&str>, rating: Option<u8>) -> EditableMetadata {
+        EditableMetadata {
+            title: title.map(str::to_string),
+            comment: comment.map(str::to_string),
+            rating,
+        }
+    }
+
+    #[test]
+    fn reads_title_comment_and_rating_from_the_xmp_box() {
+        let alt = |name: &str, text: &str| {
+            format!(
+                "<{name}><rdf:Alt><rdf:li xml:lang=\"x-default\">{text}</rdf:li></rdf:Alt></{name}>"
+            )
+        };
+        let xmp = packet(
+            "xmp:Rating=\"4\"",
+            &[alt("dc:title", "港"), alt("dc:description", "夕方")].concat(),
+        );
+        let found = read_bytes(&lrc_like(Some(&xmp)));
+        assert_eq!(found.metadata, values(Some("港"), Some("夕方"), Some(4)));
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    }
+
+    #[test]
+    fn the_lightroom_packet_reads_its_rating() {
+        let original = lightroom_packet();
+        // 前提条件: 元のパケットに★は無い（★を入れたことが値の出どころである）
+        assert_eq!(read_bytes(&lrc_like(Some(&original))).metadata.rating, None);
+
+        let rated = crate::metadata::xmp::patch(&original, &values(None, None, Some(4))).unwrap();
+        let found = read_bytes(&lrc_like(Some(&rated)));
+        assert_eq!(found.metadata, values(None, None, Some(4)));
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    }
+
+    #[test]
+    fn microsoft_rating_is_the_fallback_and_a_disagreement_warns() {
+        let only = packet("MicrosoftPhoto:Rating=\"75\"", "");
+        let found = read_bytes(&lrc_like(Some(&only)));
+        assert_eq!(found.metadata.rating, Some(4));
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+
+        let both = packet("xmp:Rating=\"3\" MicrosoftPhoto:Rating=\"99\"", "");
+        let found = read_bytes(&lrc_like(Some(&both)));
+        assert_eq!(found.metadata.rating, Some(3));
+        assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
+        assert!(
+            found.warnings[0].starts_with("レーティングに、他のアプリが書いた別の値があります"),
+            "{:?}",
+            found.warnings
+        );
+    }
+
+    #[test]
+    fn the_exif_box_is_never_read() {
+        let tiff = tiff_with_image_description("exif title");
+        // 前提条件: この TIFF は題として読める値を持っている
+        let parsed = ::exif::Reader::new().read_raw(tiff.clone()).unwrap();
+        let description = parsed
+            .get_field(::exif::Tag::ImageDescription, ::exif::In::PRIMARY)
+            .unwrap();
+        assert!(
+            matches!(&description.value, ::exif::Value::Ascii(text) if text[0] == b"exif title")
+        );
+
+        let [_, first, last]: [Vec<u8>; 3] = split_fixture_boxes().try_into().unwrap();
+        let rated = packet("xmp:Rating=\"2\"", "");
+        let data = container(&[
+            first,
+            exif_box(&tiff),
+            boxed(b"xml ", rated.as_bytes()),
+            last,
+        ]);
+        let found = read_bytes(&data);
+        assert_eq!(found.metadata, values(None, None, Some(2)));
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    }
+
+    #[test]
+    fn no_xmp_box_reads_as_none_without_warning() {
+        for data in [lrc_like(None), fixture("exif_o6.jxl")] {
+            let found = read_bytes(&data);
+            assert_eq!(found.metadata, EditableMetadata::default());
+            assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+        }
+    }
+
+    #[test]
+    fn refused_shapes_read_as_none_with_the_reason() {
+        let unreadable: Vec<_> = refused_shapes()
+            .into_iter()
+            .filter(|(refusal, _)| !refusal.still_readable())
+            .collect();
+        assert_eq!(unreadable.len(), 5);
+        for (refusal, data) in unreadable {
+            // 前提条件: 狙った理由の形になっている
+            assert_eq!(layout(&data).refusal, Some(refusal));
+            let found = read_bytes(&data);
+            assert_eq!(found.metadata, EditableMetadata::default(), "{refusal:?}");
+            assert_eq!(found.warnings, [refusal.message()], "{refusal:?}");
+        }
+    }
+
+    #[test]
+    fn read_only_shapes_read_values_and_warn() {
+        let readable: Vec<_> = refused_shapes()
+            .into_iter()
+            .filter(|(refusal, _)| refusal.still_readable())
+            .collect();
+        assert_eq!(readable.len(), 2);
+        for (refusal, data) in readable {
+            assert_eq!(layout(&data).refusal, Some(refusal));
+            let found = read_bytes(&data);
+            assert_eq!(found.metadata.rating, Some(5), "{refusal:?}");
+            assert_eq!(found.warnings, [refusal.message()], "{refusal:?}");
+        }
+
+        // 書けない理由は、値の食い違いより前に出る
+        let both = packet("xmp:Rating=\"3\" MicrosoftPhoto:Rating=\"99\"", "");
+        let data = [lrc_like(Some(&both)), boxed(b"jbrd", b"data")].concat();
+        let warnings = read_bytes(&data).warnings;
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(warnings[0], JBRD_MESSAGE);
+        assert!(warnings[1].starts_with("レーティング"), "{warnings:?}");
+    }
+
+    #[test]
+    fn an_unparsable_xmp_warns() {
+        let broken = packet("xmp:Rating=\"5\"", "<a></b>").into_bytes();
+        let mut not_utf8 = packet("xmp:Rating=\"5\"", "<!-- caf? -->").into_bytes();
+        let at = not_utf8.iter().position(|&b| b == b'?').unwrap();
+        not_utf8[at] = 0xE9;
+        for body in [not_utf8, broken] {
+            let data = container(&[boxed(b"xml ", &body), codestream()]);
+            let found = read_bytes(&data);
+            assert_eq!(found.metadata, EditableMetadata::default());
+            assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
+            assert!(
+                found.warnings[0].starts_with("XMP を解析できませんでした"),
+                "{:?}",
+                found.warnings
+            );
+        }
+    }
+
+    /// 読んだバイト数を数える
+    struct CountingReader {
+        inner: Cursor<Vec<u8>>,
+        count: usize,
+    }
+
+    impl Read for CountingReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.count += n;
+            Ok(n)
+        }
+    }
+
+    impl Seek for CountingReader {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    #[test]
+    fn reading_does_not_touch_the_image_data() {
+        let rated = packet("xmp:Rating=\"5\"", "");
+        let image = boxed(b"jxlp", &vec![0; 4 << 20]);
+        let mut reader = CountingReader {
+            inner: Cursor::new(container(&[boxed(b"xml ", rated.as_bytes()), image])),
+            count: 0,
+        };
+        let found = read(&mut reader).unwrap();
+        // 前提条件: ★が読めている
+        assert_eq!(found.metadata.rating, Some(5));
+        assert!(reader.count < 64 << 10, "{}", reader.count);
+    }
+
+    /// `scan` の後、`xml ` の中身を読むところで失敗する（`kind` が無ければ中身が尽きる）
+    struct BodyFailingReader {
+        inner: Cursor<Vec<u8>>,
+        body_start: u64,
+        kind: Option<io::ErrorKind>,
+    }
+
+    impl Read for BodyFailingReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.inner.position() == self.body_start {
+                return match self.kind {
+                    Some(kind) => Err(kind.into()),
+                    None => Ok(0),
+                };
+            }
+            self.inner.read(buf)
+        }
+    }
+
+    impl Seek for BodyFailingReader {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    #[test]
+    fn a_failure_while_reading_the_xmp_follows_the_scan_policy() {
+        let data = lrc_like(Some(&packet("xmp:Rating=\"5\"", "")));
+        let body_start = layout(&data).xmp().unwrap().body_start;
+        let read_with = |kind| {
+            read(BodyFailingReader {
+                inner: Cursor::new(data.clone()),
+                body_start,
+                kind,
+            })
+        };
+        // I/O の失敗は Err
+        assert_eq!(
+            read_with(Some(io::ErrorKind::TimedOut))
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::TimedOut)
+        );
+        // 途中で尽きた（走査の後に縮んだ）ものは「壊れている」
+        let found = read_with(None).unwrap();
+        assert_eq!(found.metadata, EditableMetadata::default());
+        assert_eq!(found.warnings, [Refusal::Broken.message()]);
     }
 }
