@@ -142,6 +142,15 @@
         </div>
       </div>
 
+      <!-- 節の外に置く。保存できない理由は、どの節を畳んでいても見える必要がある -->
+      <div class="mismatch" aria-live="polite">
+        <!-- 警告文字列自体をキーにしない。Rust が同一文言の警告を2つ返すと
+             キー重複で Svelte が実行時エラーを投げる -->
+        {#each draft.warnings as warning, index (index)}
+          <p class="warning">{warning}</p>
+        {/each}
+      </div>
+
       <Section id="metadata.text" title="タイトルとコメント">
         <TextField
           bind:value={draft.values.title}
@@ -158,13 +167,6 @@
             placeholder="未設定"
             disabled={!editable || draft.loading || draft.saving}
           />
-        </div>
-        <div class="mismatch" aria-live="polite">
-          <!-- 警告文字列自体をキーにしない。Rust が同一文言の警告を2つ返すと
-               キー重複で Svelte が実行時エラーを投げる -->
-          {#each draft.warnings as warning, index (index)}
-            <p class="warning">{warning}</p>
-          {/each}
         </div>
       </Section>
 

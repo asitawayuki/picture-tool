@@ -231,7 +231,13 @@ pub(super) fn read(mut r: impl Read + Seek) -> io::Result<MetadataRead> {
             Err(error) => return Err(error),
         }
     }
-    let metadata = resolve(&ExifSide::default(), &xmp_side, &mut warnings);
+    // 書けないファイルでは「保存すると揃います」が理由と矛盾するので、食い違いの警告を捨てる
+    let mut discarded = Vec::new();
+    let mismatches = match layout.refusal {
+        Some(_) => &mut discarded,
+        None => &mut warnings,
+    };
+    let metadata = resolve(&ExifSide::default(), &xmp_side, mismatches);
     Ok(MetadataRead { metadata, warnings })
 }
 
@@ -693,6 +699,22 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_file_reports_only_the_reason_not_the_mismatch() {
+        // ★3 と 99%（★5）の食い違い
+        let xmp = packet("xmp:Rating=\"3\" MicrosoftPhoto:Rating=\"99\"", "");
+        let writable = lrc_like(Some(&xmp));
+        // 前提条件: 書けるファイルなら、同じ XMP で食い違い警告が出る
+        let read_writable = read(Cursor::new(&writable)).unwrap();
+        assert_eq!(read_writable.warnings.len(), 1);
+        assert!(read_writable.warnings[0].contains("レーティング"));
+
+        let refused = [writable, boxed(b"jbrd", b"data")].concat();
+        let found = read(Cursor::new(&refused)).unwrap();
+        assert_eq!(found.metadata.rating, Some(3));
+        assert_eq!(found.warnings, [JBRD_MESSAGE]);
+    }
+
+    #[test]
     fn messages_say_why() {
         use Refusal::*;
         let all = [
@@ -855,14 +877,6 @@ mod tests {
             assert_eq!(found.metadata.rating, Some(5), "{refusal:?}");
             assert_eq!(found.warnings, [refusal.message()], "{refusal:?}");
         }
-
-        // 書けない理由は、値の食い違いより前に出る
-        let both = packet("xmp:Rating=\"3\" MicrosoftPhoto:Rating=\"99\"", "");
-        let data = [lrc_like(Some(&both)), boxed(b"jbrd", b"data")].concat();
-        let warnings = read_bytes(&data).warnings;
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
-        assert_eq!(warnings[0], JBRD_MESSAGE);
-        assert!(warnings[1].starts_with("レーティング"), "{warnings:?}");
     }
 
     #[test]

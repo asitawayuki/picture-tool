@@ -590,7 +590,10 @@ fn real_lrc_jxl_round_trip() {
     let mut sources: Vec<PathBuf> = std::fs::read_dir(source)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "jxl"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jxl"))
+        })
         .collect();
     sources.sort();
     assert!(!sources.is_empty(), "フォルダーに .jxl が無い");
@@ -643,6 +646,11 @@ fn real_lrc_jxl_round_trip() {
         }
 
         let saved = std::fs::read(&path).unwrap();
+        let saved_kinds: Vec<String> = jxl_boxes(&saved).into_iter().map(|b| b.0).collect();
+        assert_eq!(
+            saved_kinds, kinds,
+            "写真 {number}: ボックスの並びが変わった"
+        );
         let without_xml = |data| {
             let mut boxes = jxl_boxes(data);
             boxes.retain(|(kind, _)| kind != "xml ");

@@ -184,7 +184,7 @@ fn verify(temp: &Path, original: &[u8], expected: &EditableMetadata) -> Result<V
     // 出力を読む同語反復ではない。
     if !read.warnings.is_empty() {
         bail!(
-            "書き込み直後の読み戻しで食い違い警告が出ました（EXIF 側と XMP 側が揃っていません）: {:?}",
+            "書き込み直後の読み戻しで食い違い警告が出ました: {:?}",
             read.warnings
         );
     }
