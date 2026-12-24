@@ -1,4 +1,4 @@
-//! JPEG XL の器（ISO/IEC 18181-2 のボックス）の走査、メタデータを書けない形の判定、XMP の読み取り。
+//! JPEG XL の器（ISO/IEC 18181-2 のボックス）の走査、メタデータを書けない形の判定、XMP の読み書き。
 //!
 //! 走査が見るのは各ボックスの見出し（と `brob` の中身の種類）だけで、中身を読むのは `xml ` だけ。
 //! 見出しの読み方は [`crate::decode::isobmff::read_header`] を共有する。
@@ -9,8 +9,9 @@ use crate::decode::isobmff;
 use crate::decode::jxl::{CONTAINER_SIGNATURE, MAX_XMP_LEN};
 use crate::metadata::exif::ExifSide;
 use crate::metadata::xmp::{self, MAX_XMP_PACKET_LEN, XmpSide};
-use crate::metadata::{MetadataRead, resolve};
-use std::io::{self, Read, Seek, SeekFrom};
+use crate::metadata::{EditableMetadata, MetadataRead, resolve};
+use anyhow::{Context, bail};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 /// 走査するボックス数の上限。超えたら壊れているとみなす（小さいボックスを並べた細工で、
 /// 1 枚ごとに大量の seek を起こさせない）。LrC の書き出しは 6 個
@@ -157,7 +158,12 @@ fn walk(r: &mut (impl Read + Seek), file_len: u64, boxes: &mut Vec<BoxSpan>) -> 
         let mut brob_inner = None;
         if header.kind == *b"brob" && rest >= 4 {
             let mut inner = [0; 4];
-            r.read_exact(&mut inner)?;
+            match r.read_exact(&mut inner) {
+                Ok(()) => {}
+                // 長さを測った後にファイルが縮んだ。見出しの途中切れと同じ扱い
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+                Err(error) => return Err(error),
+            }
             brob_inner = Some(inner);
             rest -= 4;
         }
@@ -233,6 +239,79 @@ fn parse_xmp(body: &[u8]) -> anyhow::Result<XmpSide> {
     let packet = std::str::from_utf8(body)
         .map_err(|error| anyhow::anyhow!("XMP が UTF-8 として読めません: {error}"))?;
     xmp::read(packet)
+}
+
+/// 差し替えたバイト列を作る。ファイルには触らない。書けない形は [`Refusal::message`] を理由にした Err。
+///
+/// 作り直すのは `xml ` ボックスだけで、ほかのボックスは元のバイト列のまま同じ順序で残る。
+/// `xml ` が無ければ、最初のコードストリームのボックスの直前に入れる
+pub(super) fn build(original: &[u8], values: &EditableMetadata) -> anyhow::Result<Vec<u8>> {
+    let layout = scan(Cursor::new(original))?;
+    if let Some(refusal) = layout.refusal {
+        bail!("{}", refusal.message());
+    }
+    // `cut` は新しい `xml ` ボックスで置き換える範囲。挿入なら長さ 0
+    let (cut, packet) = match layout.xmp() {
+        Some(found) => {
+            let body = &original[found.body_start as usize..found.end as usize];
+            let packet = std::str::from_utf8(body)
+                .map_err(anyhow::Error::from)
+                .and_then(|existing| xmp::patch(existing, values))
+                .context("既存の XMP を読めないため書き込みを中止しました")?;
+            (found.start as usize..found.end as usize, packet)
+        }
+        None => {
+            let codestream = layout
+                .boxes
+                .iter()
+                .find(|b| matches!(&b.kind, b"jxlc" | b"jxlp"))
+                // 理由が無ければコードストリームは必ずある
+                .context(Refusal::Broken.message())?;
+            let at = codestream.start as usize;
+            (at..at, xmp::new_packet(values))
+        }
+    };
+
+    // 振り分けは、7 プロパティを落としたパケットを配布用の JPEG に写す。落とすと残りの
+    // 属性をエスケープし直して伸びることがあるので、落とす前と後の両方を見る
+    let distributed = xmp::without_properties(&packet, &xmp::DIVERGENT)?;
+    if packet.len().max(distributed.len()) > MAX_XMP_PACKET_LEN {
+        bail!(
+            "書き込み後の XMP が 64KB を超え、振り分けで作る JPEG に入らなくなるため保存できません"
+        );
+    }
+
+    let size = u32::try_from(packet.len() + 8)?;
+    Ok([
+        &original[..cut.start],
+        &size.to_be_bytes(),
+        b"xml ",
+        packet.as_bytes(),
+        &original[cut.end..],
+    ]
+    .concat())
+}
+
+/// `xml ` を除いたボックスの並びが、同じ順序・同じバイト列で一致するか。違えば Err
+pub(super) fn same_boxes_except_xmp(original: &[u8], written: &[u8]) -> anyhow::Result<()> {
+    if boxes_except_xmp(original)? != boxes_except_xmp(written)? {
+        bail!("xml 以外のボックスが変化したため書き込みを中止しました");
+    }
+    Ok(())
+}
+
+/// `xml ` 以外のボックスの、見出しを含むバイト列。書けない形は Err
+fn boxes_except_xmp(data: &[u8]) -> anyhow::Result<Vec<&[u8]>> {
+    let layout = scan(Cursor::new(data))?;
+    if let Some(refusal) = layout.refusal {
+        bail!("{}", refusal.message());
+    }
+    Ok(layout
+        .boxes
+        .iter()
+        .filter(|b| b.kind != *b"xml ")
+        .map(|b| &data[b.start as usize..b.end as usize])
+        .collect())
 }
 
 #[cfg(test)]
@@ -886,5 +965,36 @@ mod tests {
         let found = read_with(None).unwrap();
         assert_eq!(found.metadata, EditableMetadata::default());
         assert_eq!(found.warnings, [Refusal::Broken.message()]);
+    }
+
+    /// `brob` の中身の種類を読む途中でファイルが尽きても、見出しの途中切れと同じ扱いにする
+    #[test]
+    fn a_failure_while_reading_the_brob_kind_follows_the_scan_policy() {
+        let data = with(&[boxed(b"brob", b"Exif....")]);
+        let body_start = layout(&data).boxes[2].body_start;
+        let scan_with = |kind| {
+            scan(BodyFailingReader {
+                inner: Cursor::new(data.clone()),
+                body_start,
+                kind,
+            })
+        };
+        assert_eq!(
+            scan_with(Some(io::ErrorKind::TimedOut))
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::TimedOut)
+        );
+        assert_eq!(scan_with(None).unwrap().refusal, Some(Refusal::Broken));
+    }
+
+    #[test]
+    fn build_refuses_each_shape_with_its_reason() {
+        let shapes = refused_shapes();
+        assert_eq!(shapes.len(), 7);
+        for (refusal, data) in shapes {
+            let error = build(&data, &values(None, None, Some(1))).unwrap_err();
+            assert_eq!(error.to_string(), refusal.message(), "{refusal:?}");
+        }
     }
 }

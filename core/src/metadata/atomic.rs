@@ -2,9 +2,12 @@
 //!
 //! 1. 同一ディレクトリに一時ファイルとして書き、`sync_all()` でディスクへ永続化する
 //!    （同じファイルシステム上にいる必要があるのは、後段の `rename` が原子的であるため）
-//! 2. **読み戻して検証する** ── 書いた値が正しく読めるか、EXIF 側と XMP 側が食い違って
-//!    いないか、編集対象以外のメタデータ（Exif・サムネイル・他のセグメント）が失われて
-//!    いないか（`preserve`）、画素が 1 バイトも変わっていないか
+//! 2. **読み戻して検証する** ── 書いた値が正しく読めるか、読み戻しで警告（値の食い違いなど）が
+//!    出ないかは、どの形式でも見る。残りは中身の形式で分かれる
+//!    - JPEG: 編集対象以外のメタデータ（Exif・サムネイル・他のセグメント）が失われていないか
+//!      （`preserve`）、画素が 1 バイトも変わっていないか（SOS 以降の比較）
+//!    - JPEG XL: `xml ` 以外のボックス（画素と `Exif` を含む）が、同じ順序・同じバイト列で
+//!      残っているか（`jxl::same_boxes_except_xmp`）
 //! 3. 検証を通ったときだけ `rename` で置き換える
 //!
 //! 手順 2 を挟むのは、書いた結果が壊れていた場合に元ファイルを置き換えないため。
@@ -24,12 +27,13 @@
 //! - 所有者・拡張属性（xattr）は引き継がれない
 
 use super::EditableMetadata;
+use crate::decode;
 use anyhow::{Context, Result, anyhow, bail};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// SOS（`FF DA`）の開始位置。ここから EOI までが実際の画素データ。
+/// SOS（`FF DA`）の開始位置（JPEG 専用）。ここから EOI までが実際の画素データ。
 ///
 /// 本ツールは APP セグメントしか触らないので、ここから後ろは**必ず**不変のはずである。
 /// それを機械的に確かめるための位置。
@@ -70,15 +74,18 @@ fn temp_path(dir: &Path, name: &str) -> PathBuf {
     ))
 }
 
-/// 検証付きの原子的置換。`Ok` の中身は保存を止めない警告（`preserve::check` 由来）
+/// 検証付きの原子的置換。`Ok` の中身は保存を止めない警告（`preserve::check` 由来。JPEG XL には無い）。
+///
+/// 検証の中身は `original` の先頭から見分けた形式で分かれる
 pub(super) fn replace_verified(
     path: &Path,
     original: &[u8],
     patched: Vec<u8>,
     expected: &EditableMetadata,
 ) -> Result<Vec<String>> {
-    // --- ピクセル不変（設計の必須条件） ---
-    if original[scan_offset(original)?..] != patched[scan_offset(&patched)?..] {
+    // --- ピクセル不変（設計の必須条件）。JPEG XL は書いた後に `verify` が見る ---
+    if !is_jxl(original) && original[scan_offset(original)?..] != patched[scan_offset(&patched)?..]
+    {
         bail!("画素データが変化したため書き込みを中止しました");
     }
 
@@ -138,6 +145,10 @@ pub(super) fn replace_verified(
     Ok(warnings)
 }
 
+fn is_jxl(bytes: &[u8]) -> bool {
+    decode::sniff_bytes(bytes) == decode::Format::Jxl
+}
+
 /// 一時ファイルの後始末。
 ///
 /// **`?` による早期脱出でも、`little_exif` の panic による巻き戻しでも消える。**
@@ -164,8 +175,8 @@ fn verify(temp: &Path, original: &[u8], expected: &EditableMetadata) -> Result<V
         );
     }
 
-    // **`write_metadata` は EXIF 側と XMP 側へ同じ値を書く契約なので、自分が書いた
-    // 直後のファイルで食い違い警告が出ることは定義上あってはならない。** EXIF 側は
+    // **`write_metadata` は EXIF 側と XMP 側へ同じ値を書く契約なので（JPEG XL は XMP だけ）、
+    // 自分が書いた直後のファイルで食い違い警告が出ることは定義上あってはならない。** EXIF 側は
     // little_exif、XMP 側は自前の文字列組み立てという独立した2経路で書いているため、
     // 上の `read.metadata != *expected` は `pick`（食い違えば XMP を優先）が期待値を
     // 返す限り通ってしまい、片側だけの書き込み失敗や古い値の残存を見逃す。
@@ -178,10 +189,14 @@ fn verify(temp: &Path, original: &[u8], expected: &EditableMetadata) -> Result<V
         );
     }
 
-    // 編集対象以外のメタデータが失われていないこと（`preserve` のモジュールコメント）。
+    // 編集対象以外が失われていないこと（JPEG は `preserve` のモジュールコメント）。
     // **メモリ上の `patched` ではなく、実際に rename される一時ファイルを読み戻して見る**
     let written = std::fs::read(temp)
         .with_context(|| format!("一時ファイルを読み戻せません: {}", temp.display()))?;
+    if is_jxl(original) {
+        super::jxl::same_boxes_except_xmp(original, &written)?;
+        return Ok(Vec::new());
+    }
     super::preserve::check(
         &original[..scan_offset(original)?],
         &written[..scan_offset(&written)?],
@@ -248,6 +263,7 @@ mod tests {
     /// 関門が拒んだあと、**元ファイルが 1 バイトも変わっておらず、一時ファイルも
     /// 残っていない**こと。3 つの関門で同じことを確かめる
     fn assert_untouched(dir: &tempfile::TempDir, path: &Path, original: &[u8]) {
+        let kept = path.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(
             std::fs::read(path).unwrap(),
             original,
@@ -256,7 +272,7 @@ mod tests {
         let leftovers: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name != "exif-only.jpg")
+            .filter(|name| *name != kept)
             .collect();
         assert!(leftovers.is_empty(), "残骸: {:?}", leftovers);
     }
@@ -422,6 +438,71 @@ mod tests {
         let error = replace_verified(&path, &original, patched, &fresh).unwrap_err();
         assert!(error.to_string().contains("食い違い警告"), "{error:#}");
         assert_untouched(&dir, &path, &original);
+    }
+
+    fn jxl_rated() -> EditableMetadata {
+        EditableMetadata {
+            rating: Some(2),
+            ..Default::default()
+        }
+    }
+
+    /// LrC の並びの JPEG XL と、それに★2 を書いたバイト列
+    fn jxl_scratch() -> (tempfile::TempDir, PathBuf, Vec<u8>, Vec<u8>) {
+        use super::super::jxl;
+        let original = jxl::testing::lrc_like(Some(&jxl::testing::lightroom_packet()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.jxl");
+        std::fs::write(&path, &original).unwrap();
+        let patched = jxl::build(&original, &jxl_rated()).unwrap();
+        (dir, path, original, patched)
+    }
+
+    /// `patched` を壊したものは、置き換えずに「ボックスが変化した」で返る
+    fn assert_jxl_refused(tamper: impl FnOnce(&mut Vec<u8>)) {
+        // 前提条件: 壊す前のものは通る
+        let (_dir, path, original, patched) = jxl_scratch();
+        replace_verified(&path, &original, patched.clone(), &jxl_rated()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), patched);
+
+        let (dir, path, original, mut patched) = jxl_scratch();
+        tamper(&mut patched);
+        let error = replace_verified(&path, &original, patched, &jxl_rated()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("xml 以外のボックスが変化したため書き込みを中止しました"),
+            "{error:#}"
+        );
+        assert_untouched(&dir, &path, &original);
+    }
+
+    /// 値は読み戻せるので、ボックスの比較だけが止められる
+    #[test]
+    fn replace_verified_refuses_a_jxl_whose_other_boxes_changed() {
+        assert_jxl_refused(|patched| {
+            // 末尾のボックスは `jxlp`（画素）
+            let last = super::super::jxl::scan(std::io::Cursor::new(patched.as_slice()))
+                .unwrap()
+                .boxes
+                .pop()
+                .unwrap();
+            assert_eq!(last.kind, *b"jxlp");
+            patched[last.end as usize - 1] ^= 0xFF;
+        });
+    }
+
+    #[test]
+    fn replace_verified_refuses_a_jxl_that_lost_a_box() {
+        assert_jxl_refused(|patched| {
+            let exif = super::super::jxl::scan(std::io::Cursor::new(patched.as_slice()))
+                .unwrap()
+                .boxes
+                .into_iter()
+                .find(|b| b.kind == *b"Exif")
+                .expect("前提条件が崩れている: Exif ボックスが無い");
+            patched.drain(exif.start as usize..exif.end as usize);
+        });
     }
 
     /// SOI(2) + APP0 長さ 4 + SOS
