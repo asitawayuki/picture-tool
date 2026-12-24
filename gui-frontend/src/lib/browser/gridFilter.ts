@@ -7,7 +7,7 @@
  *
  * `list_images` が返す `ImageEntry` に必要な値（名前・更新日・作成日・★）は
  * すべて入っているので、ここは IPC を一切しない純関数で済む。★は
- * `core::metadata::read_metadata_fast`（JPEG の先頭だけを読む）を `list_images` に
+ * `core::metadata::read_metadata_fast`（画素データは読まない）を `list_images` に
  * 畳んだことで、フォルダーを開いた時点で全件揃っている。撮影日での絞り込みは
  * Exif `DateTimeOriginal` の解釈が別の設計になるので、まだ持っていない。
  */

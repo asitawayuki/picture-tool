@@ -16,7 +16,7 @@
     draft: ReturnType<typeof createMetadataDraft>;
     /** このフォルダーへの書き込みが承認済みか（ヘッダー部の `書き込み許可済み` 用） */
     canWrite: boolean;
-    /** JPEG 以外は編集できない（Rust 側が弾く） */
+    /** JPEG と JPEG XL 以外は編集できない（Rust 側が弾く） */
     editable: boolean;
     /** 保存できない理由。null なら保存できる（App の `metadataBlocker`。D-3） */
     blocker: Blocker | null;

@@ -208,14 +208,14 @@
 
   let editingFolder = $derived(editingPath === null ? "" : parentFolder(editingPath));
   let canWriteEditing = $derived(editingPath !== null && grants.allows(editingPath));
-  let editingIsJpeg = $derived(editingImage !== null && isEditableImage(editingImage.name));
+  let editingIsEditable = $derived(editingImage !== null && isEditableImage(editingImage.name));
   // 情報の主ボタンの可否と理由は 1 つの式から導く（D-3）。写真が無いときは
   // 理由を出さず、無効にだけする（パネルは空の状態を出し、ヘッダーは行を出さない）
   let metadataBlock = $derived<Blocker | null>(
     editingImage === null
       ? { message: null, action: null }
       : metadataBlockerOf({
-          editable: editingIsJpeg,
+          editable: editingIsEditable,
           canWrite: canWriteEditing,
           loading: metadata.loading,
           loaded: metadata.loaded,
@@ -247,10 +247,10 @@
 
   // 編集対象が変わったら読み込む
   $effect(() => {
-    // 非 JPEG では読みに行かない。read_image_metadata は readable_editable_image で
+    // 編集できない形式では読みに行かない。read_image_metadata は readable_editable_image で
     // PNG / WebP / AVIF を弾くので、無条件に呼ぶと情報モードで PNG をクリックするたびに
-    // エラートーストが出る（グリッドは PNG / WebP / JPEG XL / AVIF も並べる）
-    const target = editingPath !== null && editingIsJpeg ? editingPath : null;
+    // エラートーストが出る（グリッドは PNG / WebP / AVIF も並べる）
+    const target = editingPath !== null && editingIsEditable ? editingPath : null;
     // `untrack` で囲む ── `load` はストアの $state を書くので、
     // 囲まないと自分の書き込みで再実行されうる
     untrack(() => {
@@ -813,7 +813,7 @@
         image={editingImage}
         draft={metadata}
         canWrite={canWriteEditing}
-        editable={editingIsJpeg}
+        editable={editingIsEditable}
         blocker={metadataBlock}
         onBlockerAction={handleMetadataBlockerAction}
         hasNext={nextImagePath !== null}
@@ -936,7 +936,7 @@
 {#if pendingLeave !== null}
   <UnsavedChangesDialog
     name={editingImage?.name ?? ""}
-    canSave={canWriteEditing && editingIsJpeg && metadata.loaded}
+    canSave={canWriteEditing && editingIsEditable && metadata.loaded}
     saving={metadata.saving}
     onCancel={() => (pendingLeave = null)}
     onDiscard={handleDiscardAndLeave}

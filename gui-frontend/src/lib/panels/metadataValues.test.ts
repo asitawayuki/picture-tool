@@ -44,13 +44,13 @@ describe("フォーム値 ⇄ EditableMetadata", () => {
 });
 
 describe("編集できるファイルの判定", () => {
-  // Rust 側（security.rs の readable_editable_image）は JPEG XL も通すが、ここは JPEG だけ。
+  // Rust 側（security.rs の readable_editable_image）と同じ集合にする。
   // ここが緩いと「編集できる顔をして保存で弾かれる」になる
-  test("JPEG だけを編集できる", () => {
-    for (const name of ["a.jpg", "a.JPG", "a.jpeg", "a.JPEG"]) {
+  test("JPEG と JPEG XL を編集できる", () => {
+    for (const name of ["a.jpg", "a.JPG", "a.jpeg", "a.JPEG", "a.jxl", "a.JXL"]) {
       expect(isEditableImage(name)).toBe(true);
     }
-    for (const name of ["a.png", "a.webp", "a.jpg.png", "a"]) {
+    for (const name of ["a.png", "a.webp", "a.jpg.png", "a.jxl.png", "a.avif", "a"]) {
       expect(isEditableImage(name)).toBe(false);
     }
   });
