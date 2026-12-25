@@ -5,6 +5,6 @@
     "FUJIFILM": { "maker": "fujifilm.svg" }
   },
   "lens_brand_match": [
-    { "pattern": "GM", "match_type": "contains", "logo": "gmaster.png" }
+    { "pattern": "GM", "match_type": "word", "logo": "gmaster.png" }
   ]
 }

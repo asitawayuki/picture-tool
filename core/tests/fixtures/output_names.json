@@ -1,0 +1,4 @@
+{
+  "output": ["a_processed.jpg", "a_processed_1.jpg", "a_processed_12.jpg", "_processed.jpg", "a_processed_processed.jpg"],
+  "not_output": ["a.jpg", "processed.jpg", "a_processed.jxl", "a_processed.jpeg", "a_processed_.jpg", "a_processed_x.jpg", "a_processed_1_2.jpg", "a_processed2.jpg", "a_processed"]
+}

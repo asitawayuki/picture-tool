@@ -279,6 +279,9 @@ picture-tool-rust/
 - 入力の ICC プロファイルを見て、JPEG / PNG / WebP は sRGB に変換する。出力には sRGB の ICC プロファイルを埋め込む
 - ファイル名: `{元のファイル名}_processed.jpg`（重複時は連番追加）
 - 元の画像ファイルは上書きしない（`--delete-originals`で明示的に削除。途中で切れたJPEG・JPEG XLは変換に失敗し、元は残る）
+- CLI は、出力先が入力フォルダーと同じなら `_processed.jpg`・`_processed_N.jpg` で終わる名前を、入力フォルダーの中（`--recursive` のとき）ならその下の全部を、前回の出力として変換しない（枚数を表示する）
+- 同じ名前の写真が JPEG XL と JPEG の両方であれば、CLI は始めに知らせ、別々に変換する
+- 元ファイルの削除がオンでも、変換の間にほかのアプリが書き直した写真の元は残す
 - 元ファイルの削除がオンでも、次の写真は変換だけして元を残し、警告を出す: Exif フレームを付けられなかった（写真が小さすぎる・フォントが読めない）、HDR（PQ / HLG）の JPEG XL（色がずれる）、サイズ上限に収まらなかった
 - 読み込み失敗した画像はスキップして継続
 - JPEG XL / AVIF の向きは画像本体の情報（JPEG XL はコードストリーム、AVIF は `irot` / `imir`）に従い、Exif の Orientation は使わない
@@ -377,6 +380,7 @@ This software is based in part on the work of the Independent JPEG Group.
 どのメーカー名（Exif の Make タグ）でどのファイルを使うかは、
 `assets/` の1つ上（例: `~/.config/picture-tool/model_map_custom.json`）に置いた
 JSON で上書きできます。`logo_match` と `lens_brand_match` は、どちらか片方だけでも構いません。
+`match_type` は `contains`（レンズ名のどこかに含まれる）か `word`（前後に英字が続かない。`GM` を `SIGMA` に当てない）です。
 
 ```json
 {

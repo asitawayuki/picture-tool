@@ -8,7 +8,7 @@
 //!
 //! | 分類 | API |
 //! |------|-----|
-//! | 検証・収集 | [`validate_config`], [`is_supported_image`], [`collect_image_files`], [`compare_names`] |
+//! | 検証・収集 | [`validate_config`], [`is_supported_image`], [`collect_image_files`], [`is_output_name`], [`compare_names`] |
 //! | 変換 | [`process_image`], [`process_batch`]（[`ProgressCallback`] で進捗とキャンセル） |
 //! | EXIF | [`read_exif_info`], [`apply_orientation`], [`oriented_dimensions`], [`open_image_oriented`], [`image_dimensions_oriented`] |
 //! | base64 出力（GUI 用） | [`generate_thumbnail_base64`], [`generate_full_image_base64`], [`generate_image_region_base64`], [`generate_exif_frame_preview_base64`]（下地は [`ExifFramePreviewSource`]） |
@@ -36,7 +36,7 @@
 //!   既定 hook のメッセージ）。これは core の `eprintln!` ではなく、既知の制限として許容する。
 //! - **変換は元の画像ファイルを上書きしない。** 削除は `delete_originals` を
 //!   立てたときだけで、頼まれたとおりに作れなかった写真（Exif フレームを付けられない・HDR・
-//!   サイズ上限を超えた）の元は残して警告する。例外の 1 つが [`metadata::write_metadata`] で、これは
+//!   サイズ上限を超えた）と、変換の間に書き直された写真の元は残して警告する。例外の 1 つが [`metadata::write_metadata`] で、これは
 //!   元ファイルのメタデータセグメントのみを差し替える（画素は再エンコード
 //!   せずバイト単位で不変。読み戻し検証つきの原子的置換）。
 //!   もう 1 つの例外が振り分け（[`sort::execute_sort`]）で、検証済みの移動（コピーを確かめ、書き込みを済ませてから受け箱の元を消す）と、
@@ -230,37 +230,22 @@ pub fn read_exif_info(path: &Path) -> Result<ExifInfo> {
             _ => f.display_value().to_string().parse::<u32>().ok(),
         });
 
-    let shutter_speed = exif_data
-        .get_field(exif::Tag::ExposureTime, exif::In::PRIMARY)
-        .and_then(|f| match &f.value {
+    let get_rational = |tag: exif::Tag| -> Option<exif::Rational> {
+        match &exif_data.get_field(tag, exif::In::PRIMARY)?.value {
             exif::Value::Rational(v) => v.first().copied(),
             _ => None,
-        })
-        .and_then(shutter_text);
+        }
+    };
 
-    let focal_length = exif_data
-        .get_field(exif::Tag::FocalLength, exif::In::PRIMARY)
-        .map(|f| {
-            let s = f.display_value().to_string();
-            if s.ends_with(" mm") {
-                s.replace(" mm", "mm")
-            } else if s.ends_with("mm") {
-                s
-            } else {
-                format!("{s}mm")
-            }
-        });
+    let shutter_speed = get_rational(exif::Tag::ExposureTime).and_then(shutter_text);
 
-    let f_number = exif_data
-        .get_field(exif::Tag::FNumber, exif::In::PRIMARY)
-        .map(|f| {
-            let s = f.display_value().to_string();
-            if s.starts_with("f/") {
-                s
-            } else {
-                format!("f/{s}")
-            }
-        });
+    let focal_length = get_rational(exif::Tag::FocalLength)
+        .and_then(|value| rounded(value, 1))
+        .map(|mm| format!("{mm}mm"));
+
+    let f_number = get_rational(exif::Tag::FNumber)
+        .and_then(|value| rounded(value, 2))
+        .map(|f| format!("f/{f}"));
 
     let orientation = exif_data
         .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
@@ -304,6 +289,17 @@ fn shutter_text(exif::Rational { num, denom }: exif::Rational) -> Option<String>
         return Some(format!("1/{}s", (1.0 / seconds).round()));
     }
     Some(format!("{}s", (seconds * 10.0).round() / 10.0))
+}
+
+/// 分数を小数 `digits` 桁までに丸める（末尾の 0 は付けない）。スマートフォンは F1.78 を
+/// `1.7799999713880652` になる分数で書く。0 と分母 0 は値が無いものとする
+fn rounded(exif::Rational { num, denom }: exif::Rational, digits: i32) -> Option<f64> {
+    if denom == 0 {
+        return None;
+    }
+    let scale = 10f64.powi(digits);
+    let value = (f64::from(num) / f64::from(denom) * scale).round() / scale;
+    (value > 0.0).then_some(value)
 }
 
 /// EXIF Orientation を画像に適用して「見たままの向き」に正規化する
@@ -437,6 +433,26 @@ pub fn collect_image_files(dir: &Path, recursive: bool) -> CollectedImages {
     result
 }
 
+/// 変換の出力の名前（`X_processed.jpg`・`X_processed_N.jpg`）か
+///
+/// 出力先が入力と同じフォルダーのとき、前回の出力をもう一度変換しないために使う。名前の付け方は
+/// `write_new_output_file` と対。GUI の `outputName.ts` も同じ規則で、見本
+/// （`tests/fixtures/output_names.json`）を共有する
+pub fn is_output_name(path: &Path) -> bool {
+    let Some(stem) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".jpg"))
+    else {
+        return false;
+    };
+    let unnumbered = match stem.rsplit_once('_') {
+        Some((head, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => stem,
+    };
+    unnumbered.ends_with("_processed")
+}
+
 /// アルファを持つ画像を、ストレートアルファの over（`c·a + bg·(1−a)`）で背景色へ合成する。
 /// アルファが無ければそのまま返す。合成したときは `ImageRgb8`。
 fn flatten_alpha(img: DynamicImage, bg: BackgroundColor) -> DynamicImage {
@@ -511,6 +527,10 @@ fn process_image_unbudgeted(
     exif_frame_config: Option<&exif_frame::ExifFrameConfig>,
     assets: Option<&exif_frame::ExifAssets>,
 ) -> Result<ProcessResult> {
+    // 変換の間にほかのアプリが書き直していないかを、消す直前に比べる
+    let before = FileStamp::read(input_path)
+        .with_context(|| format!("Failed to read: {}", input_path.display()))?;
+
     // デコーダは欠けた部分を灰色で埋めて成功させる。JPEG XL / AVIF と同じく失敗にする
     let complete = decode::jpeg_is_complete(input_path)
         .with_context(|| format!("Failed to read: {}", input_path.display()))?;
@@ -693,7 +713,9 @@ fn process_image_unbudgeted(
             },
         )
     })?;
-    let output_path = write_new_output_file(input_path, output_folder, &encoded.bytes)?;
+    let output_path = write_new_output_file(input_path, output_folder, |file| {
+        write_all_and_flush(file, &encoded.bytes)
+    })?;
 
     let final_size_mb = encoded.bytes.len() as f64 / (1024.0 * 1024.0);
 
@@ -708,7 +730,7 @@ fn process_image_unbudgeted(
     // 頼まれたとおりに作れたときだけ元ファイルを削除
     if config.delete_originals {
         let kept = if shortfalls.is_empty() {
-            delete_original(input_path, &output_path)
+            delete_original(input_path, &before, &output_path)
                 .err()
                 .map(|e| format!("{e:#}"))
         } else {
@@ -736,12 +758,34 @@ fn process_image_unbudgeted(
     })
 }
 
-/// 変換の元を消す。出力をディスクへ書き出せないときは消さずに理由を返す
-fn delete_original(input: &Path, output: &Path) -> Result<()> {
+/// ファイルが書き直されたかを見分ける印（大きさと更新日時）
+#[derive(Debug, PartialEq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+        Ok(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+/// 変換の元を消す。出力をディスクへ書き出せないとき・`before` の後に元が書き直されたときは、
+/// 消さずに理由を返す（書き直された中身は、どこにも変換されていない）
+fn delete_original(input: &Path, before: &FileStamp, output: &Path) -> Result<()> {
     durable::sync_file(output)?;
     if let Some(dir) = output.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         durable::sync_dir(dir)?;
     }
+    anyhow::ensure!(
+        FileStamp::read(input).context("Failed to read it again")? == *before,
+        "it was changed by another app during the conversion"
+    );
     fs::remove_file(input).context("Failed to delete it")
 }
 
@@ -1293,10 +1337,12 @@ impl Converted {
 /// `sub1/photo.jpg` と `sub2/photo.jpg` を処理する2スレッドが同じ `photo_processed.jpg` を
 /// 掴んで片方を破壊しうる。`create_new(true)` は「作成」と「不在の確認」を OS 側で
 /// 不可分に行うため、勝者が1スレッドに定まる。
+///
+/// `write` が失敗したら、書きかけのファイルは消す。
 fn write_new_output_file(
     input_path: &Path,
     output_folder: &Path,
-    bytes: &encode::JpegBytes,
+    write: impl FnOnce(File) -> std::io::Result<()>,
 ) -> Result<PathBuf> {
     // to_string_lossy は非UTF-8名を U+FFFD に丸め、異なる元ファイルを同じ stem に潰す。
     // OsString のまま組み立てて元の名前を保つ。
@@ -1322,7 +1368,7 @@ fn write_new_output_file(
         {
             Ok(file) => {
                 // 予約はできたので、以降の失敗では中途半端なファイルを残さない。
-                if let Err(e) = write_all_and_flush(file, bytes) {
+                if let Err(e) = write(file) {
                     let _ = fs::remove_file(&candidate);
                     return Err(e)
                         .with_context(|| format!("Failed to write: {}", candidate.display()));
@@ -1895,6 +1941,86 @@ mod tests {
         let (_ok, input, result) = convert(300, 200, None);
         assert_eq!(result.warnings, Vec::<String>::new());
         assert!(!input.exists());
+    }
+
+    /// 変換の間にほかのアプリが書き直した元は、消すと書き直した中身が失われる
+    #[test]
+    fn an_original_changed_during_the_conversion_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("photo.jpg");
+        let output = dir.path().join("out.jpg");
+        fs::write(&output, b"out").unwrap();
+        let write = |content: &[u8], seconds: u64| {
+            fs::write(&input, content).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            File::options()
+                .write(true)
+                .open(&input)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+
+        write(b"first", 1000);
+        let before = FileStamp::read(&input).unwrap();
+        // 大きさだけ・更新日時だけの違いでも気づく
+        for (content, seconds) in [(&b"longer"[..], 1000), (&b"other"[..], 1001)] {
+            write(content, seconds);
+            let error = delete_original(&input, &before, &output).unwrap_err();
+            assert!(format!("{error:#}").contains("changed"), "{error:#}");
+            assert_eq!(fs::read(&input).unwrap(), content);
+        }
+        write(b"first", 1000);
+        delete_original(&input, &before, &output).unwrap();
+        assert!(!input.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_original_that_cannot_be_deleted_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let input = dir.path().join("photo.jpg");
+        create_test_image(&input, 40, 50);
+        let set_mode = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode));
+        set_mode(0o555).unwrap();
+        let config = ProcessingConfig {
+            delete_originals: true,
+            ..test_config()
+        };
+        let result = process_image(&input, out.path(), &config, None, None);
+        set_mode(0o755).unwrap();
+        assert_original_is_kept(&input, &result.unwrap(), "Failed to delete it");
+    }
+
+    #[test]
+    fn a_half_written_output_is_removed() {
+        let out = tempfile::tempdir().unwrap();
+        let error = write_new_output_file(Path::new("photo.jpg"), out.path(), |mut file| {
+            file.write_all(b"half")?;
+            assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1, "前提");
+            Err(std::io::Error::other("disk full"))
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("disk full"), "{error:#}");
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn output_names_are_recognised() {
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/output_names.json")).unwrap();
+        for (key, expected) in [("output", true), ("not_output", false)] {
+            for name in sample[key].as_array().unwrap() {
+                let name = name.as_str().unwrap();
+                assert_eq!(
+                    is_output_name(&Path::new("in").join(name)),
+                    expected,
+                    "{name}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2514,6 +2640,40 @@ mod tests {
     }
 
     /// シャッター速度は出力画像に焼き込む。割り切れない値の桁を垂れ流さない
+    /// F 値は小数 2 桁、焦点距離は 1 桁まで。0 と分母 0 は値が無いものとする
+    #[test]
+    fn aperture_and_focal_length_are_rounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jpg");
+        let read = |f_number: (u32, u32), focal_length: (u32, u32)| {
+            let field = |tag, (num, denom)| exif::Field {
+                tag,
+                ifd_num: exif::In::PRIMARY,
+                value: exif::Value::Rational(vec![exif::Rational { num, denom }]),
+            };
+            write_jpeg_with_exif(
+                &path,
+                &[
+                    field(exif::Tag::FNumber, f_number),
+                    field(exif::Tag::FocalLength, focal_length),
+                ],
+            );
+            let info = read_exif_info(&path).unwrap();
+            (info.f_number, info.focal_length)
+        };
+        let text = |f: &str, mm: &str| (Some(f.to_string()), Some(mm.to_string()));
+
+        // iPhone の書き方（1.7799999713880652 と 6.764999865652793）
+        assert_eq!(
+            read((1_244_236, 699_009), (251_773, 37_217)),
+            text("f/1.78", "6.8mm")
+        );
+        assert_eq!(read((28, 10), (35, 1)), text("f/2.8", "35mm"));
+        assert_eq!(read((8, 1), (1050, 10)), text("f/8", "105mm"));
+        assert_eq!(read((0, 0), (0, 1)), (None, None));
+        assert_eq!(read((0, 1), (50, 0)), (None, None));
+    }
+
     #[test]
     fn shutter_speed_is_written_the_way_cameras_show_it() {
         use exif::{Field, In, Rational, Tag, Value};

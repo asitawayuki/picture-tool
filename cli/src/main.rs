@@ -4,8 +4,8 @@ mod sort;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use options::{
-    apply_custom_text, max_width_warning, relative_name, resolve_delete_originals,
-    resolve_exif_frame, select_preset, summarize,
+    apply_custom_text, exclude_outputs, max_width_warning, relative_name, resolve_delete_originals,
+    resolve_exif_frame, same_name_warning, select_preset, summarize,
 };
 use picture_tool_core::{self as core, BackgroundColor, ConversionMode, ProcessingConfig};
 use std::fs;
@@ -182,7 +182,21 @@ fn main() -> Result<ExitCode> {
     for skipped in &collected.skipped {
         eprintln!("Warning: skipped while scanning: {}", skipped);
     }
-    let image_files = collected.files;
+    // 出力先が入力の中（同じフォルダーを含む）なら、前回の出力をもう一度変換しない
+    let output_in_input = fs::canonicalize(&args.output)?
+        .strip_prefix(fs::canonicalize(&input)?)
+        .ok()
+        .map(Path::to_path_buf);
+    let (image_files, excluded) = match output_in_input {
+        Some(output) => exclude_outputs(collected.files, &input, &output),
+        None => (collected.files, 0),
+    };
+    if excluded > 0 {
+        println!("Skipped {excluded} file(s) written by a previous run");
+    }
+    if let Some(warning) = same_name_warning(&input, &image_files) {
+        eprintln!("Warning: {}", warning);
+    }
     let total_count = image_files.len();
 
     if total_count == 0 {

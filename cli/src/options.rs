@@ -5,8 +5,9 @@
 //! 入力から出力を決めるだけにしてある。警告文は返り値で渡し、stderr へ出すのは `main`。
 
 use picture_tool_core::exif_frame::ExifFrameConfig;
-use picture_tool_core::{ConversionMode, ProcessResult};
-use std::path::Path;
+use picture_tool_core::{ConversionMode, ProcessResult, is_output_name};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// `--max-width` について利用者に伝えるべきこと。
 ///
@@ -75,6 +76,56 @@ pub fn resolve_delete_originals(
         );
     }
     (requested, None)
+}
+
+/// 前回の出力を変換の対象から外す。外した枚数を添えて返す
+///
+/// `output` は入力フォルダーから見た出力先の相対パス。入力と同じフォルダーなら空で、出力の名前の
+/// ものだけを外す。中のフォルダーなら、その下を全部外す
+pub fn exclude_outputs(files: Vec<PathBuf>, input: &Path, output: &Path) -> (Vec<PathBuf>, usize) {
+    let is_output = |file: &PathBuf| {
+        if output.as_os_str().is_empty() {
+            file.parent() == Some(input) && is_output_name(file)
+        } else {
+            file.starts_with(input.join(output))
+        }
+    };
+    let total = files.len();
+    let kept: Vec<_> = files.into_iter().filter(|f| !is_output(f)).collect();
+    let excluded = total - kept.len();
+    (kept, excluded)
+}
+
+/// 同じフォルダーにある、拡張子だけが違う写真の知らせ。出力の名前では、どちらから作ったかが分からない
+pub fn same_name_warning(input: &Path, files: &[PathBuf]) -> Option<String> {
+    const SHOWN: usize = 3;
+    let mut groups: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    for file in files {
+        groups
+            .entry(file.with_extension(""))
+            .or_default()
+            .push(relative_name(input, file));
+    }
+    let mut same: Vec<String> = groups
+        .into_values()
+        .filter(|names| names.len() > 1)
+        .map(|mut names| {
+            names.sort();
+            names.join(" / ")
+        })
+        .collect();
+    if same.is_empty() {
+        return None;
+    }
+    let total = same.len();
+    if total > SHOWN {
+        same.truncate(SHOWN);
+        same.push("...".to_string());
+    }
+    Some(format!(
+        "{total} photo(s) exist in more than one format, and each file is converted separately: {}",
+        same.join(", ")
+    ))
 }
 
 /// 結果の行に出す写真の名前。入力フォルダーからの相対パス（同じ名前の写真を見分けられるように）
@@ -262,6 +313,50 @@ mod tests {
         assert_eq!(resolve_delete_originals(true, false, false), (true, None));
         assert_eq!(resolve_delete_originals(true, true, true), (true, None));
         assert_eq!(resolve_delete_originals(false, true, false), (false, None));
+    }
+
+    // --- 変換の対象 ---
+
+    fn paths(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn previous_outputs_are_not_converted_again() {
+        let input = Path::new("in");
+        // 入力と同じフォルダーへ出すなら、直下の出力の名前だけを外す
+        let files = paths(&[
+            "in/a.jpg",
+            "in/a_processed.jpg",
+            "in/a_processed_1.jpg",
+            "in/sub/b_processed.jpg",
+        ]);
+        assert_eq!(
+            exclude_outputs(files, input, Path::new("")),
+            (paths(&["in/a.jpg", "in/sub/b_processed.jpg"]), 2)
+        );
+        // 中のフォルダーへ出すなら、その下は名前によらず外す。名前の頭が同じだけのフォルダーは残す
+        let files = paths(&["in/a_processed.jpg", "in/out/x.jpg", "in/out2/y.jpg"]);
+        assert_eq!(
+            exclude_outputs(files, input, Path::new("out")),
+            (paths(&["in/a_processed.jpg", "in/out2/y.jpg"]), 1)
+        );
+    }
+
+    #[test]
+    fn photos_that_differ_only_in_format_are_reported() {
+        let input = Path::new("in");
+        let warning = same_name_warning(
+            input,
+            &paths(&["in/a.jxl", "in/a.jpg", "in/b.jpg", "in/sub/b.jxl"]),
+        )
+        .expect("同じ名前の対を知らせる");
+        assert!(warning.starts_with("1 photo(s)"), "{warning}");
+        assert!(warning.ends_with(": a.jpg / a.jxl"), "{warning}");
+        assert_eq!(
+            same_name_warning(input, &paths(&["in/b.jpg", "in/sub/b.jxl"])),
+            None
+        );
     }
 
     // --- 結果の行 ---
