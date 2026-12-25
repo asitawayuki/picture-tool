@@ -15,6 +15,7 @@
 mod atomic;
 mod exif;
 pub(crate) mod header;
+mod iptc;
 mod jpeg;
 mod jxl;
 mod preserve;
@@ -79,14 +80,21 @@ pub struct EditableMetadata {
     pub rating: Option<u8>,
 }
 
-/// 読み取り結果。`warnings` には箇所ごとの値の食い違いが載る。
+/// 読み取り結果。
 ///
 /// core は「どちらが新しいか」を判断できない（ファイル内にその情報が無い）。
 /// 優先順位で 1 つ採ったうえで、**捨てた値があった事実だけを上へ渡す**。
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct MetadataRead {
     pub metadata: EditableMetadata,
+    /// 箇所ごとの値の食い違い。**載せるのはこれだけ** ── 空でないことを「保存すると揃う」の
+    /// 判定に使うので、ほかの知らせは `unwritable` か `notices` に分ける
     pub warnings: Vec<String>,
+    /// 保存しても必ず失敗すると、読んだ時点で分かる理由。あるときは `warnings` を空にする
+    /// （「保存すると揃います」と矛盾するため）
+    pub unwritable: Option<String>,
+    /// 保存の後に伝えること（[`write_metadata`] の戻り値）。読んだだけなら空
+    pub notices: Vec<String>,
 }
 
 /// ★ → パーセント（Microsoft 公式の変換表）
@@ -156,7 +164,7 @@ fn pick(label: &str, candidates: Vec<Candidate>, warnings: &mut Vec<String>) -> 
 /// 画像（JPEG・JPEG XL。中身で見分ける）から、人が編集する 3 項目を読む。
 ///
 /// 箇所ごとに値が食い違っていた場合は優先順位で 1 つ採り、
-/// 捨てた値の存在を `warnings` に積む（保存できない JPEG XL では積まず、保存できない理由だけを積む）。
+/// 捨てた値の存在を `warnings` に積む（保存できない写真では積まず、理由を `unwritable` に入れる）。
 pub fn read_metadata(path: &Path) -> Result<MetadataRead> {
     let unreadable = || format!("ファイルを読めません: {}", path.display());
     let raw = std::fs::read(path).with_context(unreadable)?;
@@ -176,9 +184,9 @@ pub fn read_metadata(path: &Path) -> Result<MetadataRead> {
 /// 外向けの入口にはしない（`read_metadata` か `read_metadata_fast` を使う）。
 #[doc(hidden)]
 pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
-    let mut warnings = Vec::new();
+    let mut unwritable = None;
 
-    // 解析は先に試すが、**警告にするかどうかは JPEG の構造を見てから決める**
+    // 解析は先に試すが、**理由にするかどうかは JPEG の構造を見てから決める**
     // （`raw` を `Jpeg` へ渡すと所有権が移るので、順序はこの形になる）。
     let exif_parse = Metadata::new_from_vec(&raw, FileExtension::JPEG);
 
@@ -186,13 +194,12 @@ pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
         .with_context(|| format!("JPEG として読めません: {}", path.display()))?;
 
     // Exif が無い画像でも読み取り自体は成立させる（全項目 None になるだけ）。
-    // ただし**解析に失敗したことは黙らない** ── そのまま保存すると Exif を
-    // 作り直すことになるので、利用者に伝わっている必要がある
-    // （書き込み側の `build` は同じ状況で Err にする）。
+    // ただし**解析に失敗したことは黙らない** ── 書き込み側の `build` は同じ状況で
+    // Err にするので、保存できない理由として渡す。
     //
     // **「Exif が無い」と「Exif が壊れている」を混ぜない。** `little_exif` は
     // APP1 に出会わないまま EOI へ到達しても `Err("No EXIF data found!")` を返すので、
-    // 素直に警告へ積むと **Exif APP1 を持たない JPEG すべて**に生の英語エラーが出る。
+    // 素直に理由にすると **Exif APP1 を持たない JPEG すべて**に生の英語エラーが出る。
     // 本ツールが変換して出力した JPEG は Exif を持たないため、`_processed` フォルダーを
     // 情報モードで開くと全写真がその状態になる。判定は `build` 側と同じ
     // `has_exif_segment` に揃える。
@@ -200,26 +207,48 @@ pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
         Ok(meta) => meta,
         Err(error) => {
             if has_exif_segment(&jpeg) {
-                warnings.push(format!("Exif を解析できませんでした: {}", error));
+                unwritable = Some(format!("Exif を解析できないため保存できません（{error}）"));
             }
             Metadata::new()
         }
     };
     let exif_side = exif::read(&exif_meta);
 
-    // XMP も Exif と同じく、読めなくても読み取り自体は成立させて警告に積む
-    // （書き込み側の `build` は同じ状況で Err にする）
+    // XMP も Exif と同じく、読めなくても読み取り自体は成立させる
     let xmp_side =
-        match xmp::extract(&jpeg).and_then(|packet| packet.map(|p| xmp::read(&p)).transpose()) {
-            Ok(side) => side.unwrap_or_default(),
+        match xmp::extract(&jpeg).and_then(|packet| xmp::read_for_edit(packet.as_deref())) {
+            Ok(side) => side,
             Err(error) => {
-                warnings.push(format!("XMP を解析できませんでした: {error:#}"));
+                unwritable.get_or_insert(xmp_unwritable(&error));
                 xmp::XmpSide::default()
             }
         };
 
-    let metadata = resolve(&exif_side, &xmp_side, &mut warnings);
-    Ok(MetadataRead { metadata, warnings })
+    Ok(assemble(&exif_side, &xmp_side, unwritable))
+}
+
+/// XMP を読めず、書き込み側も同じ理由で中止する写真の `unwritable`
+fn xmp_unwritable(error: &anyhow::Error) -> String {
+    format!("XMP を解析できないため保存できません（{error:#}）")
+}
+
+/// 読めた値と書けない理由から [`MetadataRead`] を組み立てる。書けない写真では食い違いを載せない
+fn assemble(
+    exif_side: &exif::ExifSide,
+    xmp_side: &xmp::XmpSide,
+    unwritable: Option<String>,
+) -> MetadataRead {
+    let mut warnings = Vec::new();
+    let metadata = resolve(exif_side, xmp_side, &mut warnings);
+    if unwritable.is_some() {
+        warnings.clear();
+    }
+    MetadataRead {
+        metadata,
+        warnings,
+        unwritable,
+        notices: Vec::new(),
+    }
 }
 
 /// Exif と XMP の生の値から、優先順位で 3 項目を決める。捨てた値があれば `warnings` に積む
@@ -395,11 +424,36 @@ impl EditableMetadata {
 /// ここの責務 ── 下位の `bail!`（`xmp::patch` の「書き込み先が無い」等）は
 /// 原因しか語らないので、文脈をここで 1 度だけ足す。
 ///
-/// **`Ok` の中身は保存を止めない警告**（MakerNote の位置の変化。`preserve` 参照）。
+/// **`Ok` の中身は保存を止めない知らせ**（MakerNote の位置の変化、IPTC に残った別の値）。
 /// 出すか捨てるかは呼び出し側（境界）が決める。
+///
+/// 3 項目とも `values` の値で書く。読んでから時間の空く編集画面では [`write_metadata_since`] を使う。
 pub fn write_metadata(path: &Path, values: &EditableMetadata) -> Result<Vec<String>> {
+    write_guarded(path, None, values)
+}
+
+/// [`write_metadata`] と同じだが、**`baseline`（編集を始めた時に読んだ値）から変えた項目だけ**を書く。
+///
+/// 変えていない項目は、いまファイルにある値を残す ── 開いた後にほかのアプリが付けた★や
+/// コメントを、古い値で上書きしないため。同じ項目を両方が変えていたら `values` を採り、
+/// 置き換えたことを戻り値で知らせる。
+pub fn write_metadata_since(
+    path: &Path,
+    baseline: &EditableMetadata,
+    values: &EditableMetadata,
+) -> Result<Vec<String>> {
+    write_guarded(path, Some(baseline), values)
+}
+
+fn write_guarded(
+    path: &Path,
+    baseline: Option<&EditableMetadata>,
+    values: &EditableMetadata,
+) -> Result<Vec<String>> {
     let values = values.normalized();
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write_inner(path, &values)))
+    let baseline = baseline.map(EditableMetadata::normalized);
+    let write = || write_inner(path, baseline.as_ref(), &values);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(write))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("書き込み処理が異常終了しました")))
         .with_context(|| {
             format!(
@@ -409,14 +463,86 @@ pub fn write_metadata(path: &Path, values: &EditableMetadata) -> Result<Vec<Stri
         })
 }
 
-fn write_inner(path: &Path, values: &EditableMetadata) -> Result<Vec<String>> {
+fn write_inner(
+    path: &Path,
+    baseline: Option<&EditableMetadata>,
+    values: &EditableMetadata,
+) -> Result<Vec<String>> {
     let original =
         std::fs::read(path).with_context(|| format!("ファイルを読めません: {}", path.display()))?;
-    let patched = match decode::sniff_bytes(&original) {
-        decode::Format::Jxl => jxl::build(&original, values)?,
-        _ => build(&original, values)?,
+    let is_jxl = decode::sniff_bytes(&original) == decode::Format::Jxl;
+    // **比べる相手は、これから差し替えるのと同じバイト列。** 別に読み直すと、その間の変更を見落とす
+    let (values, replaced) = match baseline {
+        Some(baseline) => {
+            let current = if is_jxl {
+                jxl::read(Cursor::new(&original))?
+            } else {
+                read_metadata_bytes(original.clone(), path)?
+            };
+            merge(baseline, &current.metadata.normalized(), values)
+        }
+        None => (values.clone(), Vec::new()),
     };
-    atomic::replace_verified(path, &original, patched, values)
+    let patched = if is_jxl {
+        jxl::build(&original, &values)?
+    } else {
+        build(&original, &values)?
+    };
+    let mut notices = atomic::replace_verified(path, &original, patched, &values)?;
+    notices.extend(replaced);
+    if !is_jxl {
+        notices.extend(iptc::leftover(&original, &values));
+    }
+    Ok(notices)
+}
+
+/// 項目ごとに、`baseline` から変えていれば `wanted`、変えていなければ `current` を採る。
+/// 引数はどれも正規化済みであること。2 つ目は、`current` の新しい値を置き換えた項目の知らせ
+fn merge(
+    baseline: &EditableMetadata,
+    current: &EditableMetadata,
+    wanted: &EditableMetadata,
+) -> (EditableMetadata, Vec<String>) {
+    fn field<T: Clone + PartialEq>(
+        label: &str,
+        [baseline, current, wanted]: [&Option<T>; 3],
+        show: impl Fn(&T) -> String,
+        notices: &mut Vec<String>,
+    ) -> Option<T> {
+        if wanted == baseline {
+            return current.clone();
+        }
+        if current != baseline && current != wanted {
+            let lost = current.as_ref().map_or("空欄".to_string(), show);
+            notices.push(format!(
+                "保存しました。ただし{label}は、写真を開いた後にほかのアプリが変えていたため、入力した値で置き換えました（ほかのアプリの値: {lost}）"
+            ));
+        }
+        wanted.clone()
+    }
+    let quoted = |text: &String| format!("「{text}」");
+    let mut notices = Vec::new();
+    let merged = EditableMetadata {
+        title: field(
+            "タイトル",
+            [&baseline.title, &current.title, &wanted.title],
+            quoted,
+            &mut notices,
+        ),
+        comment: field(
+            "コメント",
+            [&baseline.comment, &current.comment, &wanted.comment],
+            quoted,
+            &mut notices,
+        ),
+        rating: field(
+            "レーティング",
+            [&baseline.rating, &current.rating, &wanted.rating],
+            |stars| format!("★{stars}"),
+            &mut notices,
+        ),
+    };
+    (merged, notices)
 }
 
 /// JPEG のメタデータを差し替えたバイト列を作る。**ファイルには触らない。**
@@ -953,7 +1079,7 @@ mod tests {
     /// 読めない XMP があっても**読み取りは成立させ、黙らない**（Exif が壊れている時と同じ扱い）。
     /// Exif 側の値はそのまま読める
     #[test]
-    fn reading_an_unreadable_xmp_warns_and_keeps_the_exif_side() {
+    fn reading_an_unreadable_xmp_says_why_it_cannot_be_saved_and_keeps_the_exif_side() {
         for (label, insert) in [
             ("UTF-8 として不正", &b"<!-- caf\xe9 -->"[..]),
             ("XML として非整形式", &b"<broken>"[..]),
@@ -980,10 +1106,13 @@ mod tests {
             );
             assert_eq!(read.metadata.rating, Some(3), "{label}");
             assert!(
-                read.warnings.iter().any(|w| w.contains("XMP")),
-                "{label}: 警告が出ない {:?}",
-                read.warnings
+                read.unwritable.as_deref().is_some_and(
+                    |reason| reason.starts_with("XMP を解析できないため保存できません")
+                ),
+                "{label}: 保存できない理由が出ない {:?}",
+                read.unwritable
             );
+            assert!(read.warnings.is_empty(), "{label}: {:?}", read.warnings);
         }
     }
 
@@ -1245,6 +1374,7 @@ mod tests {
             let fast = read_metadata_fast(&path).unwrap_or_else(|e| panic!("{name}: {e:#}"));
             assert_eq!(fast.metadata, full.metadata, "{name}");
             assert_eq!(fast.warnings, full.warnings, "{name}");
+            assert_eq!(fast.unwritable, full.unwritable, "{name}");
             reads.insert(name, full);
         }
 
@@ -1252,7 +1382,7 @@ mod tests {
         assert_eq!(reads["rated.jxl"].metadata.rating, Some(4));
         assert_eq!(reads["jxl-named.jpg"].metadata.rating, Some(4));
         assert_eq!(reads["jpeg-named.jxl"].metadata.rating, Some(3));
-        assert!(!reads["Bare.jxl"].warnings.is_empty());
+        assert!(reads["Bare.jxl"].unwritable.is_some());
     }
 
     #[test]
@@ -1711,5 +1841,162 @@ mod tests {
             error.contains("既存の XMP を読めないため書き込みを中止しました"),
             "{error}"
         );
+    }
+
+    /// 題に未定義の実体参照を含む XMP（XML としては読み進められるが、値は読めない）
+    fn packet_with_unreadable_title() -> String {
+        jxl::testing::packet(
+            "",
+            "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">朝&nbsp;散歩</rdf:li></rdf:Alt></dc:title>",
+        )
+    }
+
+    /// 既存の JPEG に XMP を入れて書き戻す
+    fn install_xmp(path: &std::path::Path, packet: &str) {
+        let mut jpeg = Jpeg::from_bytes(Bytes::from(std::fs::read(path).unwrap())).unwrap();
+        xmp::install(&mut jpeg, packet).unwrap();
+        std::fs::write(path, jpeg.encoder().bytes()).unwrap();
+    }
+
+    /// 読めなかった題は欄に出ていないので、★を付けただけの保存で消してはならない
+    #[test]
+    fn rating_a_photo_with_an_unreadable_title_does_not_erase_the_title() {
+        const REASON: &str = "定義されていない実体参照";
+        let error = assert_refused(
+            &jxl::testing::lrc_like(Some(&packet_with_unreadable_title())),
+            &stars(4),
+        );
+        assert!(error.contains(REASON), "{error}");
+
+        let (_dir, path) = scratch("exif-only.jpg");
+        install_xmp(&path, &packet_with_unreadable_title());
+        let before = std::fs::read(&path).unwrap();
+        let error = format!("{:#}", write_metadata(&path, &stars(4)).unwrap_err());
+        assert!(error.contains(REASON), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "ファイルが変わった");
+    }
+
+    // --- 読んだ後にほかのアプリが書き換えた写真への保存 ---
+
+    fn edited(title: &str, comment: &str, rating: Option<u8>) -> EditableMetadata {
+        let text = |t: &str| (!t.is_empty()).then(|| t.to_string());
+        EditableMetadata {
+            title: text(title),
+            comment: text(comment),
+            rating,
+        }
+    }
+
+    /// JPEG と JPEG XL の両方で、`stored` を持つ写真を作って `check` に渡す
+    fn for_both_formats(stored: &EditableMetadata, check: impl Fn(&Path)) {
+        let (_dir, jpeg) = scratch("exif-only.jpg");
+        let (_jxl_dir, jxl) = jxl_scratch(
+            "photo.jxl",
+            &jxl::testing::lrc_like(Some(&jxl::testing::lightroom_packet())),
+        );
+        for path in [jpeg, jxl] {
+            write_metadata(&path, stored).unwrap();
+            check(&path);
+        }
+    }
+
+    #[test]
+    fn fields_left_alone_keep_what_another_app_wrote_since_opening() {
+        let opened = edited("古い題", "古い注", None);
+        let on_disk = edited("古い題", "ほかのアプリの注", Some(5));
+        for_both_formats(&on_disk, |path| {
+            let wanted = edited("新しい題", "古い注", None);
+            let notices = write_metadata_since(path, &opened, &wanted).unwrap();
+
+            assert_eq!(
+                read_metadata(path).unwrap().metadata,
+                edited("新しい題", "ほかのアプリの注", Some(5)),
+                "{}",
+                path.display()
+            );
+            assert!(notices.is_empty(), "{notices:?}");
+        });
+    }
+
+    #[test]
+    fn a_field_changed_on_both_sides_takes_the_input_and_says_what_it_replaced() {
+        let opened = edited("古い題", "", Some(1));
+        let on_disk = edited("ほかのアプリの題", "", Some(5));
+        for_both_formats(&on_disk, |path| {
+            let wanted = edited("新しい題", "", None);
+            let notices = write_metadata_since(path, &opened, &wanted).unwrap();
+
+            assert_eq!(
+                read_metadata(path).unwrap().metadata,
+                edited("新しい題", "", None)
+            );
+            assert_eq!(notices.len(), 2, "{notices:?}");
+            assert!(notices[0].contains("タイトル"), "{notices:?}");
+            assert!(notices[0].contains("「ほかのアプリの題」"), "{notices:?}");
+            assert!(notices[1].contains("レーティング"), "{notices:?}");
+            assert!(notices[1].contains("★5"), "{notices:?}");
+        });
+    }
+
+    /// 消す操作も「変えた」に入る。両方が同じ値にしたときは何も失われないので知らせない
+    #[test]
+    fn clearing_a_field_is_a_change_and_agreeing_edits_are_silent() {
+        let opened = edited("題", "注", Some(2));
+        let on_disk = edited("題", "注", Some(4));
+        for_both_formats(&on_disk, |path| {
+            let notices = write_metadata_since(path, &opened, &edited("", "注", Some(4))).unwrap();
+            assert_eq!(
+                read_metadata(path).unwrap().metadata,
+                edited("", "注", Some(4))
+            );
+            assert!(notices.is_empty(), "{notices:?}");
+        });
+    }
+
+    /// 食い違いのある写真は、何も変えずに保存しても揃う
+    #[test]
+    fn saving_without_changes_settles_a_mismatch() {
+        let (_dir, path) = scratch("exif-only.jpg");
+        write_metadata(&path, &stars(3)).unwrap();
+        install_xmp(&path, &jxl::testing::packet("xmp:Rating=\"5\"", ""));
+        let before = read_metadata(&path).unwrap();
+        // 前提条件: 食い違いが出ている（XMP は★5、Exif は★3）
+        assert_eq!(before.warnings.len(), 1, "{:?}", before.warnings);
+
+        write_metadata_since(&path, &before.metadata, &before.metadata).unwrap();
+
+        let after = read_metadata(&path).unwrap();
+        assert_eq!(after.metadata.rating, Some(5));
+        assert!(after.warnings.is_empty(), "{:?}", after.warnings);
+        assert_eq!(sides(&path).0.rating_percent, Some(99));
+    }
+
+    // --- 保存できないと読んだ時点で分かる写真 ---
+
+    /// `unwritable` が立つ写真は実際に保存が失敗し、立たない写真は保存できる
+    #[test]
+    fn unwritable_matches_whether_saving_fails() {
+        let no_description = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></x:xmpmeta>"#;
+        let good = jxl::testing::packet("xmp:Rating=\"4\"", "");
+        for (label, packet, writable) in [
+            ("書き込み先が無い", no_description, false),
+            ("題を読めない", &packet_with_unreadable_title(), false),
+            ("中身が空", " ", true),
+            ("普通", &good, true),
+        ] {
+            let (_dir, jpeg) = scratch("exif-only.jpg");
+            install_xmp(&jpeg, packet);
+            let (_jxl_dir, jxl) = jxl_scratch("photo.jxl", &jxl::testing::lrc_like(Some(packet)));
+            for path in [jpeg, jxl] {
+                let reason = read_metadata_fast(&path).unwrap().unwritable;
+                let label = format!("{label}: {} {reason:?}", path.display());
+                assert_eq!(reason.is_none(), writable, "{label}");
+                assert_eq!(
+                    write_metadata(&path, &stars(2)).is_ok(),
+                    writable,
+                    "{label}"
+                );
+            }
+        }
     }
 }

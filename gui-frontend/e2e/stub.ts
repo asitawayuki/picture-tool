@@ -55,6 +55,10 @@ export interface StubOptions {
   failThumbnails?: boolean;
   /** read_image_metadata が返す食い違いの警告 */
   metadataWarnings?: string[];
+  /** 保存できない写真。画像のインデックス → `read_image_metadata` が返す `unwritable` */
+  unwritable?: Record<number, string>;
+  /** `write_image_metadata` が返す `notices`（保存の後の知らせ） */
+  saveNotices?: string[];
   /** grant_metadata_editing が「許可しない」を返す */
   denyGrant?: boolean;
   /**
@@ -124,6 +128,8 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       frameWarnings: string[];
       failThumbnails: boolean;
       metadataWarnings: string[];
+      unwritable: Record<number, string>;
+      saveNotices: string[];
       denyGrant: boolean;
       seedRatings: Record<number, number>;
       osColorScheme: "light" | "dark";
@@ -147,6 +153,8 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
         frameWarnings,
         failThumbnails,
         metadataWarnings,
+        unwritable,
+        saveNotices,
         denyGrant,
         seedRatings,
         osColorScheme,
@@ -239,6 +247,18 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
 
       /** フォルダーごとに別のパスを返す。同じパスを返すと、フォルダーを変えても
        *  キャッシュが当たってしまい「取り直している」ことを検査できない */
+      function storedOrInitial(path: string): any {
+        return (
+          stored.get(path) ?? {
+            ...template.emptyMetadata,
+            rating: ratingOf(indexOfPath(path)),
+          }
+        );
+      }
+      /** ほかのアプリが写真を書き換えたことにする */
+      (window as any).__editOutside = (path: string, fields: Record<string, unknown>) =>
+        stored.set(path, { ...storedOrInitial(path), ...fields });
+
       function imagesFor(folder: string) {
         const dir = folder.replace(/\/+$/, "") || "/photos";
         return Array.from({ length: imageCount }, (_, i) => {
@@ -474,23 +494,39 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
         // パネルは 0 という、実機では起きない食い違いをスタブが作ってしまう
         read_image_metadata: ({ path }: { path: string }) => ({
           ...template.metadata,
-          metadata: stored.get(path) ?? {
-            ...template.emptyMetadata,
-            rating: ratingOf(indexOfPath(path)),
-          },
+          metadata: storedOrInitial(path),
           warnings: stored.has(path) ? [] : metadataWarnings,
+          unwritable: unwritable[indexOfPath(path)] ?? null,
         }),
         // 呼ばれた回数を記録する。「連打しても実際の書き込みは1回だけ」を
         // 検査するときの前提条件（本当に1回しか実行されていないか）に使う
         // （Task 15 fix round 裁定 T4 Minor#4）
-        write_image_metadata: async ({ path, metadata }: { path: string; metadata: unknown }) => {
+        // `baseline` から変わった項目だけを書く（Rust の `write_metadata_since`）
+        write_image_metadata: async ({
+          path,
+          baseline,
+          metadata,
+        }: {
+          path: string;
+          baseline: any;
+          metadata: any;
+        }) => {
           const log = ((window as any).__writeMetadataRequests ??= []);
           log.push({ path });
           if (!granted) throw "This folder has not been approved for metadata editing";
           if (holdWrite) await hold();
-          const normalized = normalizeMetadata(metadata);
+          const merged = { ...storedOrInitial(path) };
+          for (const key of ["title", "comment", "rating"]) {
+            if (metadata[key] !== baseline[key]) merged[key] = metadata[key];
+          }
+          const normalized = normalizeMetadata(merged);
           stored.set(path, normalized);
-          return { ...template.metadata, metadata: normalized, warnings: [] };
+          return {
+            ...template.metadata,
+            metadata: normalized,
+            warnings: [],
+            notices: saveNotices,
+          };
         },
         grant_metadata_editing: ({ folder }: { folder: string }) => {
           if (denyGrant) return null;
@@ -534,6 +570,8 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       frameWarnings: options.frameWarnings ?? [],
       failThumbnails: options.failThumbnails ?? false,
       metadataWarnings: options.metadataWarnings ?? [],
+      unwritable: options.unwritable ?? {},
+      saveNotices: options.saveNotices ?? [],
       denyGrant: options.denyGrant ?? false,
       seedRatings: options.seedRatings ?? {},
       osColorScheme: options.osColorScheme ?? "light",

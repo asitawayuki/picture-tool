@@ -547,6 +547,19 @@ mod contract {
                     warnings: vec![
                         "コメントに、他のアプリが書いた別の値があります（XMP dc:description を採用。ほかに Exif XPComment = 「古い注」）。保存すると揃います".to_string(),
                     ],
+                    unwritable: None,
+                    notices: vec![],
+                },
+            ),
+            entry(
+                "metadataReadUnwritable",
+                "MetadataRead",
+                "保存できないと分かっている写真（理由は warnings に混ぜない）",
+                MetadataRead {
+                    metadata: EditableMetadata::default(),
+                    warnings: vec![],
+                    unwritable: Some("この JPEG XL はメタデータを入れる器（コンテナ）を持たないため保存できません".to_string()),
+                    notices: vec![],
                 },
             ),
             // enum の綴り。`#[serde(rename_all = ...)]` を外すと "Crop" になり、

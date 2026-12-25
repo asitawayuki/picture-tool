@@ -47,14 +47,20 @@ export function metadataBlocker(s: {
   loading: boolean;
   /** いまの写真の値を読めたか */
   loaded: boolean;
+  /** 保存しても必ず失敗する理由（Rust の `MetadataRead.unwritable`） */
+  unwritable: string | null;
   saving: boolean;
   dirty: boolean;
+  /** 箇所ごとの値が食い違っている。変更が無くても、保存すれば揃う */
+  mismatched: boolean;
 }): Blocker | null {
   if (!s.editable) return say("この形式には書き込めません（JPEG・JPEG XL のみ）");
+  // 許可しても保存できないので、許可を求めるより先に言う
+  if (s.unwritable !== null) return say(s.unwritable);
   if (!s.canWrite) return say("このフォルダーへの書き込みが未許可です", "grant");
   if (s.saving || s.loading) return silent;
   if (!s.loaded) return say("メタデータを読めなかったため保存できません");
-  if (!s.dirty) return silent;
+  if (!s.dirty && !s.mismatched) return silent;
   return null;
 }
 

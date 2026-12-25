@@ -254,7 +254,7 @@ test.describe("グリッドの絞り込みと並び順", () => {
     await expect(page.locator('[data-region="right"]').getByText("photo-0008.jpg")).toBeVisible();
   });
 
-  test("絞り込み中に「保存」だけを押すと、写真は消えて両方のボタンが無効になる（仕様）", async ({
+  test("絞り込み中に「保存」だけを押して写真が消えても、もう一度直して次へ送れる", async ({
     page,
   }) => {
     await page.getByLabel("評価").selectOption("only5");
@@ -281,12 +281,16 @@ test.describe("グリッドの絞り込みと並び順", () => {
     await save.click();
 
     await expect(options).toHaveCount(2);
-    // **「次へが有効であること」を検査してはならない。** 保存に成功すると
-    // `draft.isDirty` が false になり `canSave` が false になるので、
-    // hasNext の値に関係なく両方押せない（設計 §5 / R-16）。
-    // これは絞り込みが持ち込む欠陥ではなく、保存ボタンの既存の振る舞いである
     await expect(save).toBeDisabled();
-    await expect(next).toBeDisabled();
+    // 変更が無い間は、保存せずに送るボタンになる
+    await expect(page.getByRole("button", { name: "次の写真へ", exact: true })).toBeEnabled();
+
+    // 付けた★を直す。一覧から消えていても、並び順で後ろの写真（photo-0008）へ送れる
+    await rating.focus();
+    await rating.press("ArrowLeft");
+    await expect(next).toBeEnabled();
+    await next.click();
+    await expect(page.locator('[data-region="right"]').getByText("photo-0008.jpg")).toBeVisible();
   });
 });
 

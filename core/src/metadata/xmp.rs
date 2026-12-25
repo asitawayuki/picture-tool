@@ -60,6 +60,25 @@ pub(super) struct XmpSide {
     /// 保存時に消さないよう区別して持つ（`patch` 参照）
     pub rejected: bool,
     pub ms_rating_percent: Option<u16>,
+    /// 書き込み先になる最上位の `rdf:Description` がある
+    pub has_description: bool,
+}
+
+/// `patch` が書き込み先を見つけられないときの理由
+const NO_DESCRIPTION: &str =
+    "XMP パケットに書き込み先の rdf:Description が見つかりません（壊れている可能性があります）";
+
+/// 編集画面のための読み取り。**`patch` が必ず失敗するパケットは、ここでも `Err`** にする
+/// （読めたのに保存だけが失敗する写真を、保存の前に見分けるため）。無い・空のパケットは空の値
+pub(super) fn read_for_edit(packet: Option<&str>) -> Result<XmpSide> {
+    let Some(packet) = packet.filter(|p| !p.trim().is_empty()) else {
+        return Ok(XmpSide::default());
+    };
+    let side = read(packet)?;
+    if !side.has_description {
+        bail!(NO_DESCRIPTION);
+    }
+    Ok(side)
 }
 
 impl XmpSide {
@@ -179,6 +198,7 @@ pub(super) fn read(packet: &str) -> Result<XmpSide> {
             Event::Empty(ref start) => {
                 if frame_of(&ns, start.local_name().as_ref(), stack.last()) == Frame::TopDescription
                 {
+                    side.has_description = true;
                     read_compact_attributes(&reader, start, &mut side)?;
                 }
             }
@@ -191,6 +211,7 @@ pub(super) fn read(packet: &str) -> Result<XmpSide> {
                     .flatten()
                     .map(str::to_owned);
                 if frame == Frame::TopDescription {
+                    side.has_description = true;
                     read_compact_attributes(&reader, start, &mut side)?;
                     stack.push(frame);
                     continue;
@@ -344,7 +365,12 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
     // **★を付けない保存では、他アプリが付けた除外（`xmp:Rating="-1"`）を残す。**
     // UI は除外を表示も編集もできない（読むと★なしになる）ので、★が空のままの
     // 保存は「除外を外す」意思ではない。★を付けたときだけ★で置き換える
-    let keep_rejection = !matches!(values.rating, Some(1..=5)) && read(packet)?.rejected;
+    //
+    // **`read` は★の有無によらず必ず通す。** 4 プロパティの値を読めないパケット（未定義の
+    // 実体参照など）は下のループでは中身を見ずに捨てられるので、ここで止めないと、
+    // 欄に出せなかった題やコメントが保存で黙って消える
+    let current = read(packet)?;
+    let keep_rejection = !matches!(values.rating, Some(1..=5)) && current.rejected;
     let mut reader = NsReader::from_str(packet);
     let mut writer = Writer::new(Vec::new());
     let mut stack: Vec<Frame> = Vec::new();
@@ -429,9 +455,7 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
         // 宣言の URI が 1 文字違う・`xmlns:rdf` を書き忘れた、といったパケットでも
         // 起きる。その中の `crs:` などのデータは健在でありうる。
         // 黙って全消しするより、保存を失敗させて元ファイルを無傷で残すほうが一貫している
-        bail!(
-            "XMP パケットに書き込み先の rdf:Description が見つかりません（壊れている可能性があります）"
-        );
+        bail!(NO_DESCRIPTION);
     }
     Ok(String::from_utf8(writer.into_inner())?)
 }

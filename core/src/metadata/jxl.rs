@@ -9,7 +9,7 @@ use crate::decode::isobmff;
 use crate::decode::jxl::{CONTAINER_SIGNATURE, MAX_XMP_LEN};
 use crate::metadata::exif::ExifSide;
 use crate::metadata::xmp::{self, MAX_XMP_PACKET_LEN, XmpSide};
-use crate::metadata::{EditableMetadata, MetadataRead, resolve};
+use crate::metadata::{EditableMetadata, MetadataRead, assemble, xmp_unwritable};
 use anyhow::{Context, bail};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
@@ -55,7 +55,7 @@ impl Refusal {
         matches!(self, Self::TooLargeForJpeg | Self::JpegReconstruction)
     }
 
-    /// 保存を中止する理由と、読み取りの警告に使う文面
+    /// 保存を中止する理由と、読み取りの `unwritable` に使う文面
     pub(super) fn message(self) -> &'static str {
         match self {
             Self::Bare => {
@@ -209,11 +209,7 @@ fn judge(boxes: &[BoxSpan]) -> Option<Refusal> {
 /// 見るのは XMP だけで、`Exif` ボックスは読まない。読むのはボックスの見出しと `xml ` の中身だけ
 pub(super) fn read(mut r: impl Read + Seek) -> io::Result<MetadataRead> {
     let layout = scan(&mut r)?;
-    let mut warnings: Vec<String> = layout
-        .refusal
-        .iter()
-        .map(|refusal| refusal.message().to_string())
-        .collect();
+    let mut unwritable = layout.refusal.map(|r| r.message().to_string());
     let mut xmp_side = XmpSide::default();
     if let Some(span) = layout.xmp() {
         // `xmp()` が返すのは `MAX_XMP_LEN` 以下のものだけ
@@ -222,29 +218,24 @@ pub(super) fn read(mut r: impl Read + Seek) -> io::Result<MetadataRead> {
         match r.read_exact(&mut body) {
             Ok(()) => match parse_xmp(&body) {
                 Ok(side) => xmp_side = side,
-                Err(error) => warnings.push(format!("XMP を解析できませんでした: {error:#}")),
+                Err(error) => {
+                    unwritable.get_or_insert(xmp_unwritable(&error));
+                }
             },
             // 走査の後にファイルが縮んだ。`scan` の途中切れと同じ扱い
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
-                warnings.push(Refusal::Broken.message().to_string());
+                unwritable = Some(Refusal::Broken.message().to_string());
             }
             Err(error) => return Err(error),
         }
     }
-    // 書けないファイルでは「保存すると揃います」が理由と矛盾するので、食い違いの警告を捨てる
-    let mut discarded = Vec::new();
-    let mismatches = match layout.refusal {
-        Some(_) => &mut discarded,
-        None => &mut warnings,
-    };
-    let metadata = resolve(&ExifSide::default(), &xmp_side, mismatches);
-    Ok(MetadataRead { metadata, warnings })
+    Ok(assemble(&ExifSide::default(), &xmp_side, unwritable))
 }
 
 fn parse_xmp(body: &[u8]) -> anyhow::Result<XmpSide> {
     let packet = std::str::from_utf8(body)
         .map_err(|error| anyhow::anyhow!("XMP が UTF-8 として読めません: {error}"))?;
-    xmp::read(packet)
+    xmp::read_for_edit(Some(packet))
 }
 
 /// 差し替えたバイト列を作る。ファイルには触らない。書けない形は [`Refusal::message`] を理由にした Err。
@@ -711,7 +702,8 @@ mod tests {
         let refused = [writable, boxed(b"jbrd", b"data")].concat();
         let found = read(Cursor::new(&refused)).unwrap();
         assert_eq!(found.metadata.rating, Some(3));
-        assert_eq!(found.warnings, [JBRD_MESSAGE]);
+        assert_eq!(found.unwritable.as_deref(), Some(JBRD_MESSAGE));
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
     }
 
     #[test]
@@ -860,12 +852,16 @@ mod tests {
             assert_eq!(layout(&data).refusal, Some(refusal));
             let found = read_bytes(&data);
             assert_eq!(found.metadata, EditableMetadata::default(), "{refusal:?}");
-            assert_eq!(found.warnings, [refusal.message()], "{refusal:?}");
+            assert_eq!(
+                found.unwritable.as_deref(),
+                Some(refusal.message()),
+                "{refusal:?}"
+            );
         }
     }
 
     #[test]
-    fn read_only_shapes_read_values_and_warn() {
+    fn read_only_shapes_read_values_and_say_why() {
         let readable: Vec<_> = refused_shapes()
             .into_iter()
             .filter(|(refusal, _)| refusal.still_readable())
@@ -875,12 +871,16 @@ mod tests {
             assert_eq!(layout(&data).refusal, Some(refusal));
             let found = read_bytes(&data);
             assert_eq!(found.metadata.rating, Some(5), "{refusal:?}");
-            assert_eq!(found.warnings, [refusal.message()], "{refusal:?}");
+            assert_eq!(
+                found.unwritable.as_deref(),
+                Some(refusal.message()),
+                "{refusal:?}"
+            );
         }
     }
 
     #[test]
-    fn an_unparsable_xmp_warns() {
+    fn an_unparsable_xmp_says_why_it_cannot_be_saved() {
         let broken = packet("xmp:Rating=\"5\"", "<a></b>").into_bytes();
         let mut not_utf8 = packet("xmp:Rating=\"5\"", "<!-- caf? -->").into_bytes();
         let at = not_utf8.iter().position(|&b| b == b'?').unwrap();
@@ -889,11 +889,13 @@ mod tests {
             let data = container(&[boxed(b"xml ", &body), codestream()]);
             let found = read_bytes(&data);
             assert_eq!(found.metadata, EditableMetadata::default());
-            assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
             assert!(
-                found.warnings[0].starts_with("XMP を解析できませんでした"),
+                found
+                    .unwritable
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("XMP を解析できないため保存できません")),
                 "{:?}",
-                found.warnings
+                found.unwritable
             );
         }
     }
@@ -978,7 +980,7 @@ mod tests {
         // 途中で尽きた（走査の後に縮んだ）ものは「壊れている」
         let found = read_with(None).unwrap();
         assert_eq!(found.metadata, EditableMetadata::default());
-        assert_eq!(found.warnings, [Refusal::Broken.message()]);
+        assert_eq!(found.unwritable.as_deref(), Some(Refusal::Broken.message()));
     }
 
     /// `brob` の中身の種類を読む途中でファイルが尽きても、見出しの途中切れと同じ扱いにする

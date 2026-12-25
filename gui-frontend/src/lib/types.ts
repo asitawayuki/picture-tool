@@ -141,10 +141,15 @@ export interface EditableMetadata {
   rating: number | null;
 }
 
-/** 読み取り結果。warnings には箇所ごとの値の食い違いが載る */
+/** 読み取り結果。項目の分け方は Rust 側 `core::metadata::MetadataRead` の説明を見る */
 export interface MetadataRead {
   metadata: EditableMetadata;
+  /** 箇所ごとの値の食い違い。空でなければ「保存すると揃う」 */
   warnings: string[];
+  /** 保存しても必ず失敗する理由。null なら保存できる見込み */
+  unwritable: string | null;
+  /** 保存の後に伝えること。読んだだけなら空 */
+  notices: string[];
 }
 
 /**

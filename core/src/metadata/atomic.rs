@@ -189,6 +189,10 @@ fn verify(temp: &Path, original: &[u8], expected: &EditableMetadata) -> Result<V
         );
     }
 
+    if let Some(reason) = read.unwritable {
+        bail!("書き込み直後の読み戻しで問題が見つかりました: {reason}");
+    }
+
     // 編集対象以外が失われていないこと（JPEG は `preserve` のモジュールコメント）。
     // **メモリ上の `patched` ではなく、実際に rename される一時ファイルを読み戻して見る**
     let written = std::fs::read(temp)

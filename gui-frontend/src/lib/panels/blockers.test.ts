@@ -56,6 +56,8 @@ const metaReady = {
   dirty: true,
   loading: false,
   loaded: true,
+  unwritable: null,
+  mismatched: false,
 };
 
 describe("metadataBlocker（情報「保存」「保存して次の写真へ」）", () => {
@@ -88,6 +90,13 @@ describe("metadataBlocker（情報「保存」「保存して次の写真へ」�
   test("変更が無いときも理由の行は出さない", () =>
     expect(metadataBlocker({ ...metaReady, dirty: false })).toEqual({
       message: null,
+      action: null,
+    }));
+  test("値が食い違っていれば、変更が無くても保存して揃えられる", () =>
+    expect(metadataBlocker({ ...metaReady, dirty: false, mismatched: true })).toBeNull());
+  test("保存できないと分かっている写真は、許可を求めずに理由を出す", () =>
+    expect(metadataBlocker({ ...metaReady, canWrite: false, unwritable: "理由" })).toEqual({
+      message: "理由",
       action: null,
     }));
   test("編集できない形式で未許可でも形式の理由が勝つ", () =>

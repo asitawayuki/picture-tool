@@ -28,15 +28,15 @@ pub(super) const MAKER_NOTE_MOVED: &str = "保存しました。ただしカメ�
 
 /// SOS より前の 1 セグメント。`contents` は長さフィールドの後ろ（識別子を含む）
 #[derive(Debug, PartialEq)]
-struct Segment<'a> {
-    marker: u8,
-    contents: &'a [u8],
+pub(super) struct Segment<'a> {
+    pub marker: u8,
+    pub contents: &'a [u8],
 }
 
 /// `head`（SOI から SOS の直前まで）をセグメントに分ける。
 ///
 /// 走査の規則は `atomic::scan_offset` と同じ（`jpeg::read_segment`）。
-fn segments(head: &[u8]) -> Result<Vec<Segment<'_>>> {
+pub(super) fn segments(head: &[u8]) -> Result<Vec<Segment<'_>>> {
     let mut found = Vec::new();
     let mut cursor = 2; // SOI をとばす
     while cursor < head.len() {

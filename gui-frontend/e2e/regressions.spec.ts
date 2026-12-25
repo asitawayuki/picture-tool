@@ -152,12 +152,12 @@ test.describe("情報", () => {
     await grid(page).getByRole("option").first().click();
     await right(page).getByRole("button", { name: "許可する…" }).click();
     await expect(right(page).getByText("メタデータを読めなかったため保存できません")).toBeVisible();
-    await page.getByLabel("タイトル").fill("題");
+    // 保存できないので、入力もさせない（入力させると、離れるときに破棄するしかなくなる）
+    await expect(page.getByLabel("タイトル")).toBeDisabled();
     await expect(right(page).getByRole("button", { name: "保存", exact: true })).toBeDisabled();
 
     // 読めるようになれば、別の写真を経て開き直すと保存できる
     await failCommands(page, []);
-    await page.getByLabel("タイトル").fill("");
     await grid(page).getByRole("option").nth(1).click();
     await page.getByLabel("タイトル").fill("題");
     await expect(right(page).getByRole("button", { name: "保存", exact: true })).toBeEnabled();
