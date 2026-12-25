@@ -6,8 +6,11 @@
 //! （`UNICODE\0` / `ASCII\0\0\0` 等）で本文はその後ろに続く。混同すると
 //! 先頭 8 バイトが化けた文字列を利用者に見せることになる。
 
+use anyhow::{Result, anyhow, bail};
+use img_parts::jpeg::{Jpeg, markers};
 use little_exif::endian::Endian;
 use little_exif::exif_tag::ExifTag;
+use little_exif::filetype::FileExtension;
 use little_exif::ifd::ExifTagGroup;
 use little_exif::metadata::Metadata;
 
@@ -23,6 +26,109 @@ pub(super) const USER_COMMENT: u16 = 0x9286;
 
 const ID_UNICODE: &[u8; 8] = b"UNICODE\0";
 const ID_ASCII: &[u8; 8] = b"ASCII\0\0\0";
+
+const EXIF_ID: &[u8] = b"Exif\0\0";
+/// ExifIFD・GPS・Interop の位置を指すタグ。`little_exif` が中へ入っていくのはこの 3 つだけ
+const EXIF_IFD_POINTER: u16 = 0x8769;
+const GPS_IFD_POINTER: u16 = 0x8825;
+const INTEROP_IFD_POINTER: u16 = 0xa005;
+/// 「次の IFD」で辿る数の上限。写真が持つのは IFD0 と IFD1（サムネイル）の 2 つ
+const MAX_CHAINED_IFDS: usize = 16;
+
+/// JPEG の Exif を解析する。Exif が無ければ空の [`Metadata`]、壊れていれば `Err`。
+///
+/// **`little_exif` に写真の Exif を渡す唯一の入口。** `little_exif` は IFD を訪ねた場所を
+/// 覚えないので、「次の IFD」が自分や前の IFD を指すと、メモリを使い切るまで読み続ける
+/// （確保の失敗は abort なので `catch_unwind` でも止まらない）。渡す前に
+/// [`check_ifd_structure`] で調べる。
+///
+/// 渡すのは**調べたのと同じ** APP1 1 つだけの JPEG。`little_exif` は独自にマーカーを探すので、
+/// 元のバイト列を渡すと、調べたものと違う場所を読むことがありうる。
+pub(super) fn parse(jpeg: &Jpeg) -> Result<Metadata> {
+    // `little_exif` が読むのは、種類を問わず最初の APP1
+    let mut app1s = jpeg.segments_by_marker(markers::APP1);
+    let Some(first) = app1s.next() else {
+        return Ok(Metadata::new());
+    };
+    let has_exif = |contents: &[u8]| contents.starts_with(EXIF_ID);
+    if !has_exif(first.contents()) && !app1s.any(|segment| has_exif(segment.contents())) {
+        return Ok(Metadata::new());
+    }
+
+    let contents = first.contents();
+    check_ifd_structure(contents.strip_prefix(EXIF_ID).unwrap_or(contents))?;
+
+    let len = u16::try_from(contents.len() + 2)?;
+    let mut only_exif = vec![0xFF, 0xD8, 0xFF, markers::APP1];
+    only_exif.extend_from_slice(&len.to_be_bytes());
+    only_exif.extend_from_slice(contents);
+    only_exif.extend_from_slice(&[0xFF, 0xD9]);
+    Metadata::new_from_vec(&only_exif, FileExtension::JPEG).map_err(|error| anyhow!("{error}"))
+}
+
+/// IFD の循環・多すぎる IFD・同じ種類の IFD の重複を `Err` にする。
+///
+/// 重複は `little_exif` が panic する形で、入れ子にすると読む量も掛け算で増える。
+/// 途中で切れているなど、ほかの壊れ方は `little_exif` 自身が `Err` にするのでここでは見ない。
+fn check_ifd_structure(tiff: &[u8]) -> Result<()> {
+    let little = match tiff.get(..2) {
+        Some(b"II") => true,
+        Some(b"MM") => false,
+        _ => return Ok(()),
+    };
+    let u16_at = |at: usize| {
+        let bytes: [u8; 2] = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+    let u32_at = |at: usize| {
+        let bytes: [u8; 4] = tiff.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        let value = if little {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        };
+        usize::try_from(value).ok()
+    };
+    // 各エントリ（12 バイト）の先頭の位置
+    let entries = |ifd: usize| {
+        let count = u16_at(ifd).map_or(0, usize::from);
+        (0..count).map(move |i| ifd + 2 + i * 12)
+    };
+    // `tag` のエントリが指す位置。無ければ `None`、2 つ以上あれば `Err`
+    let pointer = |ifd: usize, tag: u16| -> Result<Option<usize>> {
+        let mut found = entries(ifd).filter(|&at| u16_at(at) == Some(tag));
+        let first = found.next();
+        if found.next().is_some() {
+            bail!("同じ種類の IFD が重複しています");
+        }
+        Ok(first.and_then(|at| u32_at(at + 8)))
+    };
+
+    let mut visited = Vec::new();
+    let mut next = u32_at(4);
+    while let Some(ifd) = next {
+        if visited.contains(&ifd) {
+            bail!("IFD が循環しています");
+        }
+        if visited.len() == MAX_CHAINED_IFDS {
+            bail!("IFD が多すぎます");
+        }
+        visited.push(ifd);
+
+        pointer(ifd, GPS_IFD_POINTER)?;
+        if let Some(exif_ifd) = pointer(ifd, EXIF_IFD_POINTER)? {
+            pointer(exif_ifd, INTEROP_IFD_POINTER)?;
+        }
+        next = u16_at(ifd)
+            .and_then(|count| u32_at(ifd + 2 + usize::from(count) * 12))
+            .filter(|&offset| offset != 0);
+    }
+    Ok(())
+}
 
 /// EXIF 側から読めた生の値。**優先順位の判断はここではしない**（`mod.rs` の責務）
 #[derive(Debug, Default)]

@@ -186,10 +186,6 @@ pub fn read_metadata(path: &Path) -> Result<MetadataRead> {
 pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
     let mut unwritable = None;
 
-    // 解析は先に試すが、**理由にするかどうかは JPEG の構造を見てから決める**
-    // （`raw` を `Jpeg` へ渡すと所有権が移るので、順序はこの形になる）。
-    let exif_parse = Metadata::new_from_vec(&raw, FileExtension::JPEG);
-
     let jpeg = Jpeg::from_bytes(Bytes::from(raw))
         .with_context(|| format!("JPEG として読めません: {}", path.display()))?;
 
@@ -197,21 +193,12 @@ pub fn read_metadata_bytes(raw: Vec<u8>, path: &Path) -> Result<MetadataRead> {
     // ただし**解析に失敗したことは黙らない** ── 書き込み側の `build` は同じ状況で
     // Err にするので、保存できない理由として渡す。
     //
-    // **「Exif が無い」と「Exif が壊れている」を混ぜない。** `little_exif` は
-    // APP1 に出会わないまま EOI へ到達しても `Err("No EXIF data found!")` を返すので、
-    // 素直に理由にすると **Exif APP1 を持たない JPEG すべて**に生の英語エラーが出る。
-    // 本ツールが変換して出力した JPEG は Exif を持たないため、`_processed` フォルダーを
-    // 情報モードで開くと全写真がその状態になる。判定は `build` 側と同じ
-    // `has_exif_segment` に揃える。
-    let exif_meta = match exif_parse {
-        Ok(meta) => meta,
-        Err(error) => {
-            if has_exif_segment(&jpeg) {
-                unwritable = Some(format!("Exif を解析できないため保存できません（{error}）"));
-            }
-            Metadata::new()
-        }
-    };
+    // 「Exif が無い」は壊れているのとは別で、理由にしない（本ツールが変換した JPEG は
+    // Exif を持たない）。その区別は `exif::parse` が付ける。
+    let exif_meta = exif::parse(&jpeg).unwrap_or_else(|error| {
+        unwritable = Some(format!("Exif を解析できないため保存できません（{error}）"));
+        Metadata::new()
+    });
     let exif_side = exif::read(&exif_meta);
 
     // XMP も Exif と同じく、読めなくても読み取り自体は成立させる
@@ -568,17 +555,10 @@ fn build(original: &[u8], values: &EditableMetadata) -> Result<Vec<u8>> {
     // 失われるか、書き直した Exif を kamadak-exif が読めない）が、ここで止めた方が
     // 理由（「解析できない」）が正確に伝わる。**二重にあるのは意図的**:
     // ここは little_exif が読めない場合、`preserve` は kamadak-exif で比べた結果を受け持つ。
-    let mut meta = match Metadata::new_from_vec(&buffer, FileExtension::JPEG) {
-        Ok(meta) => meta,
-        Err(error) if has_exif_segment(&jpeg) => {
-            return Err(anyhow::anyhow!(
-                "既存の Exif を解析できないため書き込みを中止しました: {}",
-                error
-            ));
-        }
-        // Exif をそもそも持たない画像。新しく作ってよい
-        Err(_) => Metadata::new(),
-    };
+    // Exif をそもそも持たない画像では空の Metadata が返り、新しく作る。
+    let mut meta = exif::parse(&jpeg).map_err(|error| {
+        anyhow::anyhow!("既存の Exif を解析できないため書き込みを中止しました: {error}")
+    })?;
     exif::apply(&mut meta, values);
     // little_exif は APP1 の長さを 16bit に切り詰めて書くので、超えると壊れた JPEG ができる
     // （後段の検証が止めるが、理由が「画素データが変化した」などになって伝わらない）
@@ -596,12 +576,6 @@ fn build(original: &[u8], values: &EditableMetadata) -> Result<Vec<u8>> {
         Jpeg::from_bytes(Bytes::from(buffer)).context("書き込み後の JPEG を読めません")?;
     xmp::install(&mut written, &packet)?;
     Ok(written.encoder().bytes().to_vec())
-}
-
-/// Exif の APP1 を持っているか。「Exif が無い」と「Exif を解析できない」を分ける
-fn has_exif_segment(jpeg: &Jpeg) -> bool {
-    jpeg.segments_by_marker(img_parts::jpeg::markers::APP1)
-        .any(|segment| segment.contents().starts_with(b"Exif\0\0"))
 }
 
 #[cfg(test)]
@@ -1998,5 +1972,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    // --- IFD の構造が壊れた Exif ---
+
+    /// `exif-only.jpg` の TIFF（リトルエンディアン、IFD0 は位置 8 に 10 件）を書き換えた写真
+    fn with_patched_tiff(patches: &[(usize, &[u8])]) -> (tempfile::TempDir, PathBuf) {
+        let (dir, path) = scratch("exif-only.jpg");
+        let mut bytes = std::fs::read(&path).unwrap();
+        let tiff = bytes.windows(6).position(|w| w == b"Exif\0\0").unwrap() + 6;
+        assert_eq!(
+            &bytes[tiff..tiff + 10],
+            b"II*\0\x08\0\0\0\x0a\0",
+            "前提条件"
+        );
+        for (at, value) in patches {
+            bytes[tiff + at..tiff + at + value.len()].copy_from_slice(value);
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        (dir, path)
+    }
+
+    /// 構造の壊れた Exif は、読み取りでは保存できない理由になり、保存では元に触れずに失敗する。
+    /// **検査を外すとメモリを使い切る形を含む。外して試すときは上限を付けて走らせる**
+    #[test]
+    fn broken_ifd_structures_are_reported_instead_of_being_followed() {
+        // IFD0 の「次の IFD」の欄は 8 + 2 + 10 * 12 = 130
+        const NEXT: usize = 130;
+        // 位置 128 は 0 件の IFD として読め、その「次」の欄がちょうど 130 に重なる
+        let self_loop: &[(usize, &[u8])] = &[(NEXT, &[128, 0, 0, 0])];
+        let back_to_ifd0: &[(usize, &[u8])] = &[(NEXT, &[8, 0, 0, 0])];
+        // 0 件の IFD を 6 バイトおきに 17 個つなぐ（循環はしない）
+        let chain: Vec<u8> = (1..=17u32)
+            .flat_map(|i| {
+                let next = if i == 17 { 0 } else { 1000 + i * 6 };
+                [&[0, 0][..], &next.to_le_bytes()].concat()
+            })
+            .collect();
+        let too_many: &[(usize, &[u8])] = &[(1000, &chain), (NEXT, &1000u32.to_le_bytes())];
+        // 10 件目が ExifIFD を指す。9 件目も同じ内容にする
+        let duplicated: &[(usize, &[u8])] = &[(
+            8 + 2 + 8 * 12,
+            &[0x69, 0x87, 4, 0, 1, 0, 0, 0, 250, 0, 0, 0],
+        )];
+
+        for (patches, reason) in [
+            (self_loop, "IFD が循環しています"),
+            (back_to_ifd0, "IFD が循環しています"),
+            (too_many, "IFD が多すぎます"),
+            (duplicated, "同じ種類の IFD が重複しています"),
+        ] {
+            let (_dir, path) = with_patched_tiff(patches);
+            let before = std::fs::read(&path).unwrap();
+            for read in [read_metadata(&path), read_metadata_fast(&path)] {
+                assert_eq!(
+                    read.unwrap().unwritable.as_deref(),
+                    Some(format!("Exif を解析できないため保存できません（{reason}）").as_str())
+                );
+            }
+            let error = format!("{:#}", write_metadata(&path, &stars(3)).unwrap_err());
+            assert!(error.contains(reason), "{error}");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    /// IFD1（サムネイル）のように、循環しない「次の IFD」は今までどおり読める
+    #[test]
+    fn a_second_ifd_is_still_accepted() {
+        let (_dir, path) = with_patched_tiff(&[(1000, &[0; 6]), (130, &1000u32.to_le_bytes())]);
+        assert_eq!(read_metadata(&path).unwrap().unwritable, None);
     }
 }
