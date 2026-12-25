@@ -77,7 +77,7 @@ picture-tool-jpeg = { path = "../jpeg" }
 # 入力の ICC を sRGB へ変換し、出力に埋め込む sRGB の ICC を作る（spec 2026-10-20「5」、`core/src/color.rs`）。
 # `image` 0.25.10 が既定の feature で依存している版と同じ。SIMD 経路は `image` 側の feature で有効になって
 # いて core からは切れないので、テストは許容差つきで書く。丸めが変わると出力が変わるので版を固定する
-moxcms = "=0.8.1"
+moxcms = "=0.9.2"
 # 物理メモリの総量だけを読む（メモリ予算。core/src/budget/mod.rs の `global`）。core に unsafe を書かずに
 # Windows でも総量を取るため。プロセス・ディスク・ネットワークなど他の機能は切る
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
