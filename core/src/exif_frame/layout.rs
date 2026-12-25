@@ -1,6 +1,6 @@
 // Pad+Exif統合レイアウト計算
 
-use crate::exif_frame::{ExifFrameConfig, ExifPosition};
+use crate::exif_frame::{ExifFrameConfig, ExifPosition, FontConfig};
 
 /// Exifバーの配置方向（内部表現）
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,17 +33,26 @@ pub struct PadExifLayout {
 /// 写真の短辺がこれ未満なら Exif フレームを描かない。
 /// 呼び出し元が「なぜ消えたか」を利用者に伝えられるよう公開している。
 pub const MIN_SHORT_SIDE: u32 = 200;
-// Exifバーの比率（短辺の6%）
+// 既定の文字の大きさのときの、Exifバーの比率（短辺の6%）
 const EXIF_BAR_RATIO: f64 = 0.06;
 // Exifバーの最小ピクセル
 const EXIF_BAR_MIN_PX: u32 = 30;
+// 文字に合わせて太くする倍率の上限。GUI のスライダーの最大（5.0%・3.5%）はどちらも 2 倍以下
+const EXIF_BAR_MAX_SCALE: f32 = 2.0;
 
 /// Exifバーの太さ（Bottom/Top なら高さ、Right/Left なら幅）。
-/// 仕様: 写真の短辺の6%、ただし最低 30px。
+/// 仕様: 写真の短辺の6%、ただし最低 30px。文字を既定より大きくすると、同じ割合で太くする
+/// （文字はバーの太さで頭打ちになるので、太くしないと設定が効かない）。小さくしても細くはしない。
 /// レイアウト結果の `exif_area_height` / `exif_area_width` は
 /// skip_exif でない限り必ずこの値と一致する（切り詰められない）。
-pub fn exif_bar_size(photo_short_side: u32) -> u32 {
-    ((photo_short_side as f64 * EXIF_BAR_RATIO).round() as u32).max(EXIF_BAR_MIN_PX)
+pub fn exif_bar_size(photo_short_side: u32, font: &FontConfig) -> u32 {
+    let base = FontConfig::default();
+    // 手で書いた JSON の外れた値（NaN を含む）でバーが写真を覆わないように上限を置く
+    let scale = (font.primary_size / base.primary_size)
+        .max(font.secondary_size / base.secondary_size)
+        .clamp(1.0, EXIF_BAR_MAX_SCALE);
+    ((photo_short_side as f64 * EXIF_BAR_RATIO * f64::from(scale)).round() as u32)
+        .max(EXIF_BAR_MIN_PX)
 }
 
 /// Auto判定の内部ロジック（写真比率による自動選択）
@@ -138,7 +147,7 @@ pub fn shrink_photo_for_exif(
 /// 1. 短辺 < 200px → skip_exif
 /// 2. ExifPosition から placement を決定
 /// 3. 4:5キャンバスを fit_to_4_5 で計算
-/// 4. Exifバーのサイズ = short_side * 0.06（最小30px）
+/// 4. Exifバーのサイズ = short_side * 0.06（最小30px。文字が既定より大きければ、その割合で太くする）
 /// 5. キャンバスにパディング余白があればExifバーを収める
 /// 6. 余白が不足 → 写真を縮小
 /// 7. 写真・Exifエリアの座標を決定
@@ -157,7 +166,7 @@ pub fn calculate_pad_exif_layout(
     let placement = resolve_placement_auto(photo_width, photo_height, config.position);
 
     // Exifバーのサイズ
-    let exif_bar_size = exif_bar_size(short_side);
+    let exif_bar_size = exif_bar_size(short_side, &config.font);
 
     // 4:5 キャンバスを算出（写真原寸で）
     let (canvas_w, canvas_h) = fit_to_4_5(photo_width, photo_height);
@@ -518,14 +527,34 @@ mod tests {
     /// （比率と下限の両方を、実装式の再現ではなく固定値で押さえる）
     #[test]
     fn exif_bar_is_six_percent_of_short_side_with_30px_floor() {
-        assert_eq!(exif_bar_size(1000), 60, "6% of 1000");
-        assert_eq!(exif_bar_size(800), 48, "6% of 800");
-        assert_eq!(exif_bar_size(500), 30, "6% of 500 == floor");
+        let font = FontConfig::default();
+        assert_eq!(exif_bar_size(1000, &font), 60, "6% of 1000");
+        assert_eq!(exif_bar_size(800, &font), 48, "6% of 800");
+        assert_eq!(exif_bar_size(500, &font), 30, "6% of 500 == floor");
         assert_eq!(
-            exif_bar_size(200),
+            exif_bar_size(200, &font),
             30,
             "6% of 200 is 12 -> raised to the 30px floor"
         );
+    }
+
+    /// 仕様（2026-12-25 の決定）: 文字に合わせてバーを太くする。既定以下の文字では 6% のまま
+    #[test]
+    fn exif_bar_grows_with_the_text() {
+        let bar = |primary_size, secondary_size| {
+            let font = FontConfig {
+                primary_size,
+                secondary_size,
+                ..FontConfig::default()
+            };
+            exif_bar_size(1000, &font)
+        };
+        assert_eq!(bar(0.05, 0.018), 120, "1 段目が既定の 2 倍");
+        assert_eq!(bar(0.025, 0.027), 90, "2 段目が既定の 1.5 倍");
+        assert_eq!(bar(0.05, 0.027), 120, "大きいほうに合わせる");
+        assert_eq!(bar(0.015, 0.01), 60, "小さくしても細くしない");
+        assert_eq!(bar(10.0, 0.018), 120, "外れた値でも 2 倍まで");
+        assert_eq!(bar(f32::NAN, 0.018), 60);
     }
 
     /// レイアウト結果が満たすべき不変条件をすべて検査する。
@@ -534,8 +563,24 @@ mod tests {
         photo_h: u32,
         position: crate::exif_frame::ExifPosition,
     ) {
+        // 既定と、バーが最も太くなる文字の大きさの両方で確かめる
+        for primary_size in [FontConfig::default().primary_size, 0.05] {
+            assert_layout_invariants_with(photo_w, photo_h, position, primary_size);
+        }
+    }
+
+    fn assert_layout_invariants_with(
+        photo_w: u32,
+        photo_h: u32,
+        position: crate::exif_frame::ExifPosition,
+        primary_size: f32,
+    ) {
         let config = crate::exif_frame::ExifFrameConfig {
             position,
+            font: FontConfig {
+                primary_size,
+                ..FontConfig::default()
+            },
             ..Default::default()
         };
         let l = calculate_pad_exif_layout(photo_w, photo_h, &config);
@@ -572,7 +617,7 @@ mod tests {
         // 3. Exifバーは仕様どおりの太さで、黙って切り詰められない。
         //    比率の基準は「入力写真の短辺」。縮小量そのものがバーの太さから決まるため、
         //    縮小後の寸法を基準にすることは定義上ありえない。
-        let expected_bar = exif_bar_size(photo_w.min(photo_h));
+        let expected_bar = exif_bar_size(photo_w.min(photo_h), &config.font);
         let actual_bar = if l.is_rotated {
             l.exif_area_width
         } else {
