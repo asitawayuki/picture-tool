@@ -401,6 +401,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
           return jpegFor(indexOfPath(a.path), a.maxDimension);
         },
         get_full_image: (a) => jpegFor(indexOfPath(a.path), 800),
+        get_image_region: (a) => jpegFor(indexOfPath(a.path) + 1, 900),
         get_exif_info: () => template.exif,
         pick_output_folder: () => "/output",
         load_favorites: () => ["/photos"],

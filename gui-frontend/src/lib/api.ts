@@ -86,6 +86,16 @@ export async function getFullImage(
   return invoke("get_full_image", { path, maxWidth, maxHeight });
 }
 
+/** 写真の一部を原寸から切り出す。範囲は向きを適用した見え方で、写真の幅と高さを 1 とする */
+export async function getImageRegion(
+  path: string,
+  region: { x: number; y: number; width: number; height: number },
+  maxWidth: number,
+  maxHeight: number,
+): Promise<string> {
+  return invoke("get_image_region", { path, region, maxWidth, maxHeight });
+}
+
 export async function getExifInfo(path: string): Promise<ExifInfo> {
   return invoke("get_exif_info", { path });
 }

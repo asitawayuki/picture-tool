@@ -19,7 +19,7 @@
 -->
 <script lang="ts">
   import { onMount } from "svelte";
-  import { getFullImage, getExifInfo } from "../api";
+  import { getFullImage, getImageRegion, getExifInfo } from "../api";
   import { toast, describeError } from "../toasts.svelte";
   import Icon from "../ui/Icon.svelte";
   import { versionOf } from "./imageVersion";
@@ -90,6 +90,10 @@
   // ズーム状態
   let zoomed = $state(false);
   let zoomTransform = $state("");
+  /** 拡大した範囲を原寸から取り直した絵と、置く位置。届くまでは引き伸ばした絵を見せる */
+  let detail = $state<{ data: string; style: string } | null>(null);
+  let detailState = $state<"none" | "loading" | "done" | "failed">("none");
+  let detailToken = 0;
   let selecting = $state(false);
   let selStart = $state({ x: 0, y: 0 });
   let selEnd = $state({ x: 0, y: 0 });
@@ -141,6 +145,7 @@
 
   $effect(() => {
     void imagePath;
+    void imageVersion;
     resetZoom();
   });
 
@@ -250,6 +255,9 @@
     zoomed = false;
     zoomTransform = "";
     selecting = false;
+    detailToken += 1;
+    detail = null;
+    detailState = "none";
   }
 
   function handleImageMouseDown(e: MouseEvent) {
@@ -300,6 +308,40 @@
 
     zoomTransform = `translate(${tx}px, ${ty}px) scale(${scale})`;
     zoomed = true;
+    void loadDetail(containerW, containerH, tx, ty, scale);
+  }
+
+  /**
+   * 拡大して見えている範囲を、原寸から取り直して重ねる。
+   * 見えているのは選んだ範囲より広い（枠の縦横比に合わせるため）ので、枠の側から逆算する
+   */
+  async function loadDetail(w: number, h: number, tx: number, ty: number, scale: number) {
+    const token = ++detailToken;
+    detailState = "loading";
+    const left = Math.max(0, -tx / scale);
+    const top = Math.max(0, -ty / scale);
+    const right = Math.min(w, (w - tx) / scale);
+    const bottom = Math.min(h, (h - ty) / scale);
+    const width = (right - left) * scale;
+    const height = (bottom - top) * scale;
+    try {
+      const data = await getImageRegion(
+        imagePath,
+        { x: left / w, y: top / h, width: (right - left) / w, height: (bottom - top) / h },
+        Math.ceil(width * window.devicePixelRatio),
+        Math.ceil(height * window.devicePixelRatio),
+      );
+      if (token !== detailToken) return;
+      detail = {
+        data,
+        style: `left: ${tx + left * scale}px; top: ${ty + top * scale}px; width: ${width}px; height: ${height}px;`,
+      };
+      detailState = "done";
+    } catch (e) {
+      if (token !== detailToken) return;
+      detailState = "failed";
+      toast.error(`拡大した範囲を読み込めませんでした: ${describeError(e)}`);
+    }
   }
 
   function handleZoomedClick(e: MouseEvent) {
@@ -391,6 +433,14 @@
               class="preview-image zoomed"
               style="transform-origin: 0 0; transform: {zoomTransform};"
             />
+            {#if detail}
+              <img
+                class="detail"
+                src="data:image/jpeg;base64,{detail.data}"
+                alt=""
+                style={detail.style}
+              />
+            {/if}
           </div>
         {:else}
           <div class="zoom-surface" role="presentation" onmousedown={handleImageMouseDown}>
@@ -419,6 +469,14 @@
       {image.width} × {image.height} · {formatSize(image.size_bytes)}{#if exifInfo?.date_taken}
         · {exifInfo.date_taken}{/if}
     </span>
+    {#if fullImageData}
+      <span class="zoom-hint" role="status">
+        {#if !zoomed}ドラッグした範囲を拡大
+        {:else if detailState === "loading"}原寸を読み込んでいます…
+        {:else if detailState === "failed"}縮小した画像を拡大しています
+        {:else}クリックか Esc で戻る{/if}
+      </span>
+    {/if}
     <span class="position">
       {#if position}{position.index + 1} / {position.total}{:else}絞り込みの外{/if}
     </span>
@@ -541,6 +599,12 @@
 
   .preview-image.zoomed {
     cursor: zoom-out;
+  }
+
+  /* 引き伸ばした絵の上に、同じ位置・同じ大きさで重ねる。クリックは下の操作面で受ける */
+  .detail {
+    position: absolute;
+    pointer-events: none;
   }
 
   .selection-rect {

@@ -129,6 +129,7 @@ fn main() {
             commands::list_images,
             commands::get_thumbnail,
             commands::get_full_image,
+            commands::get_image_region,
             commands::pick_output_folder,
             commands::process_images,
             commands::cancel_processing,

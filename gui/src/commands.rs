@@ -203,6 +203,23 @@ pub async fn get_full_image(
     .map_err(|e| e.to_string())?
 }
 
+/// 1 枚表示で拡大した範囲を、原寸から切り出して返す
+#[tauri::command]
+pub async fn get_image_region(
+    path: String,
+    region: core::ImageRegion,
+    max_width: u32,
+    max_height: u32,
+) -> Result<String, String> {
+    let file = security::readable_image(&path)?;
+    tokio::task::spawn_blocking(move || {
+        core::generate_image_region_base64(&file, &region, max_width, max_height)
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 出力先フォルダーをネイティブダイアログで選ばせ、書き込み許可を与える
 ///
 /// **ダイアログを Rust 側で開くことが本質。** フロントエンドの
@@ -1180,19 +1197,24 @@ mod tests {
 
     // --- お気に入り ---
 
+    /// 画面とのやり取りに使う表記（Windows では `canonicalize` の結果と違う）
+    fn shown(path: &Path) -> String {
+        security::display_path(&path.to_string_lossy())
+    }
+
     #[test]
     fn a_missing_saved_favorite_does_not_block_other_changes() {
         let dir = TempDir::new().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         let added = root.join("added");
         fs::create_dir(&added).unwrap();
-        let [gone, gone_too] = ["gone", "gone-too"].map(|n| as_str(&root.join(n)));
+        let [gone, gone_too] = ["gone", "gone-too"].map(|n| shown(&root.join(n)));
         let saved = [gone.clone(), gone_too.clone()];
 
         // 追加
         assert_eq!(
-            validate_favorites(&saved, &[gone.clone(), gone_too.clone(), as_str(&added)]),
-            Ok(vec![gone.clone(), gone_too.clone(), as_str(&added)])
+            validate_favorites(&saved, &[gone.clone(), gone_too.clone(), shown(&added)]),
+            Ok(vec![gone.clone(), gone_too.clone(), shown(&added)])
         );
         // 片方を外す
         assert_eq!(
@@ -1211,8 +1233,8 @@ mod tests {
         fs::create_dir(&real).unwrap();
         let spelled = as_str(&real.join("..").join("real"));
         assert_eq!(
-            validate_favorites(&[as_str(&real)], &[as_str(&real), spelled]),
-            Ok(vec![as_str(&real)])
+            validate_favorites(&[shown(&real)], &[shown(&real), spelled]),
+            Ok(vec![shown(&real)])
         );
     }
 

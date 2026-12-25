@@ -11,7 +11,7 @@
 //! | 検証・収集 | [`validate_config`], [`is_supported_image`], [`collect_image_files`], [`compare_names`] |
 //! | 変換 | [`process_image`], [`process_batch`]（[`ProgressCallback`] で進捗とキャンセル） |
 //! | EXIF | [`read_exif_info`], [`apply_orientation`], [`oriented_dimensions`], [`open_image_oriented`], [`image_dimensions_oriented`] |
-//! | base64 出力（GUI 用） | [`generate_thumbnail_base64`], [`generate_full_image_base64`], [`generate_exif_frame_preview_base64`]（下地は [`ExifFramePreviewSource`]） |
+//! | base64 出力（GUI 用） | [`generate_thumbnail_base64`], [`generate_full_image_base64`], [`generate_image_region_base64`], [`generate_exif_frame_preview_base64`]（下地は [`ExifFramePreviewSource`]） |
 //! | Exif フレーム | [`exif_frame::render_exif_frame`], [`exif_frame::AssetDirs`], [`exif_frame::ExifAssets`], [`exif_frame::preset`] |
 //! | メタデータ編集 | [`metadata::read_metadata`], [`metadata::write_metadata`], [`metadata::EditableMetadata`] |
 //! | 撮影日での振り分け | [`sort::plan_sort`]（計画。何も書かない）→ [`sort::execute_sort`]（実行。古い版は OS のゴミ箱へ。[`ProgressCallback`] で進捗とキャンセル）, [`sort::SortConfig`], [`sort::SortReport`] |
@@ -1070,8 +1070,54 @@ pub fn image_dimensions_oriented(path: &Path) -> Result<(u32, u32)> {
     Ok(oriented_dimensions(raw, orientation))
 }
 
+/// 写真の中の範囲。**向きを適用した後**の見え方で、左上が (0, 0)、右下が (1, 1)
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ImageRegion {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl ImageRegion {
+    const WHOLE: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+    };
+
+    /// 画素の範囲 (左, 上, 幅, 高さ)。写真からはみ出す分は切り、1 画素は残す。
+    /// 端の画素は四捨五入で決める（隣り合う範囲が重ならず、隙間もできない）
+    fn pixels(&self, (w, h): (u32, u32)) -> Result<(u32, u32, u32, u32)> {
+        let values = [self.x, self.y, self.width, self.height];
+        if values.iter().any(|v| !v.is_finite()) || self.width <= 0.0 || self.height <= 0.0 {
+            anyhow::bail!("Invalid image region");
+        }
+        let span = |start: f64, length: f64, size: u32| {
+            let edge = |at: f64| (at.clamp(0.0, 1.0) * f64::from(size)).round() as u32;
+            let from = edge(start).min(size.saturating_sub(1));
+            (from, edge(start + length).max(from + 1) - from)
+        };
+        let (x, width) = span(self.x, self.width, w);
+        let (y, height) = span(self.y, self.height, h);
+        Ok((x, y, width, height))
+    }
+}
+
 /// フル解像度画像をbase64エンコードされたJPEG文字列として生成（プレビュー用）
 pub fn generate_full_image_base64(path: &Path, max_width: u32, max_height: u32) -> Result<String> {
+    generate_image_region_base64(path, &ImageRegion::WHOLE, max_width, max_height)
+}
+
+/// 写真の一部を**原寸から**切り出して、base64 エンコードされた JPEG 文字列にする（1 枚表示の拡大用）。
+/// 上限より大きければ縮小し、小さければ原寸のまま返す（引き伸ばさない）
+pub fn generate_image_region_base64(
+    path: &Path,
+    region: &ImageRegion,
+    max_width: u32,
+    max_height: u32,
+) -> Result<String> {
     use base64::Engine as _;
 
     let max_width = max_width.min(2560);
@@ -1079,9 +1125,13 @@ pub fn generate_full_image_base64(path: &Path, max_width: u32, max_height: u32) 
 
     // 予算は縮小・エンコードまで借りる（原寸の画像がその間も生きている）
     let jpeg_bytes = open_budgeted(budget::global(), path, &Work::View, |header| {
-        let img = open_oriented_unbudgeted(path, header)?;
+        let mut img = open_oriented_unbudgeted(path, header)?;
 
-        let (w, h) = img.dimensions();
+        let (x, y, w, h) = region.pixels(img.dimensions())?;
+        if (w, h) != img.dimensions() {
+            // 原寸と切り出しが同時に生きるのはここだけ（見積もりの「向きの複製」の区間に収まる）
+            img = img.crop_imm(x, y, w, h);
+        }
 
         let resized = if w > max_width || h > max_height {
             img.resize(max_width, max_height, image::imageops::FilterType::Lanczos3)
@@ -1966,6 +2016,62 @@ mod tests {
 
         let result = generate_full_image_base64(&img_path, 10000, 10000).unwrap();
         assert!(!result.is_empty());
+    }
+
+    /// 範囲は原寸から切り出す。向きは適用した後の見え方で数える
+    #[test]
+    fn image_region_is_cut_from_the_original_pixels() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quarters.png");
+        // 左上から時計回りに 赤・緑・青・白 の 384x192
+        let quarters = image::RgbImage::from_fn(384, 192, |x, y| match (x < 192, y < 96) {
+            (true, true) => image::Rgb([255, 0, 0]),
+            (false, true) => image::Rgb([0, 255, 0]),
+            (false, false) => image::Rgb([0, 0, 255]),
+            (true, false) => image::Rgb([255, 255, 255]),
+        });
+        quarters.save(&path).unwrap();
+        let cut = |x, y, width, height, max: u32| {
+            let region = ImageRegion {
+                x,
+                y,
+                width,
+                height,
+            };
+            generate_image_region_base64(&path, &region, max, max).map(|text| {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .unwrap();
+                image::load_from_memory(&bytes).unwrap().into_rgb8()
+            })
+        };
+        let near = |pixel: &image::Rgb<u8>, want: [u8; 3]| {
+            pixel.0.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 12)
+        };
+
+        // 右下の 1/4 は原寸の 192x96 のまま。全体を縮めた絵の引き伸ばしではない
+        let blue = cut(0.5, 0.5, 0.5, 0.5, 1000).unwrap();
+        assert_eq!(blue.dimensions(), (192, 96));
+        let off = blue
+            .enumerate_pixels()
+            .find(|(_, _, p)| !near(p, [0, 0, 255]));
+        assert_eq!(off, None);
+
+        // 上限を超えれば縦横比を保って縮める
+        assert_eq!(cut(0.5, 0.5, 0.5, 0.5, 50).unwrap().dimensions(), (50, 25));
+        // はみ出した分は切る。幅の無い範囲も 1 画素は残る
+        assert_eq!(
+            cut(0.75, -0.5, 9.0, 1.0, 1000).unwrap().dimensions(),
+            (96, 96)
+        );
+        assert_eq!(
+            cut(1.0, 0.0, 0.1, 1.0, 1000).unwrap().dimensions(),
+            (1, 192)
+        );
+        // 数でない値・空の範囲は断る
+        assert!(cut(f64::NAN, 0.0, 1.0, 1.0, 1000).is_err());
+        assert!(cut(0.0, 0.0, 0.0, 1.0, 1000).is_err());
     }
 
     // =========================================================
