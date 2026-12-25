@@ -8,7 +8,7 @@
 //!
 //! | 分類 | API |
 //! |------|-----|
-//! | 検証・収集 | [`validate_config`], [`is_supported_image`], [`collect_image_files`] |
+//! | 検証・収集 | [`validate_config`], [`is_supported_image`], [`collect_image_files`], [`compare_names`] |
 //! | 変換 | [`process_image`], [`process_batch`]（[`ProgressCallback`] で進捗とキャンセル） |
 //! | EXIF | [`read_exif_info`], [`apply_orientation`], [`oriented_dimensions`], [`open_image_oriented`], [`image_dimensions_oriented`] |
 //! | base64 出力（GUI 用） | [`generate_thumbnail_base64`], [`generate_full_image_base64`], [`generate_exif_frame_preview_base64`]（下地は [`ExifFramePreviewSource`]） |
@@ -56,6 +56,7 @@ mod encode;
 pub mod exif_frame;
 pub mod metadata;
 pub mod model_map;
+mod name_order;
 mod output_exif;
 pub mod sort;
 
@@ -64,6 +65,8 @@ pub mod sort;
 /// 1 枚の `Err` を `downcast_ref` で見分けるのにも使える
 #[doc(hidden)]
 pub use budget::{Event, EventKind, MemoryBudget, OverMemoryLimit};
+
+pub use name_order::compare_names;
 
 use anyhow::{Context, Result};
 use budget::estimate::{Work, estimate};
@@ -382,8 +385,20 @@ pub fn validate_config(config: &ProcessingConfig) -> Result<()> {
     Ok(())
 }
 
-/// サポートされている画像形式かチェック
+/// `.` で始まる名前か。
+///
+/// Mac は exFAT などの外付けや SD カードに、写真ごとの付属ファイル `._DSC0001.jpg` を作る。
+/// 名前は写真でも中身は画像ではない
+pub(crate) fn is_hidden_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+}
+
+/// サポートされている画像形式かチェック（拡張子で見る。`.` で始まる名前は写真として扱わない）
 pub fn is_supported_image(path: &Path) -> bool {
+    if is_hidden_name(path) {
+        return false;
+    }
     if let Some(ext) = path.extension() {
         let ext = ext.to_string_lossy().to_lowercase();
         matches!(
@@ -1380,6 +1395,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn is_supported_image_rejects_names_starting_with_a_dot() {
+        assert!(!is_supported_image(Path::new("/card/._DSC0001.jpg")));
+        assert!(!is_supported_image(Path::new(".hidden.jxl")));
+        // 見るのはファイルの名前だけ。親のフォルダーや途中の点では外さない
+        assert!(is_supported_image(Path::new("/home/u/.photos/a.b.jpg")));
+    }
+
     // =========================================================
     // ファイル収集
     // =========================================================
@@ -1393,6 +1416,7 @@ mod tests {
         create_test_image(&dir.path().join("root.jpg"), 10, 10);
         create_test_image(&sub.join("nested.png"), 10, 10);
         fs::write(dir.path().join("readme.txt"), b"text").unwrap();
+        fs::write(dir.path().join("._root.jpg"), b"Mac OS X").unwrap();
 
         let files = collect_image_files(dir.path()).files;
         assert_eq!(files.len(), 2);

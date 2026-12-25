@@ -20,12 +20,9 @@ struct Entry {
     path: PathBuf,
 }
 
-/// 名前の昇順。小文字で比べ、同じなら元の名前（`gui` の `sort_entries` と同じ規則）
+/// 名前の昇順（写真の一覧と同じ規則）
 fn by_name(a: &Entry, b: &Entry) -> Ordering {
-    a.name
-        .to_lowercase()
-        .cmp(&b.name.to_lowercase())
-        .then_with(|| a.name.cmp(&b.name))
+    crate::compare_names(&a.name, &b.name)
 }
 
 /// 行き先のフォルダーにある名前（小文字）。フォルダーが無ければ空
@@ -56,6 +53,9 @@ fn list_inbox(inbox: &Path) -> Result<(Vec<Entry>, JpegsByStem)> {
             continue;
         }
         let path = entry.path();
+        if crate::is_hidden_name(&path) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         let ext = path
             .extension()
@@ -421,6 +421,18 @@ mod tests {
         let z = item(&d, &p, "z.jxl");
         assert_eq!(z.action, mv("261123", JpegSource::Paired, false));
         assert_eq!(z.paired_jpeg_name.as_deref(), Some("z.jpg"));
+    }
+
+    /// Mac が外付けに作る付属ファイルは、写真としても対の JPEG としても数えない
+    #[test]
+    fn names_starting_with_a_dot_are_not_listed() {
+        let d = dirs();
+        write(&d.inbox, "a2.jxl", &dated_jxl(DATE));
+        write(&d.inbox, "a10.jxl", &dated_jxl(DATE));
+        write(&d.inbox, "._a2.jxl", b"Mac OS X");
+        write(&d.inbox, "._a2.jpg", b"Mac OS X");
+        let names: Vec<_> = plan(&d).items.into_iter().map(|i| i.jxl_name).collect();
+        assert_eq!(names, ["a2.jxl", "a10.jxl"]);
     }
 
     #[test]

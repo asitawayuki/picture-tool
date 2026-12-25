@@ -51,7 +51,7 @@ pub fn list_directory(path: String) -> Result<Vec<FolderEntry>, String> {
         });
     }
 
-    entries.sort_by_cached_key(|e| e.name.to_lowercase());
+    entries.sort_by(|a, b| core::compare_names(&a.name, &b.name));
 
     Ok(entries)
 }
@@ -87,18 +87,12 @@ fn epoch_ms(time: std::time::SystemTime) -> Option<i64> {
         .and_then(|d| i64::try_from(d.as_millis()).ok())
 }
 
-/// 一覧の順序。**小文字化した名前 → 元の名前**の 2 段で比較する。
+/// 一覧の順序。規則は [`core::compare_names`]（フロントの `sortImages` の名前順と同じ）。
 ///
-/// 1 段だけだと安定ソート任せになり、同じ小文字名を持つ `A.jpg` と `a.jpg` の
-/// 相対順が `read_dir` の返すファイルシステム順のままになる（＝実行ごとに変わりうる）。
-/// フロントの `sortImages` が同値を名前の昇順で解決しているのと同じ規則に揃える。
+/// 同じ小文字名を持つ `A.jpg` と `a.jpg` にも順序が付くので、`read_dir` の返す
+/// ファイルシステム順には左右されない。
 fn sort_entries(entries: &mut [ImageEntry]) {
-    entries.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    entries.sort_by(|a, b| core::compare_names(&a.name, &b.name));
 }
 
 /// フォルダー直下の画像を `ImageEntry` にする。**再帰しない。**
@@ -534,9 +528,19 @@ pub fn load_favorites(app_handle: tauri::AppHandle) -> Result<Vec<String>, Strin
     // お気に入りが消える、という挙動になるのを避けるため。
     // 不正な値が入り込む経路は save 側で塞いである。
     match store.get(FAVORITES_KEY) {
-        Some(value) => serde_json::from_value(value).map_err(|e| e.to_string()),
+        Some(value) => serde_json::from_value(value)
+            .map(shown_favorites)
+            .map_err(|e| e.to_string()),
         None => Ok(Vec::new()),
     }
+}
+
+/// 保存値をツリーと同じ表記にする（以前の版は Windows で `\\?\C:\photos` の形で保存していた）
+fn shown_favorites(saved: Vec<String>) -> Vec<String> {
+    saved
+        .iter()
+        .map(|path| security::display_path(path))
+        .collect()
 }
 
 /// 新しく加わるものは、実在するディレクトリの実体パスにする。
@@ -549,7 +553,7 @@ fn validate_favorites(saved: &[String], requested: &[String]) -> Result<Vec<Stri
         let path = if saved.contains(raw) {
             raw.clone()
         } else {
-            security::existing_dir(raw)?.to_string_lossy().into_owned()
+            security::display_path(&security::existing_dir(raw)?.to_string_lossy())
         };
         if !validated.contains(&path) {
             validated.push(path);
@@ -567,6 +571,7 @@ pub fn save_favorites(app_handle: tauri::AppHandle, favorites: Vec<String>) -> R
     let saved: Vec<String> = store
         .get(FAVORITES_KEY)
         .and_then(|value| serde_json::from_value(value).ok())
+        .map(shown_favorites)
         .unwrap_or_default();
     let validated = validate_favorites(&saved, &favorites)?;
     store.set(FAVORITES_KEY, serde_json::json!(validated));
@@ -1132,7 +1137,7 @@ pub async fn grant_metadata_editing(
     // **返すのは解決後の実体パス。** 呼び出し側が送った生の文字列を保持すると、
     // シンボリックリンク越しなどで境界とフロントの表示がずれ、
     // 「承認済みと出ているのに保存が弾かれる」になる
-    let granted = dir.to_string_lossy().to_string();
+    let granted = security::display_path(&dir.to_string_lossy());
     approve_metadata_root(&state, dir);
     Ok(Some(granted))
 }
@@ -1208,6 +1213,17 @@ mod tests {
         assert_eq!(
             validate_favorites(&[as_str(&real)], &[as_str(&real), spelled]),
             Ok(vec![as_str(&real)])
+        );
+    }
+
+    /// 前の版が `\\?\` 付きで保存したお気に入りも、ツリーの行と同じ表記で返り、外せる
+    #[test]
+    fn favorites_saved_with_the_verbatim_prefix_can_be_removed() {
+        let saved = shown_favorites(vec![r"\\?\C:\photos".into(), r"\\?\D:\old".into()]);
+        assert_eq!(saved, [r"C:\photos", r"D:\old"]);
+        assert_eq!(
+            validate_favorites(&saved, &[r"D:\old".into()]),
+            Ok(vec![r"D:\old".to_string()])
         );
     }
 
@@ -1494,6 +1510,21 @@ mod tests {
         );
     }
 
+    /// ツリーの行も、写真の一覧と同じ規則で並ぶ
+    #[test]
+    fn folders_are_listed_with_numbers_in_order() {
+        let dir = TempDir::new().unwrap();
+        for name in ["10月", "2月", "1月"] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let names: Vec<_> = list_directory(as_str(dir.path()))
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names, ["1月", "2月", "10月"]);
+    }
+
     /// 小文字化した比較が第 1 キーであること（`Z.jpg` が `a.jpg` より前に来ない）
     #[test]
     fn entries_are_ordered_case_insensitively_first() {
@@ -1542,6 +1573,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         write_real_jpeg(&dir.path().join("ok.jpg"));
         fs::write(dir.path().join("broken.jpg"), b"not a jpeg at all").unwrap();
+        // Mac が外付けに作る付属ファイルは、壊れた写真としても並ばない
+        fs::write(dir.path().join("._ok.jpg"), b"Mac OS X").unwrap();
         fs::write(
             dir.path().join("shot.png"),
             [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],

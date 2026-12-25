@@ -261,6 +261,25 @@ pub fn writable_dir(roots: &WritableRoots, raw: &str) -> Result<PathBuf, String>
     Ok(resolved)
 }
 
+/// 実体パスを、画面へ返す・保存する表記にする。
+///
+/// Windows の `canonicalize` は `\\?\C:\photos` を返すが、フォルダーツリーの行は `C:\photos` なので、
+/// そのまま返すと画面側の比較（お気に入りの星・書き込みの許可）が一致しない。
+/// **比べて表示するためだけの表記で、検証には使わない**
+pub fn display_path(path: &str) -> String {
+    let Some(rest) = path.strip_prefix(r"\\?\") else {
+        return path.to_string();
+    };
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return format!(r"\\{share}");
+    }
+    // ドライブ以外（`\\?\Volume{…}`）は、外すと別の意味になる
+    match rest.as_bytes() {
+        [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic() => rest.to_string(),
+        _ => path.to_string(),
+    }
+}
+
 fn canonicalize(raw: &str) -> Result<PathBuf, String> {
     if raw.is_empty() {
         return Err("Empty path".to_string());
@@ -753,6 +772,20 @@ mod tests {
     }
 
     // --- 一覧の境界: 実在ディレクトリのみ ---
+
+    #[test]
+    fn display_path_matches_the_spelling_of_the_folder_tree() {
+        for (canonical, shown) in [
+            (r"\\?\C:\photos", r"C:\photos"),
+            (r"\\?\C:\", r"C:\"),
+            (r"\\?\UNC\nas\photos\2026", r"\\nas\photos\2026"),
+            (r"\\?\Volume{1234}\photos", r"\\?\Volume{1234}\photos"),
+            (r"C:\photos", r"C:\photos"),
+            ("/home/u/photos", "/home/u/photos"),
+        ] {
+            assert_eq!(display_path(canonical), shown);
+        }
+    }
 
     #[test]
     fn existing_dir_accepts_only_directories_that_exist() {
