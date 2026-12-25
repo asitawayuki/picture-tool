@@ -24,6 +24,7 @@
 
 import type {
   ColorSchemePayload,
+  ConvertSettings,
   EditableMetadata,
   ExifFrameConfig,
   ExifInfo,
@@ -89,6 +90,7 @@ export const processResultCompressed: ProcessResult = {
   final_quality: 72,
   final_size_mb: 1.5,
   input_path: "/in/photo.jpg",
+  original_deleted: false,
   output_path: "/out/photo.jpg",
   size_limit_exceeded: false,
   warnings: ["EXIF を読めませんでした"],
@@ -99,6 +101,7 @@ export const processResultOverLimit: ProcessResult = {
   final_quality: null,
   final_size_mb: 12.0,
   input_path: "/in/huge.jpg",
+  original_deleted: false,
   output_path: "/out/huge.jpg",
   size_limit_exceeded: true,
   warnings: [],
@@ -123,6 +126,7 @@ export const processBatchResponse: ProcessBatchResponse = {
       final_quality: 90,
       final_size_mb: 1.5,
       input_path: "/in/photo.jpg",
+      original_deleted: true,
       output_path: "/out/photo.jpg",
       size_limit_exceeded: false,
       warnings: [],
@@ -285,6 +289,34 @@ export const backgroundColors: ProcessingConfig["bg_color"][] = ["white", "black
 
 /** Exif フレームの配置位置の綴り */
 export const exifPositions: ExifPosition[] = ["auto", "bottom", "top", "right", "left"];
+
+/** 前回の変換の設定（load_convert_settings の戻り値） */
+export const convertSettings: ConvertSettings = {
+  options: {
+    bg_color: "black",
+    exif_frame: true,
+    max_size_mb: 4,
+    max_width: 2000,
+    mode: "pad",
+    preset: "film",
+    quality: 80,
+  },
+  output_folder: "/home/user/Pictures/out",
+};
+
+/** まだ何も保存していないとき（出力先と出力幅の上限は null で来る） */
+export const convertSettingsDefault: ConvertSettings = {
+  options: {
+    bg_color: "white",
+    exif_frame: false,
+    max_size_mb: 8,
+    max_width: null,
+    mode: "crop",
+    preset: "default",
+    quality: 90,
+  },
+  output_folder: null,
+};
 
 /** 振り分けの登録（load_sort_settings などの戻り値） */
 export const sortSettings: SortSettings = {

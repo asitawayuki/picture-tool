@@ -1,14 +1,23 @@
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { cancelProcessing, pickOutputFolder, processImages } from "../api";
+import {
+  cancelProcessing,
+  loadConvertSettings,
+  openOutputFolder,
+  pickOutputFolder,
+  processImages,
+  saveConvertOptions,
+} from "../api";
 import { describeError, toast } from "../toasts.svelte";
 import type {
+  ConvertOptions,
   ExifFrameConfig,
   ImageEntry,
   ProcessBatchResponse,
   ProcessingConfig,
   ProgressPayload,
 } from "../types";
+import type { createPresetStore } from "./presets.svelte";
 
 export interface ConvertResult {
   /** 変換を依頼した画像。キャンセル分は results にも failures にも現れない */
@@ -16,7 +25,13 @@ export interface ConvertResult {
   response: ProcessBatchResponse;
   /** 利用者がキャンセルした場合、未処理分は「失敗」ではないので区別する */
   cancelled: boolean;
+  outputFolder: string;
+  /** 元ファイルの削除を頼んだか（頼んだときだけ、消した枚数を出す） */
+  deleteRequested: boolean;
 }
+
+/** 設定を変えてから保存するまでの間（ms）。スライダーのドラッグ中に書き続けない */
+const SAVE_DELAY = 300;
 
 /**
  * 変換モードの設定と実行。
@@ -25,8 +40,10 @@ export interface ConvertResult {
  * それらを使うのが「変換の実行」だけであり、App.svelte に置くと
  * spec §3-5 の「4 状態とパネルの差し替えだけ」が崩れるため。
  * 選択（どの写真を変換するか）は App が持ち、run の引数で渡す。
+ *
+ * 設定は次の起動でも使う。**「元ファイルを削除」だけは覚えず、毎回オフで始める**
  */
-export function createConvertRun() {
+export function createConvertRun(presets: ReturnType<typeof createPresetStore>) {
   let processing = $state(false);
   let progress = $state<ProgressPayload | null>(null);
   let result = $state<ConvertResult | null>(null);
@@ -42,6 +59,31 @@ export function createConvertRun() {
     max_width: null,
   });
   let exifFrameEnabled = $state(false);
+
+  /** 保存してある設定。null の間（復元の前・読めなかったとき）は保存しない ── 初期値で上書きするため */
+  let savedOptions = $state.raw<string | null>(null);
+  const currentOptions = $derived<ConvertOptions>({
+    mode: config.mode,
+    bg_color: config.bg_color,
+    quality: config.quality,
+    max_size_mb: config.max_size_mb,
+    max_width: config.max_width,
+    exif_frame: exifFrameEnabled,
+    preset: presets.selectedName,
+  });
+
+  $effect(() => {
+    const options = currentOptions;
+    const next = JSON.stringify(options);
+    if (savedOptions === null || savedOptions === next) return;
+    const timer = setTimeout(() => {
+      savedOptions = next;
+      saveConvertOptions(options).catch((e) => {
+        toast.error(`変換の設定を保存できませんでした: ${describeError(e)}`);
+      });
+    }, SAVE_DELAY);
+    return () => clearTimeout(timer);
+  });
 
   /** 確認待ちの依頼。元ファイル削除が有効なときだけ埋まる */
   let pending = $state<{
@@ -61,8 +103,16 @@ export function createConvertRun() {
 
     try {
       const files = requested.map((img) => img.path);
-      const response = await processImages(files, outputFolder, config, exifFrameConfig);
-      result = { requested, response, cancelled: cancelRequested };
+      const folder = outputFolder;
+      const deleteRequested = config.delete_originals;
+      const response = await processImages(files, folder, config, exifFrameConfig);
+      result = {
+        requested,
+        response,
+        cancelled: cancelRequested,
+        outputFolder: folder,
+        deleteRequested,
+      };
     } catch (e) {
       toast.error(`変換に失敗しました: ${describeError(e)}`);
     } finally {
@@ -122,6 +172,36 @@ export function createConvertRun() {
       };
     },
 
+    /** 前回の設定を戻す。プリセットの一覧を読む前に呼ぶ（無い名前は一覧の側が既定へ落とす） */
+    async restore(): Promise<void> {
+      const initial = JSON.stringify(currentOptions);
+      try {
+        const { output_folder, options } = await loadConvertSettings();
+        // 応答を待つ間（出力先が応答しないドライブにあるときなど）に利用者が変えたものは、上書きしない
+        if (outputFolder === "") outputFolder = output_folder ?? "";
+        if (JSON.stringify(currentOptions) !== initial) {
+          savedOptions = JSON.stringify(options);
+          return;
+        }
+        const { exif_frame, preset, ...rest } = options;
+        Object.assign(config, rest);
+        exifFrameEnabled = exif_frame;
+        presets.selectedName = preset;
+        savedOptions = JSON.stringify(currentOptions);
+      } catch (e) {
+        toast.error(`変換の設定を読み込めませんでした: ${describeError(e)}`);
+      }
+    },
+
+    /** 直前の変換の出力先を開く */
+    async openOutput(): Promise<void> {
+      try {
+        await openOutputFolder();
+      } catch (e) {
+        toast.error(`出力先を開けませんでした: ${describeError(e)}`);
+      }
+    },
+
     /** 出力先を選ぶ。ダイアログは Rust 側が開く（S6-H8） */
     async pickOutput(startFrom?: string): Promise<void> {
       try {
@@ -138,7 +218,13 @@ export function createConvertRun() {
      * 元ファイルの一括削除は取り消せないため、その場合だけ確認を挟む。
      */
     request(requested: ImageEntry[], preset: ExifFrameConfig | null): void {
-      const exifFrameConfig = config.mode === "pad" && exifFrameEnabled ? preset : null;
+      const wantsFrame = config.mode === "pad" && exifFrameEnabled;
+      // 黙ってフレームなしで変換しない。元を消す設定なら、作り直すこともできなくなる
+      if (wantsFrame && preset === null) {
+        toast.error("フレームのプリセットを読み込めていないため、変換を始めませんでした。");
+        return;
+      }
+      const exifFrameConfig = wantsFrame ? preset : null;
       if (config.delete_originals) {
         pending = { requested, exifFrameConfig };
         return;

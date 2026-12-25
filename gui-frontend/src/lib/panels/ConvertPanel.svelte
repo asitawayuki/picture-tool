@@ -15,8 +15,12 @@
     config: ProcessingConfig;
     outputFolder: string;
     selectedCount: number;
-    /** 「表示中の N 枚を選ぶ」の N（絞り込み後の枚数）。選ぶものが残っていなければ 0 */
+    /** 「表示中の N 枚を選ぶ」の N（絞り込み後の、変換済みを除いた枚数）。選ぶものが残っていなければ 0 */
     selectableCount: number;
+    /** 表示中のうち、変換の出力の名前なのでまとめて選ばない枚数 */
+    convertedCount: number;
+    /** 出力先が、開いているフォルダー（元の写真の場所）と同じ */
+    outputIsSource: boolean;
     onSelectVisible: () => void;
     /** 押せない理由。null なら押せる（App の `convertBlocker`） */
     blocker: Blocker | null;
@@ -37,6 +41,8 @@
     outputFolder,
     selectedCount,
     selectableCount,
+    convertedCount,
+    outputIsSource,
     onSelectVisible,
     blocker,
     exifFrameEnabled = $bindable(),
@@ -69,7 +75,7 @@
    * 空欄は「無制限」ではない ── それを表すのは上のトグルなので、直前の値へ戻す。
    */
   function normalizeMaxWidth(value: number | null): number {
-    if (value === null) return lastMaxWidth;
+    if (value === null) return config.max_width ?? lastMaxWidth;
     const clamped = Math.min(Math.max(value, MAX_WIDTH_MIN), MAX_WIDTH_MAX);
     return Math.floor(clamped / 4) * 4;
   }
@@ -85,11 +91,8 @@
   }
 
   function toggleMaxWidth(enabled: boolean) {
-    config.max_width = enabled ? lastMaxWidth : null;
-  }
-
-  function commitMaxWidth() {
     if (config.max_width !== null) lastMaxWidth = config.max_width;
+    config.max_width = enabled ? lastMaxWidth : null;
   }
 </script>
 
@@ -152,7 +155,6 @@
               min={MAX_WIDTH_MIN}
               max={MAX_WIDTH_MAX}
               normalize={normalizeMaxWidth}
-              onchange={commitMaxWidth}
               hint={maxWidthLabel ? `→ ${maxWidthLabel}` : null}
             />
           </div>
@@ -191,6 +193,12 @@
       <p class="path" title={outputFolder || undefined}>
         {outputFolder || "未選択"}
       </p>
+      {#if outputIsSource}
+        <p class="warning" role="status">
+          <span class="caution" aria-hidden="true">●</span>
+          元の写真と同じフォルダーです。変換した写真が、元の写真と混ざって並びます
+        </p>
+      {/if}
       <Button variant="outlined" onclick={onPickOutputFolder}>フォルダーを選択...</Button>
     </Section>
 
@@ -208,7 +216,9 @@
          サイズのスライダーと絞り込みが畳まれる -->
     {#if selectableCount > 0}
       <Button variant="text" full onclick={onSelectVisible}>
-        表示中の {selectableCount} 枚を選ぶ
+        表示中の {selectableCount} 枚を選ぶ{convertedCount > 0
+          ? `（変換済み ${convertedCount} 枚を除く）`
+          : ""}
       </Button>
     {/if}
     <BlockerLine {blocker} onAction={onBlockerAction} />
@@ -265,6 +275,11 @@
     font: var(--md-sys-typescale-body-sm);
     color: var(--md-sys-color-on-surface-variant);
     overflow-wrap: anywhere;
+  }
+
+  .warning {
+    margin: 0 0 var(--space-3);
+    font: var(--md-sys-typescale-body-sm);
   }
 
   .frame-unsaved {

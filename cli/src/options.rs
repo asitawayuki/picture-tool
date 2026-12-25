@@ -78,11 +78,15 @@ pub fn resolve_delete_originals(
     (requested, None)
 }
 
-/// 前回の出力を変換の対象から外す。外した枚数を添えて返す
+/// 前回の出力を変換の対象から外す。（変換するもの, 外したもの）を返す
 ///
 /// `output` は入力フォルダーから見た出力先の相対パス。入力と同じフォルダーなら空で、出力の名前の
 /// ものだけを外す。中のフォルダーなら、その下を全部外す
-pub fn exclude_outputs(files: Vec<PathBuf>, input: &Path, output: &Path) -> (Vec<PathBuf>, usize) {
+pub fn exclude_outputs(
+    files: Vec<PathBuf>,
+    input: &Path,
+    output: &Path,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let is_output = |file: &PathBuf| {
         if output.as_os_str().is_empty() {
             file.parent() == Some(input) && is_output_name(file)
@@ -90,15 +94,34 @@ pub fn exclude_outputs(files: Vec<PathBuf>, input: &Path, output: &Path) -> (Vec
             file.starts_with(input.join(output))
         }
     };
-    let total = files.len();
-    let kept: Vec<_> = files.into_iter().filter(|f| !is_output(f)).collect();
-    let excluded = total - kept.len();
-    (kept, excluded)
+    files.into_iter().partition(|file| !is_output(file))
+}
+
+/// 外した写真の知らせ。前回の出力とは限らない（出力先に元の写真もある場合など）ので、名前も出す
+pub fn excluded_notice(input: &Path, excluded: &[PathBuf]) -> Option<String> {
+    if excluded.is_empty() {
+        return None;
+    }
+    let names = excluded.iter().map(|file| relative_name(input, file));
+    Some(format!(
+        "Skipped {} file(s) in the output folder that look like previous output: {}",
+        excluded.len(),
+        shorten(names.collect())
+    ))
+}
+
+/// 名前の一覧。多ければ初めの 3 つだけにする
+fn shorten(mut names: Vec<String>) -> String {
+    const SHOWN: usize = 3;
+    if names.len() > SHOWN {
+        names.truncate(SHOWN);
+        names.push("...".to_string());
+    }
+    names.join(", ")
 }
 
 /// 同じフォルダーにある、拡張子だけが違う写真の知らせ。出力の名前では、どちらから作ったかが分からない
 pub fn same_name_warning(input: &Path, files: &[PathBuf]) -> Option<String> {
-    const SHOWN: usize = 3;
     let mut groups: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     for file in files {
         groups
@@ -106,7 +129,7 @@ pub fn same_name_warning(input: &Path, files: &[PathBuf]) -> Option<String> {
             .or_default()
             .push(relative_name(input, file));
     }
-    let mut same: Vec<String> = groups
+    let same: Vec<String> = groups
         .into_values()
         .filter(|names| names.len() > 1)
         .map(|mut names| {
@@ -118,13 +141,9 @@ pub fn same_name_warning(input: &Path, files: &[PathBuf]) -> Option<String> {
         return None;
     }
     let total = same.len();
-    if total > SHOWN {
-        same.truncate(SHOWN);
-        same.push("...".to_string());
-    }
     Some(format!(
         "{total} photo(s) exist in more than one format, and each file is converted separately: {}",
-        same.join(", ")
+        shorten(same)
     ))
 }
 
@@ -210,6 +229,7 @@ mod tests {
             final_size_mb: 1.0,
             final_quality: Some(90),
             size_limit_exceeded,
+            original_deleted: false,
             warnings: Vec::new(),
         })
     }
@@ -333,13 +353,32 @@ mod tests {
         ]);
         assert_eq!(
             exclude_outputs(files, input, Path::new("")),
-            (paths(&["in/a.jpg", "in/sub/b_processed.jpg"]), 2)
+            (
+                paths(&["in/a.jpg", "in/sub/b_processed.jpg"]),
+                paths(&["in/a_processed.jpg", "in/a_processed_1.jpg"])
+            )
         );
         // 中のフォルダーへ出すなら、その下は名前によらず外す。名前の頭が同じだけのフォルダーは残す
         let files = paths(&["in/a_processed.jpg", "in/out/x.jpg", "in/out2/y.jpg"]);
         assert_eq!(
             exclude_outputs(files, input, Path::new("out")),
-            (paths(&["in/a_processed.jpg", "in/out2/y.jpg"]), 1)
+            (
+                paths(&["in/a_processed.jpg", "in/out2/y.jpg"]),
+                paths(&["in/out/x.jpg"])
+            )
+        );
+    }
+
+    #[test]
+    fn skipped_files_are_named() {
+        let input = Path::new("in");
+        assert_eq!(excluded_notice(input, &[]), None);
+        let notice = excluded_notice(input, &paths(&["in/a", "in/b", "in/s/c", "in/d"])).unwrap();
+        assert!(notice.starts_with("Skipped 4 file(s)"), "{notice}");
+        let c = Path::new("s").join("c");
+        assert!(
+            notice.ends_with(&format!(": a, b, {}, ...", c.display())),
+            "{notice}"
         );
     }
 

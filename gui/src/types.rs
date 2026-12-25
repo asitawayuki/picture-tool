@@ -66,6 +66,45 @@ impl Default for SortSettings {
     }
 }
 
+/// 変換の設定のうち、次の起動でも使うもの。store `convert.json` に Rust 側が保存する。
+///
+/// **「元ファイルを削除」は持たない。** 前回の設定のまま、気付かずに元を消さないため、毎回オフで始める
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConvertOptions {
+    pub mode: core::ConversionMode,
+    pub bg_color: core::BackgroundColor,
+    pub quality: u8,
+    pub max_size_mb: usize,
+    pub max_width: Option<u32>,
+    pub exif_frame: bool,
+    /// 選んでいるプリセットの名前
+    pub preset: String,
+}
+
+impl Default for ConvertOptions {
+    fn default() -> Self {
+        Self {
+            mode: core::ConversionMode::Crop,
+            bg_color: core::BackgroundColor::White,
+            quality: 90,
+            max_size_mb: 8,
+            max_width: None,
+            exif_frame: false,
+            preset: core::exif_frame::ExifFrameConfig::default().name,
+        }
+    }
+}
+
+/// 起動時に復元する変換の設定（`load_convert_settings` の戻り値と、store の中身）
+///
+/// 出力先は書き込みの許可を兼ねるので、`pick_output_folder` だけが保存する。保存の
+/// `save_convert_options` は [`ConvertOptions`] しか受け取らない（webview からパスを送る経路が無い）
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConvertSettings {
+    pub output_folder: Option<String>,
+    pub options: ConvertOptions,
+}
+
 /// `pick_sort_folder` でどちらを選ぶか
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -366,6 +405,7 @@ mod contract {
                     final_size_mb: 1.5,
                     final_quality: Some(72),
                     size_limit_exceeded: false,
+                    original_deleted: false,
                     warnings: vec!["EXIF を読めませんでした".to_string()],
                 },
             ),
@@ -379,6 +419,7 @@ mod contract {
                     final_size_mb: 12.0,
                     final_quality: None,
                     size_limit_exceeded: true,
+                    original_deleted: false,
                     warnings: Vec::new(),
                 },
             ),
@@ -402,6 +443,7 @@ mod contract {
                         final_size_mb: 1.5,
                         final_quality: Some(90),
                         size_limit_exceeded: false,
+                        original_deleted: true,
                         warnings: Vec::new(),
                     }],
                     failures: vec![ProcessFailure {
@@ -593,6 +635,29 @@ mod contract {
                 ]),
             },
             entry(
+                "convertSettings",
+                "ConvertSettings",
+                "前回の変換の設定（load_convert_settings の戻り値）",
+                ConvertSettings {
+                    output_folder: Some("/home/user/Pictures/out".to_string()),
+                    options: ConvertOptions {
+                        mode: ConversionMode::Pad,
+                        bg_color: BackgroundColor::Black,
+                        quality: 80,
+                        max_size_mb: 4,
+                        max_width: Some(2000),
+                        exif_frame: true,
+                        preset: "film".to_string(),
+                    },
+                },
+            ),
+            entry(
+                "convertSettingsDefault",
+                "ConvertSettings",
+                "まだ何も保存していないとき（出力先と出力幅の上限は null で来る）",
+                ConvertSettings::default(),
+            ),
+            entry(
                 "sortSettings",
                 "SortSettings",
                 "振り分けの登録（load_sort_settings などの戻り値）",
@@ -710,6 +775,7 @@ mod contract {
             &entries,
             &[
                 "ColorSchemePayload",
+                "ConvertSettings",
                 "EditableMetadata",
                 "ExifFrameConfig",
                 "ExifInfo",

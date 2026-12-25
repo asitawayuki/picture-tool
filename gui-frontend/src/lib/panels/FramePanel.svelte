@@ -29,8 +29,10 @@
     canDelete: boolean;
     /** 変換モード（値は変換と共有。pad 以外ではフレームは出力されない。spec §5-3 / F8） */
     convertMode: ProcessingConfig["mode"];
-    /** 変換モードを pad にする（注記のボタン） */
-    onUsePad: () => void;
+    /** 変換の「Exif フレームを付ける」。オフなら pad でもフレームは出力されない */
+    exifFrameEnabled: boolean;
+    /** 変換モードを pad にし、「Exif フレームを付ける」をオンにする（注記のボタン） */
+    onEnableFrame: () => void;
     onSave: () => void;
     onDelete: () => void;
   }
@@ -43,7 +45,8 @@
     blocker,
     canDelete,
     convertMode,
-    onUsePad,
+    exifFrameEnabled,
+    onEnableFrame,
     onSave,
     onDelete,
   }: Props = $props();
@@ -93,14 +96,20 @@
 
 <div class="panel">
   <div class="scroll">
-    <!-- 変換モードが pad 以外だとフレームは出力されない（spec §5-3 / F8）。
-         値は変換モードと共有なので、ここから直接 pad にできる -->
-    {#if convertMode !== "pad"}
+    <!-- フレームが出力されるのは、変換モードが pad で「Exif フレームを付ける」がオンのときだけ
+         （spec §5-3 / F8）。どちらも変換の設定なので、ここから両方を直せる -->
+    {#if convertMode !== "pad" || !exifFrameEnabled}
       <div class="note">
         <p>
-          変換モードが {convertMode === "crop" ? "Crop" : "Quality"} のため、フレームは出力されません
+          {#if convertMode !== "pad"}
+            変換モードが {convertMode === "crop" ? "Crop" : "Quality"} のため、フレームは出力されません
+          {:else}
+            変換の「Exif フレームを付ける」がオフのため、フレームは出力されません
+          {/if}
         </p>
-        <Button variant="outlined" onclick={onUsePad}>Pad にする</Button>
+        <Button variant="outlined" onclick={onEnableFrame}>
+          {convertMode !== "pad" ? "Pad にしてフレームを付ける" : "フレームを付ける"}
+        </Button>
       </div>
     {/if}
 
@@ -174,7 +183,18 @@
     </Section>
 
     <Section id="frame.customText" title="カスタムテキスト">
-      <TextField bind:value={config.custom_text} label="テキスト" placeholder="@username" />
+      <!-- 入力しても「表示項目」の「テキスト」がオフのままだと、どこにも出ない（CLI の --custom-text と同じ） -->
+      <TextField
+        bind:value={
+          () => config.custom_text,
+          (text) => {
+            config.custom_text = text;
+            if (text !== "") config.items.custom_text = true;
+          }
+        }
+        label="テキスト"
+        placeholder="@username"
+      />
     </Section>
   </div>
 

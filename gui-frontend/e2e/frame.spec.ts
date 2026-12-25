@@ -35,15 +35,17 @@ test.describe("フレームモード", () => {
     const cropNote = right.getByText("変換モードが Crop のため、フレームは出力されません");
     // 前提条件: 変換モードの初期値 crop では注記が出ている（出ない状態の検査の前に、出る状態を見る）
     await expect(cropNote).toBeVisible();
-    await expect(right.getByRole("button", { name: "Pad にする" })).toBeVisible();
+    await expect(right.getByRole("button", { name: "Pad にしてフレームを付ける" })).toBeVisible();
 
-    await right.getByRole("button", { name: "Pad にする" }).click();
+    await right.getByRole("button", { name: "Pad にしてフレームを付ける" }).click();
     await expect(cropNote).toHaveCount(0);
-    await expect(right.getByRole("button", { name: "Pad にする" })).toHaveCount(0);
+    await expect(right.getByRole("button", { name: "Pad にしてフレームを付ける" })).toHaveCount(0);
 
     // 値は変換モードと共有なので、戻ると Pad が選ばれている
     await modes.getByRole("button", { name: "変換" }).click();
     await expect(page.getByRole("radio", { name: "Pad" })).toBeChecked();
+    // 「Exif フレームを付ける」もオンになっている。オフのままだと、注記が消えたのに出力に付かない
+    await expect(page.getByRole("checkbox", { name: "Exif フレームを付ける" })).toBeChecked();
 
     // quality では Quality の文で出る。pad に戻すとまた出ない
     await selectSegment(page, "Quality");
@@ -55,7 +57,40 @@ test.describe("フレームモード", () => {
     await selectSegment(page, "Pad");
     await modes.getByRole("button", { name: "フレーム" }).click();
     await expect(right.getByText(/変換モードが .+ のため/)).toHaveCount(0);
-    await expect(right.getByRole("button", { name: "Pad にする" })).toHaveCount(0);
+    await expect(right.getByRole("button", { name: "Pad にしてフレームを付ける" })).toHaveCount(0);
+  });
+
+  test("pad でもフレームがオフなら、出力されないことを知らせて直せる", async ({ page }) => {
+    const modes = page.getByRole("navigation", { name: "モード" });
+    const right = page.locator('[data-region="right"]');
+    await modes.getByRole("button", { name: "変換" }).click();
+    await selectSegment(page, "Pad");
+    await modes.getByRole("button", { name: "フレーム" }).click();
+
+    const note = right.getByText(
+      "変換の「Exif フレームを付ける」がオフのため、フレームは出力されません",
+    );
+    await expect(note).toBeVisible();
+    await right.getByRole("button", { name: "フレームを付ける", exact: true }).click();
+    await expect(note).toHaveCount(0);
+    await modes.getByRole("button", { name: "変換" }).click();
+    await expect(page.getByRole("checkbox", { name: "Exif フレームを付ける" })).toBeChecked();
+  });
+
+  test("カスタムテキストを入力すると、表示項目の「テキスト」もオンになる", async ({ page }) => {
+    const right = page.locator('[data-region="right"]');
+    const item = right.getByRole("button", { name: "テキスト", exact: true });
+    await expect(item).toHaveAttribute("aria-pressed", "false");
+
+    await right.getByRole("button", { name: "カスタムテキスト" }).click();
+    const input = right.getByRole("textbox", { name: "テキスト" });
+    await input.fill("@me");
+    await expect(item).toHaveAttribute("aria-pressed", "true");
+
+    // 自分でオフにしたものは、消しただけでは戻さない
+    await item.click();
+    await input.fill("");
+    await expect(item).toHaveAttribute("aria-pressed", "false");
   });
 
   test("rename via the pencil button (F14)", async ({ page }) => {

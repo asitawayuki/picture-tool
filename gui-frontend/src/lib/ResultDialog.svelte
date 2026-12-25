@@ -10,10 +10,22 @@
     response: ProcessBatchResponse;
     /** 利用者がキャンセルした場合、未処理分は「失敗」ではないので区別する */
     cancelled: boolean;
+    outputFolder: string;
+    /** 元ファイルの削除を頼んだか。頼んだときだけ、消した枚数を出す */
+    deleteRequested: boolean;
+    onOpenOutput: () => void;
     onClose: () => void;
   }
 
-  let { requested, response, cancelled, onClose }: Props = $props();
+  let {
+    requested,
+    response,
+    cancelled,
+    outputFolder,
+    deleteRequested,
+    onOpenOutput,
+    onClose,
+  }: Props = $props();
 
   function baseName(path: string): string {
     const parts = path.replace(/[/\\]+$/, "").split(/[/\\]/);
@@ -21,6 +33,7 @@
   }
 
   let results = $derived(response.results);
+  let deletedCount = $derived(results.filter((r) => r.original_deleted).length);
 
   /**
    * 失敗はバックエンドが理由付きで返す。
@@ -74,7 +87,15 @@
       <span class="value">{requested.length}</span>
       <span class="key">対象</span>
     </Card>
+    {#if deleteRequested}
+      <Card level={2} padding="var(--space-3)">
+        <span class="value">{deletedCount}</span>
+        <span class="key">元を削除</span>
+      </Card>
+    {/if}
   </div>
+
+  <p class="output">出力先: {outputFolder}</p>
 
   {#if !hasIssues}
     <p class="all-ok">すべて正常に変換しました。</p>
@@ -131,6 +152,7 @@
   </div>
 
   {#snippet actions()}
+    <Button variant="text" onclick={onOpenOutput}>出力先を開く</Button>
     <Button variant="filled" onclick={onClose}>閉じる</Button>
   {/snippet}
 </Dialog>
@@ -158,6 +180,13 @@
     display: block;
     font: var(--md-sys-typescale-body-sm);
     color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .output {
+    margin: 0 0 var(--space-4);
+    font: var(--md-sys-typescale-body-sm);
+    color: var(--md-sys-color-on-surface-variant);
+    overflow-wrap: anywhere;
   }
 
   .all-ok {

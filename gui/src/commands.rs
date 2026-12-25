@@ -252,8 +252,142 @@ pub async fn pick_output_folder(
     let resolved = fs::canonicalize(&picked)
         .map_err(|e| format!("Cannot access {}: {}", picked.display(), e))?;
 
-    state.writable_roots.grant(resolved.clone());
-    Ok(Some(resolved.to_string_lossy().to_string()))
+    let shown = security::display_path(&resolved.to_string_lossy());
+    state.writable_roots.grant(resolved);
+
+    // 保存できなくても、選んだ出力先へは変換できる。次の起動で選び直しになるだけなので失敗にしない
+    let result = read_convert_settings(&app_handle).and_then(|mut saved| {
+        saved.output_folder = Some(shown.clone());
+        write_convert_settings(&app_handle, &saved)
+    });
+    if let Err(e) = result {
+        eprintln!("Failed to save the output folder: {e}");
+    }
+    Ok(Some(shown))
+}
+
+/// 変換の設定の保存先。**ファイル名は Rust 側に固定する**（`FAVORITES_STORE` と同じ理由）
+const CONVERT_STORE: &str = "convert.json";
+const CONVERT_KEY: &str = "settings";
+
+/// 保存した設定を読む（加工しない）。未保存や読めない値は既定値（`read_sort_settings` と同じ）
+fn read_convert_settings(app_handle: &tauri::AppHandle) -> Result<ConvertSettings, String> {
+    let store = app_handle.store(CONVERT_STORE).map_err(|e| e.to_string())?;
+    Ok(store
+        .get(CONVERT_KEY)
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
+}
+
+fn write_convert_settings(
+    app_handle: &tauri::AppHandle,
+    settings: &ConvertSettings,
+) -> Result<(), String> {
+    let store = app_handle.store(CONVERT_STORE).map_err(|e| e.to_string())?;
+    store.set(
+        CONVERT_KEY,
+        serde_json::to_value(settings).map_err(|e| e.to_string())?,
+    );
+    store.save().map_err(|e| e.to_string())
+}
+
+fn validate_convert_options(options: &ConvertOptions) -> Result<(), String> {
+    core::validate_config(&core::ProcessingConfig {
+        mode: options.mode,
+        bg_color: options.bg_color,
+        quality: options.quality,
+        max_size_mb: options.max_size_mb,
+        delete_originals: false,
+        max_width: options.max_width,
+    })
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// 保存した設定を、今使える形にして、出力先の実体と一緒に返す。**保存値は変えない**
+/// （今は無い出力先は未選択に見え、外付けドライブを挿し直せば戻る。`sanitize_settings` と同じ）
+fn usable_convert_settings(saved: ConvertSettings) -> (ConvertSettings, Option<PathBuf>) {
+    let folder = saved.output_folder.as_deref().and_then(existing_folder);
+    let options = if validate_convert_options(&saved.options).is_ok() {
+        saved.options
+    } else {
+        ConvertOptions::default()
+    };
+    let output_folder = saved.output_folder.filter(|_| folder.is_some());
+    (
+        ConvertSettings {
+            output_folder,
+            options,
+        },
+        folder,
+    )
+}
+
+/// 前回の変換の設定を返し、出力先への書き込みを許可する。
+///
+/// 許可するのは、前にダイアログで選ばれて `pick_output_folder` が保存したフォルダーだけ
+#[tauri::command(async)]
+pub fn load_convert_settings(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, ProcessingState>,
+) -> Result<ConvertSettings, String> {
+    let (settings, folder) = usable_convert_settings(read_convert_settings(&app_handle)?);
+    if let Some(folder) = folder {
+        state.writable_roots.grant(folder);
+    }
+    Ok(settings)
+}
+
+/// 変換の設定を保存する。出力先は受け取らず、保存してあるものを残す
+#[tauri::command(async)]
+pub fn save_convert_options(
+    app_handle: tauri::AppHandle,
+    options: ConvertOptions,
+) -> Result<(), String> {
+    validate_convert_options(&options)?;
+    let mut saved = read_convert_settings(&app_handle)?;
+    saved.options = options;
+    write_convert_settings(&app_handle, &saved)
+}
+
+/// 直前の変換の出力先を、OS のファイルマネージャーで開く。
+///
+/// **パスを引数に取らない。** 受け取ると、乗っ取られた webview が任意のファイルを既定のアプリで
+/// 開ける（実行できる）ようになる
+#[tauri::command(async)]
+pub fn open_output_folder(state: tauri::State<'_, ProcessingState>) -> Result<(), String> {
+    let folder = state
+        .last_output
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .filter(|folder| folder.is_dir())
+        .ok_or("出力先のフォルダーがありません")?;
+    open_folder(&folder)
+}
+
+#[cfg(target_os = "linux")]
+fn open_folder(folder: &Path) -> Result<(), String> {
+    use gio::prelude::FileExt;
+    let uri = gio::File::for_path(folder).uri();
+    gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_folder(folder: &Path) -> Result<(), String> {
+    // macOS の `open` にフォルダーをそのまま渡すと、`.app` は開かずに起動する
+    let (opener, args): (_, &[&str]) = if cfg!(windows) {
+        ("explorer", &[])
+    } else {
+        ("open", &["-a", "Finder"])
+    };
+    // explorer は `\\?\` の形を開けない。終了コードは成功でも 1 なので見ない
+    std::process::Command::new(opener)
+        .args(args)
+        .arg(security::display_path(&folder.to_string_lossy()))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -300,6 +434,7 @@ pub async fn process_images(
     if !output.exists() {
         fs::create_dir_all(&output).map_err(|e| e.to_string())?;
     }
+    *state.last_output.lock().unwrap_or_else(|e| e.into_inner()) = Some(output.clone());
 
     let cancel_flag = Arc::clone(&state.cancel_flag);
     let batch = run_batch(
@@ -1191,8 +1326,50 @@ mod tests {
             final_size_mb: 1.0,
             final_quality: Some(90),
             size_limit_exceeded: false,
+            original_deleted: false,
             warnings: Vec::new(),
         }
+    }
+
+    // --- 変換の設定 ---
+
+    #[test]
+    fn convert_settings_survive_a_missing_folder_and_broken_values() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let options = ConvertOptions {
+            quality: 70,
+            exif_frame: true,
+            ..ConvertOptions::default()
+        };
+        let saved = |folder: &Path, options: &ConvertOptions| ConvertSettings {
+            output_folder: Some(folder.to_string_lossy().into_owned()),
+            options: options.clone(),
+        };
+
+        // 実在する出力先は、そのまま返して許可の対象にする
+        let good = saved(dir.path(), &options);
+        assert_eq!(
+            usable_convert_settings(good.clone()),
+            (good, Some(fs::canonicalize(dir.path()).unwrap()))
+        );
+
+        // 無くなった出力先と、フォルダーではないものは未選択にし、許可しない。ほかの設定は残す
+        let file = dir.path().join("file");
+        fs::write(&file, b"x").unwrap();
+        for bad in [dir.path().join("gone"), file] {
+            let (settings, folder) = usable_convert_settings(saved(&bad, &options));
+            assert_eq!(folder, None);
+            assert_eq!(settings.output_folder, None);
+            assert_eq!(settings.options, options);
+        }
+
+        // 範囲外の値は既定値にする
+        let broken = ConvertOptions {
+            quality: 0,
+            ..options
+        };
+        let (settings, _) = usable_convert_settings(saved(dir.path(), &broken));
+        assert_eq!(settings.options, ConvertOptions::default());
     }
 
     // --- お気に入り ---

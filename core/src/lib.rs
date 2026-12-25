@@ -141,6 +141,9 @@ pub struct ProcessResult {
     /// 主機能であるサイズ制限が破られたことをサイレントにしないためのフラグ。
     #[serde(default)]
     pub size_limit_exceeded: bool,
+    /// 元ファイルを消した。`delete_originals` でも、残した写真では偽（理由は `warnings`）
+    #[serde(default)]
+    pub original_deleted: bool,
     /// 処理は成功したが利用者に伝えるべき事象（EXIF 読み取り失敗、Exif フレームの
     /// フォールバック、元ファイル削除の失敗など）。core は自ら出力せず呼び出し元に委ねる。
     #[serde(default)]
@@ -587,6 +590,10 @@ fn process_image_unbudgeted(
 
     // ICC は sRGB へ変換済み（アルファを持ったまま変換してから、下で背景色へ合成する）
     let (img, decode_warnings) = decode::open_with_warnings(input_path, header)?;
+    // デコードの警告は ICC を sRGB へ変換できなかったときだけ。HDR と同じく色がずれる
+    if !decode_warnings.is_empty() {
+        shortfalls.push("its ICC profile could not be applied");
+    }
     warnings.extend(decode_warnings);
     let img = apply_orientation(img, exif.orientation);
     // JPEG にアルファは無い。モードを問わず、ここで背景色へ合成して確定させる
@@ -728,6 +735,7 @@ fn process_image_unbudgeted(
     }
 
     // 頼まれたとおりに作れたときだけ元ファイルを削除
+    let mut original_deleted = false;
     if config.delete_originals {
         let kept = if shortfalls.is_empty() {
             delete_original(input_path, &before, &output_path)
@@ -736,6 +744,7 @@ fn process_image_unbudgeted(
         } else {
             Some(shortfalls.join(", "))
         };
+        original_deleted = kept.is_none();
         if let Some(reason) = kept {
             warnings.push(format!(
                 "The original file was kept: {}: {reason}",
@@ -754,6 +763,7 @@ fn process_image_unbudgeted(
             None
         },
         size_limit_exceeded: !encoded.within_limit,
+        original_deleted,
         warnings,
     })
 }
@@ -1824,8 +1834,8 @@ mod tests {
             delete_originals: true,
             ..test_config()
         };
-        let result = process_image(&input, out.path(), &config, None, None);
-        assert!(result.is_ok());
+        let result = process_image(&input, out.path(), &config, None, None).unwrap();
+        assert!(result.original_deleted);
         assert!(
             !input.exists(),
             "delete_originals=trueなのに元ファイルが残っている"
@@ -1879,6 +1889,7 @@ mod tests {
     /// 頼まれたとおりに作れなかった写真の元は、削除オンでも残して理由を知らせる
     fn assert_original_is_kept(input: &Path, result: &ProcessResult, reason: &str) {
         assert!(input.exists(), "{reason}: 元を消した");
+        assert!(!result.original_deleted, "{reason}");
         assert!(Path::new(&result.output_path).exists(), "{reason}");
         let kept: Vec<_> = result
             .warnings
@@ -2034,7 +2045,8 @@ mod tests {
             delete_originals: false,
             ..test_config()
         };
-        process_image(&input, out.path(), &config, None, None).unwrap();
+        let result = process_image(&input, out.path(), &config, None, None).unwrap();
+        assert!(!result.original_deleted);
         assert!(
             input.exists(),
             "delete_originals=falseなのに元ファイルが削除された"

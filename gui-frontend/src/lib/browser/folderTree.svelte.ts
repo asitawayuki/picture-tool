@@ -1,5 +1,6 @@
 import { listDirectory, listDrives, loadFavorites, saveFavorites } from "../api";
 import { describeError, toast } from "../toasts.svelte";
+import { sameFolder } from "../panels/grants";
 import type { FolderEntry } from "../types";
 
 export interface TreeNode {
@@ -115,6 +116,19 @@ export function createFolderTree() {
 
     close(node: TreeNode) {
       node.expanded = false;
+    },
+
+    /** `path` の中が増えたときに、開いている行だけを読み直す。閉じている行は開くときに読む */
+    reload(path: string) {
+      const visit = (nodes: TreeNode[]) => {
+        for (const node of nodes) {
+          if (!node.expanded) continue;
+          if (sameFolder(node.entry.path, path)) void expand(node);
+          else visit(node.children ?? []);
+        }
+      };
+      visit(roots);
+      visit(favoriteNodes);
     },
 
     async toggleFavorite(path: string) {

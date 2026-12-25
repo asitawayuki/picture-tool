@@ -56,7 +56,8 @@
   import { createMetadataDraft } from "./lib/panels/metadataDraft.svelte";
   import { createGrantStore } from "./lib/panels/grants.svelte";
   import { isEditableImage } from "./lib/panels/metadataValues";
-  import { parentFolder } from "./lib/panels/grants";
+  import { parentFolder, sameFolder } from "./lib/panels/grants";
+  import { isOutputName } from "./lib/browser/outputName";
   import type { ImageEntry } from "./lib/types";
 
   // --- 状態 ---
@@ -144,7 +145,7 @@
   const thumbnails = createThumbnailQueue();
   const tree = createFolderTree();
   const presets = createPresetStore();
-  const convert = createConvertRun();
+  const convert = createConvertRun(presets);
   const sort = createSortRun();
   // 下書きは一覧を読み書きするのでプリセットストアを渡す
   const frame = createFrameDraft(presets);
@@ -169,6 +170,8 @@
       gridSort,
     ),
   );
+  /** まとめて選ぶ写真。前に変換した出力は入れない（もう一度変換すると、帯が 2 本付くなどする） */
+  let selectableImages = $derived(visibleImages.filter((img) => !isOutputName(img.name)));
   let hiddenSelected = $derived(hiddenSelectedCount(visibleImages, selectedPaths));
   let editingImage = $derived(
     editingPath === null ? null : (images.find((img) => img.path === editingPath) ?? null),
@@ -321,7 +324,9 @@
     const unsubscribeSort = sort.subscribeProgress();
     // OS のテーマ追従。Linux では Rust が portal を見ている（gui/src/theme.rs）
     const unwatchTheme = theme.start();
-    void presets.reload().then(() => frame.reselectIfPristineFallback(presets.selectedName));
+    // 前回選んでいたプリセットの名前を戻してから、一覧と照らし合わせる
+    const restored = convert.restore().then(presets.reload);
+    void restored.then(() => frame.reselectIfPristineFallback(presets.selectedName));
     // キャッシュ上限を実測で決める（Task 15 / spec §7-2）ための窓口。
     // import.meta.env.DEV で囲んであるので本番バンドルには残らない
     if (import.meta.env.DEV) {
@@ -559,7 +564,7 @@
   }
 
   function selectVisible() {
-    for (const img of visibleImages) selectedPaths.add(img.path);
+    for (const img of selectableImages) selectedPaths.add(img.path);
   }
 
   /** 変換の一覧では、Ctrl+A を「画面の文字を選ぶ」ではなく「写真をすべて選ぶ」にする */
@@ -659,7 +664,24 @@
   }
 
   function handleConvertBlockerAction(action: BlockerAction) {
-    if (action === "pick-output") void convert.pickOutput(currentFolder);
+    if (action === "pick-output") void pickOutput();
+  }
+
+  async function pickOutput() {
+    await convert.pickOutput(currentFolder);
+    // ダイアログの中で作ったフォルダーを、ツリーにも出す
+    tree.reload(parentFolder(convert.outputFolder));
+  }
+
+  /** 済んだ写真は選択から外し、失敗と未処理だけを残す（押し直せば残りだけを変換できる） */
+  function closeResult() {
+    for (const done of convert.result?.response.results ?? []) {
+      selectedPaths.delete(done.input_path);
+    }
+    // 出力先が無くなっていれば、変換が作り直している
+    tree.reload(parentFolder(convert.outputFolder));
+    convert.dismissResult();
+    void refreshFolder();
   }
 
   function handleMetadataBlockerAction(action: BlockerAction) {
@@ -889,16 +911,19 @@
         config={convert.config}
         outputFolder={convert.outputFolder}
         selectedCount={selectedPaths.size}
-        selectableCount={showLoupe || selectedPaths.size - hiddenSelected === visibleImages.length
+        selectableCount={showLoupe || selectableImages.every((img) => selectedPaths.has(img.path))
           ? 0
-          : visibleImages.length}
+          : selectableImages.length}
+        convertedCount={visibleImages.length - selectableImages.length}
+        outputIsSource={convert.outputFolder !== "" &&
+          sameFolder(convert.outputFolder, currentFolder)}
         onSelectVisible={selectVisible}
         blocker={convertBlock}
         bind:exifFrameEnabled={convert.exifFrameEnabled}
         presetNames={presets.presets.map((p) => p.name)}
         frameUnsaved={frame.isDirty && presets.selectedName === frame.editingName}
         bind:selectedPresetName={presets.selectedName}
-        onPickOutputFolder={() => convert.pickOutput(currentFolder)}
+        onPickOutputFolder={() => void pickOutput()}
         onBlockerAction={handleConvertBlockerAction}
         onProcess={handleProcess}
         onEditFrame={() => handleModeChange("frame")}
@@ -947,7 +972,11 @@
           blocker={frameBlock}
           canDelete={frame.canDelete}
           convertMode={convert.config.mode}
-          onUsePad={() => (convert.config.mode = "pad")}
+          exifFrameEnabled={convert.exifFrameEnabled}
+          onEnableFrame={() => {
+            convert.config.mode = "pad";
+            convert.exifFrameEnabled = true;
+          }}
           onSave={() => void frame.save()}
           onDelete={() => (deletingPreset = frame.editingName)}
         />
@@ -1007,10 +1036,10 @@
     requested={convert.result.requested}
     response={convert.result.response}
     cancelled={convert.result.cancelled}
-    onClose={() => {
-      convert.dismissResult();
-      void refreshFolder();
-    }}
+    outputFolder={convert.result.outputFolder}
+    deleteRequested={convert.result.deleteRequested}
+    onOpenOutput={() => void convert.openOutput()}
+    onClose={closeResult}
   />
 {/if}
 

@@ -49,6 +49,8 @@ export interface ProcessResult {
   final_quality: number | null;
   /** 品質を下限まで下げても max_size_mb を満たせなかった */
   size_limit_exceeded: boolean;
+  /** 元ファイルを消した。削除オンでも残した写真では false（理由は warnings） */
+  original_deleted: boolean;
   /** 処理は成功したが利用者に伝えるべき事象（core は stderr へ出力しない） */
   warnings: string[];
 }
@@ -165,6 +167,24 @@ export type OsColorSchemeChangedEvent = "os-color-scheme-changed";
 export type ColorSchemePayload = "light" | "dark";
 
 // 撮影日での振り分け（Rust: gui/src/types.rs の SortSettings / SortFolder と core::sort）
+
+/** 変換の設定のうち、次の起動でも使うもの。「元ファイルを削除」は入れない（毎回オフで始める） */
+export interface ConvertOptions {
+  mode: ProcessingConfig["mode"];
+  bg_color: ProcessingConfig["bg_color"];
+  quality: number;
+  max_size_mb: number;
+  max_width: number | null;
+  exif_frame: boolean;
+  /** 選んでいるプリセットの名前 */
+  preset: string;
+}
+
+/** 前回の変換の設定。出力先は Rust 側が保存し、今は無いフォルダーなら null で来る */
+export interface ConvertSettings {
+  output_folder: string | null;
+  options: ConvertOptions;
+}
 
 /**
  * 振り分けの登録と設定。受け箱とルートは**表示用**で、Rust 側が保存し Rust 側が読む。

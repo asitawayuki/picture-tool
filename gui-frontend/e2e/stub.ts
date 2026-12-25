@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import * as dto from "../src/lib/dto.contract";
+import type { ConvertSettings } from "../src/lib/types";
 
 /**
  * スタブが返す応答の**形**。`dto.contract.ts`（Rust が実際に serde で吐くもの）から取る。
@@ -27,6 +28,7 @@ const TEMPLATE = {
   font: dto.fontInfoBundled,
   metadata: dto.metadataRead,
   emptyMetadata: dto.editableMetadataEmpty,
+  convertSettings: dto.convertSettingsDefault,
   sortSettings: dto.sortSettings,
   sortSettingsUnregistered: dto.sortSettingsUnregistered,
   sortPlan: dto.sortPlan,
@@ -77,6 +79,8 @@ export interface StubOptions {
    * 映さないので、Rust が portal から読んだ値をこのコマンドで渡している）。
    */
   osColorScheme?: "light" | "dark";
+  /** 前回の変換の設定（`load_convert_settings` の戻り値）。既定は、まだ何も保存していない形 */
+  convertSettings?: ConvertSettings;
   /** 受け箱とルートが登録済みか（既定 true）。false なら `load_sort_settings` が未登録を返す */
   sortRegistered?: boolean;
   /** `run_sort` が null を返す（利用者が OS ダイアログで上書きを断った） */
@@ -133,6 +137,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       denyGrant: boolean;
       seedRatings: Record<number, number>;
       osColorScheme: "light" | "dark";
+      convertSettings: ConvertSettings;
       sortRegistered: boolean;
       sortRunRefused: boolean;
       holdSort: boolean;
@@ -158,6 +163,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
         denyGrant,
         seedRatings,
         osColorScheme,
+        convertSettings,
         sortRegistered,
         sortRunRefused,
         holdSort,
@@ -426,6 +432,9 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
           };
         },
         cancel_processing: () => null,
+        load_convert_settings: () => convertSettings,
+        save_convert_options: () => null,
+        open_output_folder: () => null,
         load_sort_settings: () => sortSettings,
         // 登録の保存を再現する（選んだ先は /inbox・/root 固定）
         pick_sort_folder: ({ target }: { target: "inbox" | "root" }) => {
@@ -576,6 +585,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
       denyGrant: options.denyGrant ?? false,
       seedRatings: options.seedRatings ?? {},
       osColorScheme: options.osColorScheme ?? "light",
+      convertSettings: options.convertSettings ?? TEMPLATE.convertSettings,
       sortRegistered: options.sortRegistered ?? true,
       sortRunRefused: options.sortRunRefused ?? false,
       holdSort: options.holdSort ?? false,

@@ -18,6 +18,10 @@ export function isUnder(root: string, path: string): boolean {
   return p === r || p.startsWith(`${r}/`);
 }
 
+export function sameFolder(a: string, b: string): boolean {
+  return normalize(a) === normalize(b);
+}
+
 export function anyAllows(roots: readonly string[], path: string): boolean {
   return roots.some((root) => isUnder(root, path));
 }
