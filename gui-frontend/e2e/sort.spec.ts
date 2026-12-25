@@ -173,7 +173,9 @@ test.describe("振り分けモード", () => {
       )
       .toBe(true);
     await expect(
-      page.getByRole("region", { name: "通知" }).getByText("上書きをやめました"),
+      page
+        .getByRole("region", { name: "通知" })
+        .getByText("振り分けをやめました。写真は移していません"),
     ).toBeVisible();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(rows).toHaveCount(5);
@@ -218,6 +220,145 @@ test.describe("振り分けモード", () => {
     );
     await expect(runButton(page)).toBeDisabled();
     await expect(page.getByText("変換の実行中は振り分けできません")).toBeVisible();
+  });
+
+  /** スタブの応答を、コマンドごとに書き換える（`edit` はページの中で動く） */
+  async function openEdited(page: Page, edit: string) {
+    await installTauriStub(page);
+    await page.addInitScript((body) => {
+      const internals = (window as any).__TAURI_INTERNALS__;
+      const original = internals.invoke.bind(internals);
+      const change = new Function("cmd", "args", "value", body);
+      internals.invoke = async (cmd: string, args: any) =>
+        change(cmd, args, structuredClone(await original(cmd, args)));
+    }, edit);
+    await clearStorageOnce(page);
+    await page.goto("/");
+  }
+
+  test("窓に戻ると、受け箱の一覧を読み直す", async ({ page }) => {
+    await openEdited(
+      page,
+      `if (cmd === "preview_sort" && !window.__exported) value.items = [];
+       return value;`,
+    );
+    await openSort(page);
+    await expect(page.getByText("受け箱に振り分ける写真がありません。")).toBeVisible();
+    await expect(runButton(page)).toBeDisabled();
+
+    await page.evaluate(() => {
+      (window as any).__exported = true;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(list(page).getByRole("rowgroup").last().getByRole("row")).toHaveCount(5);
+    await expect(runButton(page)).toBeEnabled();
+  });
+
+  test("対になる JPEG XL の無い JPEG を、一覧と結果に出す", async ({ page }) => {
+    // 残った写真も警告も無い結果。以前は「受け箱に残った写真はありません」だけだった
+    await openEdited(
+      page,
+      `if (cmd === "run_sort") return { ...value, kept: [], not_started: [], warnings: [],
+         moved: value.moved.map((m) => ({ ...m, warnings: [] })) };
+       return value;`,
+    );
+    await openSort(page);
+    const note = page.getByText("JPEG XL の無い JPEG が 1 枚あります");
+    await expect(note).toBeVisible();
+    await note.click();
+    await expect(
+      page.locator('[data-region="center"]').getByText("20261123-DSC05530.jpg"),
+    ).toBeVisible();
+
+    await runButton(page).click();
+    const result = page.getByRole("dialog", { name: "振り分け結果" });
+    await expect(result.getByText("20261123-DSC05530.jpg")).toBeVisible();
+    await expect(result.getByText("受け箱に残った写真はありません。")).toHaveCount(0);
+  });
+
+  test("古い対の JPEG と、★が外れる上書きに印を付ける", async ({ page }) => {
+    await openEdited(
+      page,
+      `if (cmd === "preview_sort") {
+         value.items[0].stale_pair = true;
+         value.items[2].drops_metadata = true;
+       }
+       return value;`,
+    );
+    await openSort(page);
+    const rows = list(page).getByRole("rowgroup").last().getByRole("row");
+    await expect(rows.nth(0).getByText("JPEG が古い")).toBeVisible();
+    await expect(rows.nth(2).getByText("★などが外れる")).toBeVisible();
+    await expect(list(page).getByText("JPEG が古い")).toHaveCount(1);
+    await expect(list(page).getByText("★などが外れる")).toHaveCount(1);
+  });
+
+  test("結果に日付ごとの枚数が出て、ルートを開ける", async ({ page }) => {
+    await openEdited(
+      page,
+      `if (cmd === "run_sort") {
+         const m = value.moved[0];
+         value.moved = [m, { ...m, folder: "261123" }, m];
+       }
+       return value;`,
+    );
+    await openSort(page);
+    await runButton(page).click();
+    const result = page.getByRole("dialog", { name: "振り分け結果" });
+    await expect(result.getByText("261123 — 1 枚")).toBeVisible();
+    await expect(result.getByText("261124 — 2 枚")).toBeVisible();
+
+    await result.getByRole("button", { name: "ルートを開く" }).click();
+    const opened = await page.evaluate(() =>
+      (window as any).__stubCalls.filter((c: any) => c.cmd === "open_sort_root"),
+    );
+    // パスは渡さない（Rust 側が登録したルートを開く）
+    expect(opened).toHaveLength(1);
+    expect(opened[0].args ?? {}).toEqual({});
+  });
+
+  test("振り分けでできた日付フォルダーが、開いているツリーに出る", async ({ page }) => {
+    await openEdited(
+      page,
+      `if (cmd === "load_sort_settings") value.root = "/archive";
+       if (cmd === "run_sort") window.__sorted = true;
+       if (cmd !== "list_directory" || args.path === "/") return value;
+       return window.__sorted ? [{ name: "261124", path: args.path + "/261124" }] : [];`,
+    );
+    const left = page.locator('[data-region="left"]');
+    await left.getByRole("button", { name: "archive", exact: false }).first().click();
+    await expect(left.getByText("261124")).toHaveCount(0);
+
+    await openSort(page);
+    await runButton(page).click();
+    const result = page.getByRole("dialog", { name: "振り分け結果" });
+    await result.getByRole("button", { name: "閉じる" }).last().click();
+    await modes(page).getByRole("button", { name: "変換" }).click();
+    await expect(left.getByText("261124")).toHaveCount(1);
+  });
+
+  test("登録したフォルダーが見つからないときは、場所を残して知らせる。戻れば使える", async ({
+    page,
+  }) => {
+    await openEdited(
+      page,
+      `if (cmd === "load_sort_settings") value.inbox_missing = !window.__plugged;
+       return value;`,
+    );
+    await openSort(page);
+    const panel = page.locator('[data-region="right"]');
+    await expect(panel.getByText("/home/user/LrC", { exact: true })).toBeVisible();
+    await expect(panel.getByText("見つかりません（ドライブが")).toHaveCount(1);
+    await expect(panel.getByText("未登録")).toHaveCount(0);
+    await expect(runButton(page)).toBeDisabled();
+    await expect(panel.getByText("受け箱かルートが見つかりません")).toBeVisible();
+
+    await page.evaluate(() => {
+      (window as any).__plugged = true;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(runButton(page)).toBeEnabled();
+    await expect(panel.getByText("見つかりません（ドライブが")).toHaveCount(0);
   });
 
   test("振り分けモードでは左カラムが出ない", async ({ page }) => {

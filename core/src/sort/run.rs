@@ -1,6 +1,6 @@
 //! 計画の実行（spec §6）。専用のプールで写真ごとに [`transfer`] を回し、結果を [`SortReport`] にまとめる
 //!
-//! 1 枚ごとに ① 取り消しを確認 → ② JPEG を作る写真（`Generate`）だけ寸法を読んで `Work::Sort` を借りる →
+//! 1 枚ごとに ① 取り消しを確認 → ② 画素を読む写真だけ寸法を読んで `Work::Sort` を借りる →
 //! ③ もう一度取り消しを確認 → ④ 移す、の順（[`crate::process_batch`] と同じ形）。①・③で抜けた写真は
 //! `not_started` に入り、受け箱に元のまま残る。進捗のコールバックは ④ を終えた写真ごとに、借りたまま呼ぶ。
 
@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -21,6 +21,8 @@ pub struct SortReport {
     pub kept: Vec<KeptPhoto>,
     /// 取り消しで着手しなかった写真（受け箱に元のまま残る）
     pub not_started: Vec<String>,
+    /// 同じ名前の JPEG XL が無いので受け箱に残した JPEG（計画のまま）
+    pub orphan_jpegs: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -45,7 +47,7 @@ pub struct KeptPhoto {
 ///
 /// ほかの振り分けが実行中なら、何もせずに `Err`（[`super::lock`]）。
 ///
-/// **予算待ちで呼び出し元のスレッドが止まることがある**（JPEG を作る写真だけが借りる）。
+/// **予算待ちで呼び出し元のスレッドが止まることがある**（画素を読む写真だけが借りる）。
 /// `on_progress` の `total` は移しに着手しうる写真の数（`Move` のうち、上書きを承認されなかったものを除く）
 pub fn execute_sort(
     plan: &SortPlan,
@@ -53,13 +55,33 @@ pub fn execute_sort(
     overwrite: bool,
     on_progress: Option<ProgressCallback>,
 ) -> anyhow::Result<SortReport> {
-    let _lock = super::lock::SortLock::acquire()?;
+    let discard = super::trash::OsTrash::default();
+    execute_locked(
+        &super::lock::folder()?,
+        plan,
+        config,
+        overwrite,
+        on_progress,
+        &discard,
+    )
+}
+
+/// ロックを取ってから実行する。`lock_dir` とゴミ箱はテストだけが差し替える
+fn execute_locked(
+    lock_dir: &Path,
+    plan: &SortPlan,
+    config: &SortConfig,
+    overwrite: bool,
+    on_progress: Option<ProgressCallback>,
+    discard: &dyn Discard,
+) -> anyhow::Result<SortReport> {
+    let _lock = super::lock::SortLock::acquire_in(lock_dir)?;
     Ok(execute_with(
         plan,
         config,
         overwrite,
         on_progress,
-        &super::trash::OsTrash::default(),
+        discard,
         None,
     ))
 }
@@ -116,7 +138,10 @@ pub(crate) fn execute_with(
         outcomes[i] = Some(d);
     }
 
-    let mut report = SortReport::default();
+    let mut report = SortReport {
+        orphan_jpegs: plan.orphan_jpegs.clone(),
+        ..Default::default()
+    };
     for (item, outcome) in plan.items.iter().zip(outcomes) {
         let kept = |reason, warnings| KeptPhoto {
             jxl_name: item.jxl_name.clone(),
@@ -132,14 +157,30 @@ pub(crate) fn execute_with(
             (SortAction::Move { folder, jpeg, .. }, Some(Some(outcome))) => match outcome {
                 Outcome::Moved {
                     overwrote,
-                    warnings,
-                } => report.moved.push(MovedPhoto {
-                    jxl_name: item.jxl_name.clone(),
-                    folder: folder.clone(),
-                    jpeg: *jpeg,
-                    overwrote,
-                    warnings,
-                }),
+                    mut warnings,
+                } => {
+                    if item.stale_pair {
+                        warnings.push(
+                            "The paired JPEG is more than an hour older than the JPEG XL; \
+                             it may be from an earlier export"
+                                .to_string(),
+                        );
+                    }
+                    if overwrote && item.drops_metadata {
+                        warnings.push(
+                            "The rating, title or comment was only on the old version, \
+                             which is now in the trash"
+                                .to_string(),
+                        );
+                    }
+                    report.moved.push(MovedPhoto {
+                        jxl_name: item.jxl_name.clone(),
+                        folder: folder.clone(),
+                        jpeg: *jpeg,
+                        overwrote,
+                        warnings,
+                    })
+                }
                 Outcome::Kept { reason, warnings } => report.kept.push(kept(reason, warnings)),
             },
         }
@@ -212,21 +253,23 @@ fn run_all(
         .collect()
 }
 
-/// JPEG を作る写真だけ、寸法を読んで予算を借りる。対の JPEG を写すだけの写真は画素を読まないので借りない
+/// 画素を読む写真（JPEG を作る・切れていないかをデコードで確かめる）だけ、寸法を読んで予算を借りる
 fn borrow(
     item: &SortItem,
 ) -> anyhow::Result<(Option<budget::Lease<'static>>, Option<decode::Header>)> {
-    match item.action {
+    let generates = matches!(
+        item.action,
         SortAction::Move {
             jpeg: JpegSource::Generate,
             ..
-        } => {
-            let header = decode::probe(&item.jxl_path)?;
-            let lease = budget::global().acquire(estimate(&header, &Work::Sort))?;
-            Ok((Some(lease), Some(header)))
         }
-        _ => Ok((None, None)),
+    );
+    if !generates && !item.needs_decode_check {
+        return Ok((None, None));
     }
+    let header = decode::probe(&item.jxl_path)?;
+    let lease = budget::global().acquire(estimate(&header, &Work::Sort))?;
+    Ok((Some(lease), Some(header)))
 }
 
 /// 今回 `Move` だった写真の行き先（`root/<folder>/` と `jpeg/`）に残っている一時ファイル。消さない
@@ -521,5 +564,91 @@ mod tests {
         );
         assert!(d.inbox.join("b.jpg").is_file(), "the pair stays");
         assert!(!d.root.join(DAY).join("jpeg").join("b.jpg").exists());
+    }
+
+    /// 長さ 0 で終わる形は、箱の長さからは切れていないかが分からない。対の JPEG があってもデコードして
+    /// 確かめ、対が無ければ、欠けた絵から JPEG を作らない
+    #[test]
+    fn a_truncated_jxl_whose_last_box_runs_to_the_end_stays() {
+        let whole = |codestream| {
+            with_codestream_boxes(exif_with_date(Some(DATE)), &[to_the_end(codestream)])
+        };
+        let d = dirs();
+        for (stem, codestream) in [("base", BASE_CODESTREAM), ("hdr", hdr_pq_codestream())] {
+            write(&d.inbox, &format!("{stem}.jxl"), &whole(codestream));
+            write(&d.inbox, &format!("{stem}.jpg"), &small_jpeg());
+        }
+        write(&d.inbox, "alone.jxl", &whole(BASE_CODESTREAM));
+        let cut = whole(&BASE_CODESTREAM[..BASE_CODESTREAM.len() - 1]);
+        for name in ["cut.jxl", "cutalone.jxl"] {
+            write(&d.inbox, name, &cut);
+        }
+        write(&d.inbox, "cut.jpg", &small_jpeg());
+        // 前提: デコーダは欠けた部分を埋めて成功させる（デコードのエラーで残るのではない）
+        let path = d.inbox.join("cut.jxl");
+        decode::open(&path, &decode::probe(&path).unwrap()).unwrap();
+
+        let report = execute(&d, &plan(&d), false);
+        // 前提: 切れていなければ、同じ形が移る（HDR も）
+        assert_eq!(
+            moved_names(&report),
+            BTreeSet::from(["alone.jxl", "base.jxl", "hdr.jxl"]),
+            "{report:?}"
+        );
+        for name in ["cut.jxl", "cutalone.jxl"] {
+            assert!(
+                matches!(&kept(&report, name).reason,
+                    KeepReason::Failed { message } if message.contains("truncated")),
+                "{report:?}"
+            );
+            assert_eq!(read(&d.inbox.join(name)), cut);
+        }
+        let jpegs = d.root.join(DAY).join("jpeg");
+        assert!(jpegs.join("alone.jpg").exists());
+        assert!(!jpegs.join("cut.jpg").exists() && !jpegs.join("cutalone.jpg").exists());
+    }
+
+    #[test]
+    fn a_sort_does_not_start_while_another_holds_the_lock() {
+        let d = dirs();
+        put_pair(&d, "a");
+        let plan = plan(&d);
+        let locks = d._tmp.path().join("config");
+        let sort = || {
+            execute_locked(
+                &locks,
+                &plan,
+                &SortConfig::default(),
+                false,
+                None,
+                &TestTrash(d.trash.clone()),
+            )
+        };
+        let other = super::super::lock::SortLock::acquire_in(&locks).unwrap();
+        assert!(sort().is_err());
+        assert!(d.inbox.join("a.jxl").is_file(), "nothing moved");
+        drop(other);
+        assert_eq!(sort().unwrap().moved.len(), 1);
+    }
+
+    #[test]
+    fn the_report_names_orphans_and_warns_about_a_stale_pair_and_dropped_metadata() {
+        let d = dirs();
+        mixed_inbox(&d);
+        let mut plan = plan(&d);
+        for item in &mut plan.items {
+            item.stale_pair = item.jxl_name == "c.jxl";
+            // 上書きでない写真の印は、移しても知らせない
+            item.drops_metadata = true;
+        }
+        let report = execute(&d, &plan, true);
+        assert_eq!(report.orphan_jpegs, ["b.jpg"]);
+        let warnings = |name: &str| {
+            let photo = report.moved.iter().find(|m| m.jxl_name == name).unwrap();
+            photo.warnings.join("\n")
+        };
+        assert!(warnings("c.jxl").contains("older than the JPEG XL"));
+        assert!(warnings("c.jxl").contains("only on the old version"));
+        assert_eq!(warnings("a.jxl"), "");
     }
 }

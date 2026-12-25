@@ -117,6 +117,8 @@ function move(): SortItem {
     paired_jpeg_name: null,
     taken_at: "2026-11-23 10:00:00",
     action: { kind: "move", folder: "261123", jpeg: "paired", overwrite: false },
+    stale_pair: false,
+    drops_metadata: false,
   };
 }
 function keep(reason: KeepReason): SortItem {
@@ -125,12 +127,20 @@ function keep(reason: KeepReason): SortItem {
     paired_jpeg_name: null,
     taken_at: null,
     action: { kind: "keep", reason },
+    stale_pair: false,
+    drops_metadata: false,
   };
 }
-const planOf = (items: SortItem[]): SortPlan => ({ inbox: "/i", root: "/r", items });
+const planOf = (items: SortItem[]): SortPlan => ({
+  inbox: "/i",
+  root: "/r",
+  items,
+  orphan_jpegs: [],
+});
 
 const sortReady = {
   registered: true,
+  missing: false,
   running: false,
   converting: false,
   loading: false,
@@ -144,6 +154,12 @@ describe("sortBlocker（振り分け「振り分けを実行」）", () => {
       message: "受け箱とルートを登録すると実行できます",
       action: null,
     }));
+  test("登録したフォルダーが見つからないときは、未登録とは別の理由を出す", () => {
+    const text = "受け箱かルートが見つかりません";
+    expect(sortBlocker({ ...sortReady, missing: true })).toEqual({ message: text, action: null });
+    // 計画を立てられないので plan は null。それでも理由を出す
+    expect(sortBlocker({ ...sortReady, missing: true, plan: null })?.message).toBe(text);
+  });
   test("変換の実行中", () =>
     expect(sortBlocker({ ...sortReady, converting: true })).toEqual({
       message: "変換の実行中は振り分けできません",

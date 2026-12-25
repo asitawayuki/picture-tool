@@ -397,10 +397,9 @@ pub(crate) fn jxl_exif(path: &Path) -> Result<Option<Vec<u8>>> {
     guarded(|| jxl::raw_exif(BufReader::new(File::open(path)?)))
 }
 
-/// JPEG XL のコンテナの箱が最後まで揃っているか（途中で切れたファイルを弾く）。
-/// 素のコードストリームと、最後の箱の長さが 0 のコンテナは見分けられないので `true`
-pub(crate) fn jxl_container_is_complete(path: &Path) -> Result<bool> {
-    guarded(|| jxl::container_is_complete(BufReader::new(File::open(path)?)))
+/// JPEG XL が途中で切れていないかを、画素を読まずに判定する
+pub(crate) fn jxl_completeness(path: &Path) -> Result<jxl::Completeness> {
+    guarded(|| jxl::completeness(BufReader::new(File::open(path)?)))
 }
 
 /// JPEG XL の XMP ボックス（`xml `、または中身が `xml ` の `brob`）を取り出す。

@@ -40,6 +40,17 @@ pub(crate) fn wrap_codestream(
     out
 }
 
+/// 絵の箱（最後の箱）を `boxes` に差し替える。撮影日などの箱はそのまま
+pub(crate) fn with_codestream_boxes(exif: Vec<u8>, boxes: &[Vec<u8>]) -> Vec<u8> {
+    let whole = wrap_codestream(&[], Some(exif), None);
+    [&whole[..whole.len() - 8], &boxes.concat()].concat()
+}
+
+/// 長さ 0（ファイル末尾まで）の `jxlc`
+pub(crate) fn to_the_end(codestream: &[u8]) -> Vec<u8> {
+    [&[0u8; 4][..], b"jxlc", codestream].concat()
+}
+
 fn tiff_with(fields: &[Field]) -> Vec<u8> {
     let mut writer = Writer::new();
     for f in fields {

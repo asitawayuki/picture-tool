@@ -769,7 +769,7 @@ fn process_image_unbudgeted(
 }
 
 /// ファイルが書き直されたかを見分ける印（大きさと更新日時）
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct FileStamp {
     len: u64,
     modified: Option<std::time::SystemTime>,

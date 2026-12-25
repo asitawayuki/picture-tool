@@ -154,6 +154,7 @@ fn main() {
             commands::preview_sort,
             commands::run_sort,
             commands::cancel_sort,
+            commands::open_sort_root,
             theme::os_color_scheme,
             theme::set_window_theme,
         ])

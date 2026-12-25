@@ -34,15 +34,21 @@
   }
 </script>
 
+{#snippet missingNote()}
+  <p class="missing">見つかりません（ドライブがつながっているか確かめてください）</p>
+{/snippet}
+
 <div class="panel">
   <div class="scroll">
     <Section id="sort.inbox" title="受け箱">
       <p class="path" title={settings?.inbox ?? undefined}>{settings?.inbox ?? "未登録"}</p>
+      {#if settings?.inbox_missing}{@render missingNote()}{/if}
       <Button variant="outlined" onclick={() => onPickFolder("inbox")}>受け箱を選択...</Button>
     </Section>
 
     <Section id="sort.root" title="ルート">
       <p class="path" title={settings?.root ?? undefined}>{settings?.root ?? "未登録"}</p>
+      {#if settings?.root_missing}{@render missingNote()}{/if}
       <Button variant="outlined" onclick={() => onPickFolder("root")}>ルートを選択...</Button>
     </Section>
 
@@ -69,6 +75,9 @@
         <p class="headline">{summary.photos} 枚 → {summary.folders} フォルダー</p>
         <p class="line" class:warn={summary.overwrites > 0}>うち上書き {summary.overwrites} 枚</p>
         <p class="line">受け箱に残る {summary.kept} 枚</p>
+        {#if plan && plan.orphan_jpegs.length > 0}
+          <p class="line">JPEG XL の無い JPEG {plan.orphan_jpegs.length} 枚（残します）</p>
+        {/if}
       </Section>
     {/if}
   </div>
@@ -117,6 +126,12 @@
     font: var(--md-sys-typescale-body-sm);
     color: var(--md-sys-color-on-surface-variant);
     overflow-wrap: anywhere;
+  }
+
+  .missing {
+    margin: 0 0 var(--space-3);
+    font: var(--md-sys-typescale-body-sm);
+    color: var(--md-sys-color-error);
   }
 
   .hint {

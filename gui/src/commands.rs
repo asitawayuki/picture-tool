@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 use tauri_plugin_store::StoreExt;
 
 /// 各コマンドはこの関数を通したパスだけを触る。理由は `security` モジュール参照。
@@ -777,18 +779,23 @@ fn nests(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
-/// 保存した登録を、今使える形にして返す。**保存値は変えない**（外付けドライブを外している
-/// 間だけ未登録に見え、挿し直せば戻る。`load_favorites` が実在確認をしないのと同じ考え）。
+/// 保存した登録を、画面へ返す形にする。**保存値は変えない**。
 ///
-/// - 今は無いフォルダーは、その 1 つだけ `None`
+/// - 今は見つからないフォルダーは、場所を残したまま `*_missing` を立てる（登録が消えたように
+///   見せると、利用者が別の場所を登録し直しかねない）
 /// - 受け箱とルートが同じ・入れ子なら両方 `None`（どちらが誤りかは決められない）
 /// - 範囲外の区切り時刻・品質は既定値（store は webview から書けないが、手で壊されうる）
 fn sanitize_settings(saved: SortSettings) -> SortSettings {
     let inbox_dir = saved.inbox.as_deref().and_then(existing_folder);
     let root_dir = saved.root.as_deref().and_then(existing_folder);
     let nested = matches!((&inbox_dir, &root_dir), (Some(i), Some(r)) if nests(i, r));
-    let inbox = saved.inbox.filter(|_| inbox_dir.is_some() && !nested);
-    let root = saved.root.filter(|_| root_dir.is_some() && !nested);
+    let shown = |saved: Option<String>| {
+        saved
+            .filter(|_| !nested)
+            .map(|path| security::display_path(&path))
+    };
+    let inbox_missing = saved.inbox.is_some() && inbox_dir.is_none();
+    let root_missing = saved.root.is_some() && root_dir.is_none();
 
     let config = core::sort::SortConfig {
         cutoff_hour: saved.cutoff_hour,
@@ -801,8 +808,10 @@ fn sanitize_settings(saved: SortSettings) -> SortSettings {
     };
 
     SortSettings {
-        inbox,
-        root,
+        inbox: shown(saved.inbox),
+        root: shown(saved.root),
+        inbox_missing,
+        root_missing,
         cutoff_hour: config.cutoff_hour,
         quality: config.quality,
     }
@@ -908,7 +917,19 @@ pub async fn preview_sort(app_handle: tauri::AppHandle) -> Result<core::sort::So
     .map_err(|e| e.to_string())?
 }
 
-/// 振り分けを実行する。**上書きの確認を拒否したら `None`**（何もしない）。
+/// 登録したルートを、OS のファイルマネージャーで開く。**パスを引数に取らない**
+/// （`open_output_folder` と同じ理由）
+#[tauri::command(async)]
+pub fn open_sort_root(app_handle: tauri::AppHandle) -> Result<(), String> {
+    let root = read_sort_settings(&app_handle)?
+        .root
+        .as_deref()
+        .and_then(existing_folder)
+        .ok_or("ルートのフォルダーが見つかりません")?;
+    open_folder(&root)
+}
+
+/// 振り分けを実行する。**上書きの確認で「やめる」を選んだら `None`**（何もしない）。
 ///
 /// 計画は `preview_sort` の結果を使わず、**実行時の受け箱で立て直す**。一覧を出した後に
 /// 受け箱やルートが変わっていても、確認ダイアログは実行する中身に対して出る（spec §9）
@@ -931,15 +952,21 @@ pub async fn run_sort(
 
     // 上書きは webview が偽装できない OS のダイアログで毎回承認する（spec §6.4・§9）。
     // `execute_sort` に `true` を渡すと計画にある上書きを**すべて**承認したことになるので、
-    // ここを通った後でしか渡さない
-    if overwrite_count(&plan) > 0 && !confirm_overwrite(&app_handle, &plan) {
-        return Ok(None);
-    }
+    // ここで「上書きする」と答えたときしか渡さない
+    let overwrite = if overwrite_targets(&plan).next().is_none() {
+        false
+    } else {
+        match confirm_overwrite(&app_handle, &plan) {
+            OverwriteAnswer::Overwrite => true,
+            OverwriteAnswer::MoveOthers => false,
+            OverwriteAnswer::Stop => return Ok(None),
+        }
+    };
 
     let cancel = Arc::clone(&state.sort_cancel);
     let report = tokio::task::spawn_blocking(move || {
         let on_progress = progress_callback(app_handle, SORT_PROGRESS_EVENT, cancel);
-        core::sort::execute_sort(&plan, &config, true, Some(on_progress))
+        core::sort::execute_sort(&plan, &config, overwrite, Some(on_progress))
             .map_err(|e| format!("{e:#}"))
     })
     .await
@@ -965,8 +992,18 @@ fn overwrite_targets(plan: &core::sort::SortPlan) -> impl Iterator<Item = String
     })
 }
 
-fn overwrite_count(plan: &core::sort::SortPlan) -> usize {
-    overwrite_targets(plan).count()
+/// 上書きにならずに移る写真の枚数
+fn plain_moves(plan: &core::sort::SortPlan) -> usize {
+    let plain = |item: &&core::sort::SortItem| {
+        matches!(
+            item.action,
+            core::sort::SortAction::Move {
+                overwrite: false,
+                ..
+            }
+        )
+    };
+    plan.items.iter().filter(plain).count()
 }
 
 /// 上書きの確認の文面。**枚数だけでなく振り分け先と名前を出す**（`confirm_delete_originals` と
@@ -981,31 +1018,67 @@ fn overwrite_message(plan: &core::sort::SortPlan) -> String {
     if targets.len() > SHOWN_OVERWRITES {
         lines.push(format!("・他 {} 件", targets.len() - SHOWN_OVERWRITES));
     }
+    let dropped = plan.items.iter().filter(|i| i.drops_metadata).count();
+    let dropped = if dropped > 0 {
+        format!(
+            "\nこのうち {dropped} 枚は、古い版にだけ付いている★・タイトル・コメントが外れます。"
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "上書きになる写真が {} 枚あります。\n古い版はゴミ箱へ送ります。\n\n振り分け先: {}\n{}",
+        "上書きになる写真が {} 枚あります。\n古い版はゴミ箱へ送ります。{dropped}\n\n振り分け先: {}\n{}",
         targets.len(),
-        plan.root.display(),
+        security::display_path(&plan.root.to_string_lossy()),
         lines.join("\n")
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum OverwriteAnswer {
+    Overwrite,
+    /// 上書きになる写真は受け箱に残し、ほかを移す（CLI の `--overwrite` なしと同じ）
+    MoveOthers,
+    Stop,
+}
+
+const OVERWRITE: &str = "上書きする";
+const MOVE_OTHERS: &str = "上書きせず残りを移す";
+const STOP: &str = "やめる";
+
+/// 押されたボタン。独自の文言のボタンは、どの OS でもその文言で返る。
+/// **知らない答え（Esc・閉じるボタンなど）は「やめる」にする**
+fn overwrite_answer(result: &MessageDialogResult) -> OverwriteAnswer {
+    match result {
+        MessageDialogResult::Custom(label) if label == OVERWRITE => OverwriteAnswer::Overwrite,
+        MessageDialogResult::Custom(label) if label == MOVE_OTHERS => OverwriteAnswer::MoveOthers,
+        _ => OverwriteAnswer::Stop,
+    }
+}
+
 /// 上書きの確認（OS ネイティブ）。webview の確認では代えない（spec §9）
-fn confirm_overwrite(app_handle: &tauri::AppHandle, plan: &core::sort::SortPlan) -> bool {
+fn confirm_overwrite(
+    app_handle: &tauri::AppHandle,
+    plan: &core::sort::SortPlan,
+) -> OverwriteAnswer {
+    // 残りが 1 枚も無ければ「残りを移す」は何もしないので、2 択にする
+    let buttons = if plain_moves(plan) > 0 {
+        MessageDialogButtons::YesNoCancelCustom(OVERWRITE.into(), MOVE_OTHERS.into(), STOP.into())
+    } else {
+        MessageDialogButtons::OkCancelCustom(OVERWRITE.into(), STOP.into())
+    };
     let mut builder = app_handle
         .dialog()
         .message(overwrite_message(plan))
         .title("振り分け先の写真を上書きしますか？")
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "上書きする".to_string(),
-            "やめる".to_string(),
-        ));
+        .buttons(buttons);
 
     if let Some(window) = app_handle.get_webview_window("main") {
         builder = builder.parent(&window);
     }
 
-    builder.blocking_show()
+    overwrite_answer(&builder.blocking_show_with_result())
 }
 
 #[tauri::command]
@@ -1911,7 +1984,43 @@ mod tests {
             inbox: PathBuf::from("/photos/inbox"),
             root: PathBuf::from("/photos/ILCE-7RM6"),
             items,
+            orphan_jpegs: Vec::new(),
         }
+    }
+
+    /// 閉じるボタン・Esc・知らない答えで、上書きも移動も始めない
+    #[test]
+    fn only_the_named_buttons_start_a_sort() {
+        let custom = |s: &str| MessageDialogResult::Custom(s.to_string());
+        for (result, answer) in [
+            (custom("上書きする"), OverwriteAnswer::Overwrite),
+            (custom("上書きせず残りを移す"), OverwriteAnswer::MoveOthers),
+            (custom("やめる"), OverwriteAnswer::Stop),
+            (custom(""), OverwriteAnswer::Stop),
+            (MessageDialogResult::Cancel, OverwriteAnswer::Stop),
+            (MessageDialogResult::Ok, OverwriteAnswer::Stop),
+            (MessageDialogResult::Yes, OverwriteAnswer::Stop),
+        ] {
+            assert_eq!(overwrite_answer(&result), answer, "{result:?}");
+        }
+    }
+
+    #[test]
+    fn overwrite_message_counts_photos_that_lose_their_rating() {
+        let mut items = vec![
+            moved("a.jxl", "261121", true),
+            moved("b.jxl", "261121", true),
+            moved("c.jxl", "261121", true),
+        ];
+        items[0].drops_metadata = true;
+        items[2].drops_metadata = true;
+        assert_eq!(
+            overwrite_message(&plan_of(items)),
+            "上書きになる写真が 3 枚あります。\n古い版はゴミ箱へ送ります。\n\
+             このうち 2 枚は、古い版にだけ付いている★・タイトル・コメントが外れます。\n\n\
+             振り分け先: /photos/ILCE-7RM6\n\
+             ・261121/a.jxl\n・261121/b.jxl\n・261121/c.jxl"
+        );
     }
 
     /// 文面は枚数・振り分け先・先頭 5 件の「yymmdd/名前」を出し、残りは件数だけにする。
@@ -1971,6 +2080,8 @@ mod tests {
         SortSettings {
             inbox: inbox.map(as_str),
             root: root.map(as_str),
+            inbox_missing: false,
+            root_missing: false,
             cutoff_hour: 5,
             quality: 80,
         }
@@ -2001,16 +2112,24 @@ mod tests {
         assert_eq!((reversed.inbox, reversed.root), (None, None));
     }
 
-    /// 外付けドライブを外した等で今は無いフォルダーは、その 1 つだけを未登録として返す
+    /// 外付けドライブを外した等で今は無いフォルダーは、登録した場所を残したまま、見つからないと返す
     #[test]
-    fn sort_settings_drop_only_the_folder_that_is_missing_now() {
+    fn sort_settings_keep_the_place_of_a_folder_that_is_missing_now() {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("root");
         fs::create_dir_all(&root).unwrap();
         let missing = dir.path().join("unplugged");
 
         let read = sanitize_settings(settings(Some(&missing), Some(&root)));
-        assert_eq!(read.inbox, None);
+        assert_eq!(read.inbox, Some(as_str(&missing)));
         assert_eq!(read.root, Some(as_str(&root)));
+        assert_eq!((read.inbox_missing, read.root_missing), (true, false));
+
+        // 戻ってくれば消える。未登録は「見つからない」ではない
+        fs::create_dir_all(&missing).unwrap();
+        let back = sanitize_settings(read);
+        assert_eq!((back.inbox_missing, back.root_missing), (false, false));
+        let none = sanitize_settings(settings(None, Some(&root)));
+        assert_eq!((none.inbox, none.inbox_missing), (None, false));
     }
 }

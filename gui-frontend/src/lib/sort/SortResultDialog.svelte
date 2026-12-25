@@ -3,14 +3,15 @@
   import Card from "../ui/Card.svelte";
   import Dialog from "../ui/Dialog.svelte";
   import type { SortReport } from "../types";
-  import { keepReasonLabel } from "./sortLabels";
+  import { countByFolder, keepReasonLabel } from "./sortLabels";
 
   interface Props {
     report: SortReport;
+    onOpenRoot: () => void;
     onClose: () => void;
   }
 
-  let { report, onClose }: Props = $props();
+  let { report, onOpenRoot, onClose }: Props = $props();
 
   let overwrote = $derived(report.moved.filter((m) => m.overwrote).length);
 
@@ -21,8 +22,13 @@
     ...report.kept.flatMap((k) => k.warnings.map((message) => ({ file: k.jxl_name, message }))),
   ]);
 
+  let folders = $derived(countByFolder(report.moved));
+
   let hasIssues = $derived(
-    report.kept.length > 0 || report.not_started.length > 0 || warnings.length > 0,
+    report.kept.length > 0 ||
+      report.not_started.length > 0 ||
+      report.orphan_jpegs.length > 0 ||
+      warnings.length > 0,
   );
 </script>
 
@@ -36,6 +42,16 @@
   {/if}
 
   <div class="sections">
+    {#if folders.length > 0}
+      <Card level={1} title="行き先">
+        <ul>
+          {#each folders as { folder, count } (folder)}
+            <li>{folder} — {count} 枚</li>
+          {/each}
+        </ul>
+      </Card>
+    {/if}
+
     {#if report.kept.length > 0}
       <Card level={1} title="受け箱に残った写真 ({report.kept.length})">
         <ul>
@@ -57,6 +73,17 @@
       </Card>
     {/if}
 
+    {#if report.orphan_jpegs.length > 0}
+      <Card level={1} title="JPEG XL の無い JPEG ({report.orphan_jpegs.length})">
+        <p class="note">同じ名前の JPEG XL が無いので、受け箱に残しました。</p>
+        <ul>
+          {#each report.orphan_jpegs as name, i (i)}
+            <li>{name}</li>
+          {/each}
+        </ul>
+      </Card>
+    {/if}
+
     {#if warnings.length > 0}
       <Card level={1} title="警告 ({warnings.length})">
         <ul>
@@ -69,6 +96,7 @@
   </div>
 
   {#snippet actions()}
+    <Button variant="text" onclick={onOpenRoot}>ルートを開く</Button>
     <Button variant="filled" onclick={onClose}>閉じる</Button>
   {/snippet}
 </Dialog>
@@ -80,7 +108,7 @@
   }
 
   .all-ok {
-    margin: 0;
+    margin: 0 0 var(--space-4);
   }
 
   .sections {

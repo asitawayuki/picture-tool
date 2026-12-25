@@ -34,6 +34,7 @@
   import SortList from "./lib/sort/SortList.svelte";
   import SortPanel from "./lib/sort/SortPanel.svelte";
   import SortResultDialog from "./lib/sort/SortResultDialog.svelte";
+  import { countByFolder } from "./lib/sort/sortLabels";
   import { createSortRun } from "./lib/sort/sortRun.svelte";
   import Toast from "./lib/Toast.svelte";
   import { toast, describeError } from "./lib/toasts.svelte";
@@ -207,6 +208,7 @@
   let sortBlock = $derived(
     sortBlockerOf({
       registered: sort.registered,
+      missing: sort.missing,
       running: sort.running,
       converting: convert.processing,
       loading: sort.loading,
@@ -537,7 +539,9 @@
    * 作りかけのファイルを拾うので読まない（終わったときに読み直す）
    */
   function handleWindowFocus() {
-    if (loadingFolder || loadFailed || convert.processing || sort.running) return;
+    if (convert.processing || sort.running) return;
+    if (mode === "sort") void sort.recheck();
+    if (loadingFolder || loadFailed) return;
     void refreshFolder();
   }
 
@@ -704,8 +708,13 @@
   /** 振り分けは受け箱から写真を動かす。開いているフォルダーがそこなら一覧が古くなるので、
    *  途中で失敗したときも含めて読み直す */
   async function handleSort() {
-    await sort.run();
+    const report = await sort.run();
     void refreshFolder();
+    const root = sort.settings?.root;
+    if (!root) return;
+    // 新しくできた日付フォルダーと、その中の `jpeg` をツリーにも出す
+    tree.reload(root);
+    for (const { folder } of countByFolder(report?.moved ?? [])) tree.reload(`${root}/${folder}`);
   }
 
   async function handleGrant() {
@@ -818,6 +827,7 @@
       <SortList
         plan={sort.plan}
         registered={sort.registered}
+        missing={sort.missing}
         loading={sort.loading}
         error={sort.planError}
         onRefresh={() => void sort.refresh()}
@@ -1020,7 +1030,11 @@
 />
 
 {#if sort.result}
-  <SortResultDialog report={sort.result} onClose={sort.dismissResult} />
+  <SortResultDialog
+    report={sort.result}
+    onOpenRoot={() => void sort.openRoot()}
+    onClose={sort.dismissResult}
+  />
 {/if}
 
 {#if convert.confirming !== null}

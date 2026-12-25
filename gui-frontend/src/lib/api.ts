@@ -232,6 +232,11 @@ export async function runSort(): Promise<SortReport | null> {
   return invoke("run_sort");
 }
 
+/** 登録したルートを、OS のファイルマネージャーで開く */
+export async function openSortRoot(): Promise<void> {
+  return invoke("open_sort_root");
+}
+
 export async function cancelSort(): Promise<void> {
   return invoke("cancel_sort");
 }

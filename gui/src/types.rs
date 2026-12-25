@@ -45,11 +45,17 @@ pub const SORT_PROGRESS_EVENT: &str = "sort-progress";
 ///
 /// 受け箱とルートは**表示用**。webview がこの値をコマンドへ送り返す経路は無い
 /// （振り分けのコマンドはどれもパスを引数に取らない。`security.rs` のモジュールコメント）。
-/// 読み出し時に、今は無い・入れ子になったフォルダーは `None` にして返す（保存値は消さない）
+/// 読み出し時に、入れ子になったフォルダーは `None` にして返す（保存値は消さない）
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SortSettings {
     pub inbox: Option<String>,
     pub root: Option<String>,
+    /// 登録はあるが、今は見つからない（外付けドライブを外している・名前が変わった）。
+    /// 返すたびに確かめる値で、保存した値は使わない
+    #[serde(default)]
+    pub inbox_missing: bool,
+    #[serde(default)]
+    pub root_missing: bool,
     pub cutoff_hour: u8,
     pub quality: u8,
 }
@@ -60,6 +66,8 @@ impl Default for SortSettings {
         Self {
             inbox: None,
             root: None,
+            inbox_missing: false,
+            root_missing: false,
             cutoff_hour: config.cutoff_hour,
             quality: config.quality,
         }
@@ -234,6 +242,7 @@ mod contract {
             KeepReason::TrashUnavailable {
                 message: "ゴミ箱へ送れませんでした".to_string(),
             },
+            KeepReason::ChangedAfterPlan,
             KeepReason::Failed {
                 message: "書き込めませんでした".to_string(),
             },
@@ -247,6 +256,7 @@ mod contract {
                 | KeepReason::NameCollision { .. }
                 | KeepReason::OverwriteNotApproved
                 | KeepReason::TrashUnavailable { .. }
+                | KeepReason::ChangedAfterPlan
                 | KeepReason::Failed { .. } => {}
             }
         }
@@ -664,6 +674,8 @@ mod contract {
                 SortSettings {
                     inbox: Some("/home/user/LrC".to_string()),
                     root: Some("/home/user/Pictures/ILCE-7RM6".to_string()),
+                    inbox_missing: false,
+                    root_missing: false,
                     cutoff_hour: 4,
                     quality: 90,
                 },
@@ -671,10 +683,12 @@ mod contract {
             entry(
                 "sortSettingsUnregistered",
                 "SortSettings",
-                "未登録、または今は使えない登録（受け箱・ルートが null で来る）",
+                "未登録、または入れ子になった登録（受け箱・ルートが null で来る）",
                 SortSettings {
                     inbox: None,
                     root: None,
+                    inbox_missing: false,
+                    root_missing: false,
                     cutoff_hour: 0,
                     quality: 100,
                 },
@@ -692,6 +706,7 @@ mod contract {
                 SortPlan {
                     inbox: "/home/user/LrC".into(),
                     root: "/home/user/Pictures/ILCE-7RM6".into(),
+                    orphan_jpegs: vec!["20261123-DSC05530.jpg".to_string()],
                     items: {
                         let mut items = vec![
                             SortItem::fixture(
@@ -742,6 +757,7 @@ mod contract {
                         warnings: Vec::new(),
                     }],
                     not_started: vec!["20261124-DSC05538.jxl".to_string()],
+                    orphan_jpegs: vec!["20261123-DSC05530.jpg".to_string()],
                     warnings: vec!["受け箱を同期できませんでした".to_string()],
                 },
             ),

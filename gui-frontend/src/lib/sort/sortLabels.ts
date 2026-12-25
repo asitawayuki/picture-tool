@@ -1,4 +1,4 @@
-import type { KeepReason, SortPlan } from "../types";
+import type { KeepReason, MovedPhoto, SortPlan } from "../types";
 
 /**
  * 受け箱に残す理由の文言（一覧の「状態」と結果ダイアログで使う）。
@@ -22,6 +22,8 @@ export function keepReasonLabel(reason: KeepReason): string {
       return "上書きを承認していない";
     case "trash_unavailable":
       return "ゴミ箱へ送れない";
+    case "changed_after_plan":
+      return "振り分けの間に、ほかのアプリが書き直した（もう一度実行すると移せます）";
     case "failed":
       return `失敗: ${reason.message}`;
   }
@@ -53,6 +55,15 @@ export function summarize(plan: SortPlan): SortSummary {
     }
   }
   return { photos, folders: folders.size, overwrites, kept };
+}
+
+/** 移った写真の、日付フォルダーごとの枚数（日付の順） */
+export function countByFolder(moved: MovedPhoto[]): { folder: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const { folder } of moved) counts.set(folder, (counts.get(folder) ?? 0) + 1);
+  return [...counts]
+    .map(([folder, count]) => ({ folder, count }))
+    .sort((a, b) => (a.folder < b.folder ? -1 : 1));
 }
 
 export interface ListSummary {

@@ -463,6 +463,7 @@ export async function installTauriStub(page: Page, options: StubOptions = {}) {
           return sortReport;
         },
         cancel_sort: () => null,
+        open_sort_root: () => null,
         // 生成の回数を残す。「同じ警告が二度出ない」の検査は、二度目の生成が
         // 実際に起きたことを前提条件として見ないと、生成されていないだけで成立する
         render_exif_frame_preview: (a) => {
