@@ -102,30 +102,72 @@ fn starts_with_container_signature(r: &mut impl Read) -> io::Result<bool> {
     Ok(head == CONTAINER_SIGNATURE)
 }
 
-/// コンテナの箱が最後まで揃っているか。どの箱も長さがファイルに収まり、ちょうどファイル末尾で
-/// 終わる（または最後の箱の長さが 0 で、末尾までを指す）なら `true`。
-/// 素のコードストリームは途中で切れても見分けられないので `true`。
-/// 最後の箱が長さ 0 のコンテナも、途中で切れたかどうかは見分けられない（ISOBMFF として正当な形）
-pub(super) fn container_is_complete(mut r: impl Read + Seek) -> Result<bool> {
+/// 画素を読まずに分かる、途中で切れていないかの判定（[`completeness`]）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Completeness {
+    Complete,
+    Truncated,
+    /// 箱の長さからは分からない。素のコードストリームと、絵の箱の長さが 0（ファイル末尾まで）の形。
+    /// どちらも正当な形なので、確かめるにはデコードする
+    Unknown,
+}
+
+/// 途中で切れていないかを、箱の見出しだけで判定する。揃っているのは、どの箱も長さがファイルに収まり、
+/// 絵の箱（`jxlc` / `jxlp`）があり、最後の `jxlp` に最終の印があるとき。
+/// 箱の境目で切れたファイルは、長さだけを見ると揃って見える
+pub(super) fn completeness(mut r: impl Read + Seek) -> Result<Completeness> {
     if !starts_with_container_signature(&mut r)? {
-        return Ok(true);
+        return Ok(Completeness::Unknown);
     }
+    // 絵の最後の部分まで見たか
+    let mut ended = false;
+    let done = |ended| {
+        if ended {
+            Completeness::Complete
+        } else {
+            Completeness::Truncated
+        }
+    };
     let file_len = r.seek(SeekFrom::End(0))?;
     r.seek(SeekFrom::Start(CONTAINER_SIGNATURE.len() as u64))?;
     loop {
         // ヘッダの途中で切れていれば不完全
         let Ok(header) = isobmff::read_header(&mut r) else {
-            return Ok(false);
+            return Ok(Completeness::Truncated);
         };
         let Some(header) = header else {
-            return Ok(true);
+            return Ok(done(ended));
         };
-        let Some(len) = header.body_len else {
-            return Ok(true);
-        };
-        let end = r.stream_position()?.saturating_add(len);
+        let start = r.stream_position()?;
+        let end = header
+            .body_len
+            .map_or(file_len, |len| start.saturating_add(len));
         if end > file_len {
-            return Ok(false);
+            return Ok(Completeness::Truncated);
+        }
+        let is_codestream = match &header.kind {
+            b"jxlc" => {
+                ended = true;
+                true
+            }
+            b"jxlp" => {
+                // 先頭 4 バイトは通し番号。最上位ビットが、これが最後だという印
+                let mut index = [0u8; 4];
+                if end - start < 4 {
+                    return Ok(Completeness::Truncated);
+                }
+                r.read_exact(&mut index)?;
+                ended = index[0] & 0x80 != 0;
+                true
+            }
+            _ => false,
+        };
+        if header.body_len.is_none() {
+            return Ok(if is_codestream && ended {
+                Completeness::Unknown
+            } else {
+                done(ended)
+            });
         }
         r.seek(SeekFrom::Start(end))?;
     }
@@ -150,38 +192,65 @@ pub(super) fn raw_xmp(r: impl Read + Seek) -> Result<Option<Vec<u8>>> {
     find_box(r, b"xml ")
 }
 
+/// Exif の箱があるか。大きすぎる・位置の指定が壊れているなど、[`raw_exif`] が取り出さないものも数える
+pub(super) fn has_exif(mut r: impl Read + Seek) -> Result<bool> {
+    Ok(seek_box(&mut r, b"Exif")?.is_some())
+}
+
 /// 種類が `kind` の箱（または中身が `kind` の `brob`）の中身を、[`MAX_EXIF_LEN`] の上限つきで返す。
 /// 最初に見つかった 1 つだけを見る。無ければ、上限を超えれば `None`。
 /// XMP に対する上限は [`MAX_XMP_LEN`]（同じ値）
 fn find_box(mut r: impl Read + Seek, kind: &[u8; 4]) -> Result<Option<Vec<u8>>> {
-    if !starts_with_container_signature(&mut r)? {
+    let Some(found) = seek_box(&mut r, kind)? else {
+        return Ok(None);
+    };
+    let body = r.take(found.len);
+    Ok(if found.compressed {
+        read_capped(brotli_decompressor::Decompressor::new(body, 4096))?
+    } else {
+        read_capped(body)?
+    })
+}
+
+/// 見つけた箱の、中身の長さ（最後の箱で長さが無ければ `u64::MAX`）と、`brob` か
+struct FoundBox {
+    len: u64,
+    compressed: bool,
+}
+
+/// 種類が `kind` の箱（または中身が `kind` の `brob`）を探し、中身の先頭まで進む
+fn seek_box(r: &mut (impl Read + Seek), kind: &[u8; 4]) -> Result<Option<FoundBox>> {
+    if !starts_with_container_signature(r)? {
         return Ok(None);
     }
-    while let Some(header) = isobmff::read_header(&mut r)? {
+    while let Some(header) = isobmff::read_header(r)? {
         let len = header.body_len.unwrap_or(u64::MAX);
         if &header.kind == kind {
-            return Ok(read_capped(r.by_ref().take(len))?);
+            return Ok(Some(FoundBox {
+                len,
+                compressed: false,
+            }));
         }
         if &header.kind == b"brob" {
             // 本体が種類（4 バイト）より短い brob は壊れている。種類を読むと次の箱の
             // ヘッダを食うので、読まずに丸ごと飛ばす（種類が違う brob と同じ扱い）
             let Some(len) = len.checked_sub(4) else {
-                isobmff::skip(&mut r, len)?;
+                isobmff::skip(r, len)?;
                 continue;
             };
             let mut inner_kind = [0u8; 4];
             r.read_exact(&mut inner_kind)?;
             if &inner_kind != kind {
-                isobmff::skip(&mut r, len)?;
+                isobmff::skip(r, len)?;
                 continue;
             }
-            let compressed = r.by_ref().take(len);
-            return Ok(read_capped(brotli_decompressor::Decompressor::new(
-                compressed, 4096,
-            ))?);
+            return Ok(Some(FoundBox {
+                len,
+                compressed: true,
+            }));
         }
         match header.body_len {
-            Some(len) => isobmff::skip(&mut r, len)?,
+            Some(len) => isobmff::skip(r, len)?,
             None => break,
         }
     }
@@ -390,32 +459,70 @@ mod tests {
         [CONTAINER_SIGNATURE, &boxes.concat()].concat()
     }
 
+    fn check(data: &[u8]) -> Completeness {
+        completeness(Cursor::new(data)).unwrap()
+    }
+
     #[test]
     fn a_container_is_complete_only_when_its_boxes_end_at_the_end_of_the_file() {
         let data = container(&[
             boxed(b"ftyp", b"jxl \0\0\0\0jxl "),
             boxed(b"jxlc", &[0xFF, 0x0A, 1, 2]),
         ]);
-        assert!(container_is_complete(Cursor::new(&data)).unwrap());
+        assert_eq!(check(&data), Completeness::Complete);
         // jxlc の途中で切る / 箱のヘッダの途中で切る
         for cut in [1, 3, 4, 5] {
             let truncated = &data[..data.len() - cut];
-            assert!(
-                !container_is_complete(Cursor::new(truncated)).unwrap(),
-                "cut {cut}"
-            );
+            assert_eq!(check(truncated), Completeness::Truncated, "cut {cut}");
         }
-        let header_cut = container(&[boxed(b"ftyp", b"jxl "), vec![0, 0, 0]]);
-        assert!(!container_is_complete(Cursor::new(&header_cut)).unwrap());
+        let header_cut = [&data[..], &[0, 0, 0]].concat();
+        assert_eq!(check(&header_cut), Completeness::Truncated);
+    }
+
+    /// 箱の境目で切れると、残った箱の長さはどれもファイルに収まる
+    #[test]
+    fn a_container_cut_between_boxes_is_truncated() {
+        let ftyp = boxed(b"ftyp", b"jxl ");
+        let first = boxed(b"jxlp", &[0, 0, 0, 0, 0xFF, 0x0A]);
+        let last = boxed(b"jxlp", &[0x80, 0, 0, 1, 7, 8]);
+        let exif = boxed(b"Exif", b"\0\0\0\0II*\0");
+        // 前提: 最後の部分まであれば揃っている（後ろに別の箱が続いてもよい）
+        let whole = [ftyp.clone(), first.clone(), last, exif.clone()];
+        assert_eq!(check(&container(&whole)), Completeness::Complete);
+
+        assert_eq!(
+            check(&container(&[ftyp.clone(), first])),
+            Completeness::Truncated
+        );
+        assert_eq!(
+            check(&container(&[ftyp.clone(), exif])),
+            Completeness::Truncated
+        );
+        // 通し番号の入らない jxlp
+        assert_eq!(
+            check(&container(&[ftyp, boxed(b"jxlp", &[0x80, 0])])),
+            Completeness::Truncated
+        );
     }
 
     #[test]
-    fn a_bare_codestream_and_a_to_the_end_box_cannot_be_told_apart_from_complete() {
-        assert!(container_is_complete(Cursor::new(vec![0xFF, 0x0A, 1, 2])).unwrap());
-        let to_end = container(&[
-            boxed(b"ftyp", b"jxl "),
-            [&[0, 0, 0, 0][..], b"jxlc", &[0xFF, 0x0A]].concat(),
-        ]);
-        assert!(container_is_complete(Cursor::new(to_end)).unwrap());
+    fn a_bare_codestream_and_a_to_the_end_box_need_decoding_to_tell() {
+        assert_eq!(check(&[0xFF, 0x0A, 1, 2]), Completeness::Unknown);
+        let to_end = |kind: &[u8; 4], body: &[u8]| {
+            container(&[boxed(b"ftyp", b"jxl "), [&[0; 4][..], kind, body].concat()])
+        };
+        assert_eq!(
+            check(&to_end(b"jxlc", &[0xFF, 0x0A])),
+            Completeness::Unknown
+        );
+        assert_eq!(
+            check(&to_end(b"jxlp", &[0x80, 0, 0, 0, 0xFF, 0x0A])),
+            Completeness::Unknown
+        );
+        // 最終の印の無い jxlp は、長さ 0 でも続きが欠けている
+        assert_eq!(
+            check(&to_end(b"jxlp", &[0, 0, 0, 0, 0xFF, 0x0A])),
+            Completeness::Truncated
+        );
     }
 }

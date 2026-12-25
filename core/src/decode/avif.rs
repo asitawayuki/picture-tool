@@ -1,9 +1,9 @@
 //! AVIF の、avif-parse が扱わない部分
 //!
-//! - 主画像の寸法（`ispe`）と向き（`irot` / `imir`）。avif-parse はこれらを読まない
+//! - 主画像の寸法（`ispe`）と向き（`irot` / `imir`）、色の情報（`colr`）。avif-parse はこれらを読まない
 //! - アイテムの AV1 データのシーケンスヘッダの数（av1-avif §2.1「exactly one」）と、その宣言寸法
 
-use super::isobmff;
+use super::{SourceColor, isobmff, yuv};
 use anyhow::{Context, Result, bail, ensure};
 use image::DynamicImage;
 use std::io::{Read, Seek};
@@ -13,6 +13,10 @@ pub(super) struct Layout {
     pub width: u32,
     pub height: u32,
     pub transforms: Vec<Transform>,
+    /// `colr` の ICC
+    icc: Option<Vec<u8>>,
+    /// `colr` の `nclx` の原色と伝達関数（ITU-T H.273 の番号）
+    nclx: Option<(u16, u16)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +43,34 @@ impl Layout {
             (self.height, self.width)
         } else {
             (self.width, self.height)
+        }
+    }
+
+    /// デコードした画素の色。ICC → `nclx` → AV1 のシーケンスヘッダの順で、最初にあるものを使う
+    /// （HDR かどうかは、ICC があっても後の 2 つで見る）。
+    /// 値が「未指定」なら sRGB とみなす（MIAF の既定）
+    pub(super) fn color(&self, picture: &dav1d::Picture) -> SourceColor {
+        // 予約値は sRGB と確かめられない
+        let (primaries, transfer) = self
+            .nclx
+            .or_else(|| yuv::declared_color(picture))
+            .unwrap_or((0, 0));
+        if matches!(transfer, 16 | 18) {
+            return SourceColor::Hdr;
+        }
+        let srgb = match &self.icc {
+            Some(icc) => {
+                let gray = picture.pixel_layout() == dav1d::PixelLayout::I400;
+                // グレーの画素に RGB の ICC が付くこともある
+                crate::color::shows_as_srgb(icc, false)
+                    || (gray && crate::color::shows_as_srgb(icc, true))
+            }
+            None => matches!(primaries, 1 | 2) && matches!(transfer, 13 | 2),
+        };
+        if srgb {
+            SourceColor::Srgb
+        } else {
+            SourceColor::Other
         }
     }
 
@@ -80,6 +112,7 @@ pub(super) fn read_layout(mut r: impl Read + Seek) -> Result<Layout> {
 
     let mut size = None;
     let mut transforms = Vec::new();
+    let (mut icc, mut nclx) = (None, None);
     for index in property_indices(&iprp, primary)? {
         // 番号は 1 始まり。0 は「なし」
         let Some((kind, body)) = index.checked_sub(1).and_then(|i| ipco.get(i)) else {
@@ -94,6 +127,15 @@ pub(super) fn read_layout(mut r: impl Read + Seek) -> Result<Layout> {
             }
             b"irot" => transforms.push(Transform::Rotate(field::<1>(body, 0)?[0] & 0b11)),
             b"imir" => transforms.push(Transform::Mirror(field::<1>(body, 0)?[0] & 0b1)),
+            // 色は警告に使うだけなので、欠けていても開けるままにする
+            b"colr" => match body.split_first_chunk::<4>() {
+                Some((b"prof" | b"rICC", profile)) => icc = Some(profile.to_vec()),
+                Some((b"nclx", _)) => {
+                    let value = |at| field(body, at).map(u16::from_be_bytes);
+                    nclx = value(4).and_then(|p| Ok((p, value(6)?))).ok();
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -112,6 +154,8 @@ pub(super) fn read_layout(mut r: impl Read + Seek) -> Result<Layout> {
         width,
         height,
         transforms,
+        icc,
+        nclx,
     })
 }
 

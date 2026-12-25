@@ -54,7 +54,7 @@ pub(super) fn segments(head: &[u8]) -> Result<Vec<Segment<'_>>> {
 }
 
 /// `prefix` で始まる**最初の** APP1 の位置。
-/// `has_exif_segment`・`xmp::extract`・kamadak-exif が見るのも最初の 1 つだけ
+/// `exif::parse`・`xmp::extract`・kamadak-exif が見るのも最初の 1 つだけ
 fn first_app1(segments: &[Segment], prefix: &[u8]) -> Option<usize> {
     segments
         .iter()
@@ -63,7 +63,7 @@ fn first_app1(segments: &[Segment], prefix: &[u8]) -> Option<usize> {
 
 /// 最初の Exif APP1 を kamadak-exif の厳格読みで読む。Exif APP1 が無ければ `None`。
 ///
-/// `read_from_container` は使わない ── 有無の判定が `has_exif_segment` と 2 系統に
+/// `read_from_container` は使わない ── 有無の判定が `exif::parse` と 2 系統に
 /// 分かれ、食い違えば検査 1・2 が空振りで通るため（spec「読めない場合の扱い」）
 fn read_exif(segments: &[Segment]) -> Result<Option<Exif>> {
     let Some(at) = first_app1(segments, EXIF_ID) else {
@@ -257,7 +257,7 @@ fn maker_note_moved(before: &Exif, after: &Exif) -> bool {
 
 /// 検査 3 で比べる列: 最初の Exif APP1 と最初の XMP APP1 を除いたもの。
 ///
-/// 除外を「最初の 1 つ」に限るのは、検査 1・2 と kamadak-exif・`has_exif_segment`・
+/// 除外を「最初の 1 つ」に限るのは、検査 1・2 と kamadak-exif・`exif::parse`・
 /// `xmp::extract` が見るのが最初の 1 つだけだから。2 つ目以降の消失はここで検知する
 fn others<'a>(segments: &'a [Segment<'a>]) -> Vec<&'a Segment<'a>> {
     let exif = first_app1(segments, EXIF_ID);

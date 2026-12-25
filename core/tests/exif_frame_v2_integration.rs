@@ -469,3 +469,210 @@ fn a_frame_dropped_by_the_width_limit_is_reported_in_warnings() {
         with_limit.warnings
     );
 }
+
+// =========================================================
+// 帯の中の画素
+// =========================================================
+
+/// 帯の中で、背景とはっきり違う画素の位置。帯を横長に見たとき（縦の帯は時計回りに 90 度回して
+/// 描くので、逆に戻したとき）の座標（左からの位置, 上からの位置）
+fn ink_in_band(
+    exif: &ExifInfo,
+    config: &ExifFrameConfig,
+    bg: BackgroundColor,
+    (photo_w, photo_h): (u32, u32),
+) -> (Vec<(u32, u32)>, u32) {
+    let photo = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        photo_w,
+        photo_h,
+        image::Rgb([128, 128, 128]),
+    ));
+    let layout = layout::calculate_pad_exif_layout(photo_w, photo_h, config);
+    assert!(!layout.skip_exif, "前提: 帯を描く大きさ");
+    let framed = render_exif_frame(&photo, exif, config, &bg, &default_assets()).unwrap();
+    let band = framed.image.to_rgb8();
+    let band = image::imageops::crop_imm(
+        &band,
+        layout.exif_area_x,
+        layout.exif_area_y,
+        layout.exif_area_width,
+        layout.exif_area_height,
+    )
+    .to_image();
+    let band = if layout.is_rotated {
+        image::imageops::rotate270(&band)
+    } else {
+        band
+    };
+    let bg = i32::from(bg.to_rgba()[0]);
+    // 2 段目の文字色（白背景で #888、黒背景で #aaa）と背景の差は 119 以上。字の縁は薄くなるので、その半分ほどから数える
+    let ink = band
+        .enumerate_pixels()
+        .filter(|(_, _, p)| p.0.iter().any(|&c| (i32::from(c) - bg).abs() > 50))
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    (ink, band.height())
+}
+
+/// `keep` の項目だけを出す設定
+fn only(keep: impl Fn(&mut DisplayItems), position: ExifPosition) -> ExifFrameConfig {
+    let mut items = DisplayItems {
+        maker_logo: false,
+        lens_brand_logo: false,
+        camera_model: false,
+        lens_model: false,
+        focal_length: false,
+        f_number: false,
+        shutter_speed: false,
+        iso: false,
+        date_taken: false,
+        custom_text: false,
+    };
+    keep(&mut items);
+    ExifFrameConfig {
+        position,
+        items,
+        custom_text: "photo by me".to_string(),
+        ..Default::default()
+    }
+}
+
+const POSITIONS_AND_PHOTOS: [(ExifPosition, (u32, u32)); 4] = [
+    (ExifPosition::Bottom, (1500, 1000)),
+    (ExifPosition::Top, (1500, 1000)),
+    (ExifPosition::Right, (1000, 1500)),
+    (ExifPosition::Left, (1000, 1500)),
+];
+
+/// 白黒どちらの背景でも、どの向きの帯でも、2 段の文字が読める。1 段目が上、2 段目が下
+#[test]
+fn both_lines_of_text_are_legible_on_either_background() {
+    let exif = default_exif();
+    for (position, photo) in POSITIONS_AND_PHOTOS {
+        for bg in [BackgroundColor::White, BackgroundColor::Black] {
+            let ctx = format!("{position:?} {bg:?}");
+            let config = only(
+                |items| {
+                    items.camera_model = true;
+                    items.iso = true;
+                },
+                position,
+            );
+            let (ink, thickness) = ink_in_band(&exif, &config, bg, photo);
+            let upper = ink.iter().filter(|(_, y)| *y < thickness / 2).count();
+            let lower = ink.len() - upper;
+            // カメラ名は 8 文字、ISO は 7 文字。どちらも薄い線だけでなく字の画素がある
+            assert!(upper > 100, "{ctx}: 1 段目が読めない（{upper} 画素）");
+            assert!(lower > 100, "{ctx}: 2 段目が読めない（{lower} 画素）");
+        }
+    }
+}
+
+/// どの項目も、入れると帯に出て、切ると出ない
+#[test]
+fn every_display_item_is_drawn_only_when_it_is_on() {
+    let exif = ExifInfo {
+        date_taken: Some("2026-12-25 10:00:00".to_string()),
+        ..default_exif()
+    };
+    let size = (1500, 1000);
+    let bg = BackgroundColor::White;
+    let (none, _) = ink_in_band(&exif, &only(|_| {}, ExifPosition::Bottom), bg, size);
+    assert_eq!(none, [], "全部切れば何も描かない");
+
+    type TurnOn = fn(&mut DisplayItems);
+    let items: [(&str, TurnOn); 10] = [
+        ("maker_logo", |i| i.maker_logo = true),
+        ("lens_brand_logo", |i| i.lens_brand_logo = true),
+        ("camera_model", |i| i.camera_model = true),
+        ("lens_model", |i| i.lens_model = true),
+        ("focal_length", |i| i.focal_length = true),
+        ("f_number", |i| i.f_number = true),
+        ("shutter_speed", |i| i.shutter_speed = true),
+        ("iso", |i| i.iso = true),
+        ("date_taken", |i| i.date_taken = true),
+        ("custom_text", |i| i.custom_text = true),
+    ];
+    let mut seen: Vec<(&str, Vec<(u32, u32)>)> = Vec::new();
+    for (name, turn_on) in items {
+        let (ink, _) = ink_in_band(&exif, &only(turn_on, ExifPosition::Bottom), bg, size);
+        assert!(!ink.is_empty(), "{name}: 何も描かれない");
+        for (other, drawn) in &seen {
+            assert_ne!(drawn, &ink, "{name} と {other} が同じ絵になった");
+        }
+        seen.push((name, ink));
+    }
+}
+
+/// メーカーロゴは帯の始まり、レンズのロゴは終わりに置く。縦の帯は時計回りに回すので、上から下へ読む
+#[test]
+fn logos_sit_at_the_ends_of_the_band_in_every_orientation() {
+    for (position, photo) in POSITIONS_AND_PHOTOS {
+        let xs = |keep: fn(&mut DisplayItems)| {
+            let (ink, _) = ink_in_band(
+                &default_exif(),
+                &only(keep, position),
+                BackgroundColor::White,
+                photo,
+            );
+            assert!(!ink.is_empty(), "{position:?}");
+            let xs = ink.into_iter().map(|(x, _)| x);
+            (xs.clone().min().unwrap(), xs.max().unwrap())
+        };
+        let (maker_start, maker_end) = xs(|i| i.maker_logo = true);
+        let (lens_start, lens_end) = xs(|i| i.lens_brand_logo = true);
+        assert!(maker_start < 40, "{position:?}: {maker_start}");
+        assert!(maker_end < lens_start, "{position:?}");
+        assert!(lens_end > 1000, "{position:?}: {lens_end}");
+    }
+}
+
+/// レンズのロゴは 2 段目の文字の 1.2 倍の高さいっぱいに描く（画像の余白で縮まない）。
+/// 黒い背景では字も読める
+#[test]
+fn the_g_master_logo_fills_its_height_and_is_legible_on_black() {
+    for bg in [BackgroundColor::White, BackgroundColor::Black] {
+        let config = only(|i| i.lens_brand_logo = true, ExifPosition::Bottom);
+        let (ink, _) = ink_in_band(&default_exif(), &config, bg, (1500, 1000));
+        let span = |of: fn(&(u32, u32)) -> u32| {
+            let values = ink.iter().map(of);
+            values.clone().max().unwrap() - values.min().unwrap() + 1
+        };
+        // 短辺 1000 の 1.8% の 1.2 倍 = 21px。横は 167:47
+        let (width, height) = (span(|p| p.0), span(|p| p.1));
+        assert!((19..=21).contains(&height), "{bg:?}: 高さ {height}");
+        assert!(
+            (70..=75).contains(&width),
+            "{bg:?}: 幅 {width}（字まで見える）"
+        );
+    }
+}
+
+/// 文字の設定を大きくすると、出力の字も大きくなる（帯の太さで頭打ちにならない）
+#[test]
+fn larger_font_settings_draw_larger_text() {
+    let text_height = |primary_size: f32, secondary_size: f32, keep: fn(&mut DisplayItems)| {
+        let mut config = only(keep, ExifPosition::Bottom);
+        config.font.primary_size = primary_size;
+        config.font.secondary_size = secondary_size;
+        let (ink, _) = ink_in_band(
+            &default_exif(),
+            &config,
+            BackgroundColor::White,
+            (1500, 1000),
+        );
+        let ys = ink.iter().map(|p| p.1);
+        ys.clone().max().unwrap() - ys.min().unwrap() + 1
+    };
+    let primary =
+        [0.015, 0.025, 0.035, 0.05].map(|s| text_height(s, 0.018, |i| i.camera_model = true));
+    let secondary = [0.01, 0.018, 0.025, 0.035].map(|s| text_height(0.025, s, |i| i.iso = true));
+    for heights in [primary, secondary] {
+        assert!(heights.is_sorted_by(|a, b| a < b), "{heights:?}");
+        let ratio = f64::from(heights[3]) / f64::from(heights[1]);
+        assert!(
+            (1.75..=2.15).contains(&ratio),
+            "既定のほぼ 2 倍になる: {heights:?}"
+        );
+    }
+}

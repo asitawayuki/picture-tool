@@ -17,7 +17,8 @@ pub struct ProcessingState {
     pub cancel_flag: Arc<AtomicBool>,
     pub preview_source: PreviewSourceCache,
     /// **変換の出力先**として、ネイティブダイアログで選ばれたフォルダー
-    /// （`pick_output_folder`）。起動時は空＝どこにも書けない状態から始まる。
+    /// （`pick_output_folder`）。起動時は空で、前にダイアログで選ばれて Rust 側が保存した
+    /// 1 つだけを `load_convert_settings` が戻す
     pub writable_roots: WritableRoots,
     /// **メタデータ編集**として、ネイティブダイアログで承認されたフォルダー
     /// （`grant_metadata_editing`）。
@@ -40,6 +41,8 @@ pub struct ProcessingState {
     /// 振り分けの取り消し。変換の `cancel_flag` とは**分けてある** ── `process_images` は
     /// 開始時に `cancel_flag` を戻すので、共有すると互いの取り消しが消えたり伝わったりする
     pub sort_cancel: Arc<AtomicBool>,
+    /// 直前の変換の出力先。`open_output_folder` はここだけを開く
+    pub last_output: Mutex<Option<PathBuf>>,
 }
 
 impl ProcessingState {
@@ -53,6 +56,7 @@ impl ProcessingState {
             close_prompt_open: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             sort_cancel: Arc::new(AtomicBool::new(false)),
+            last_output: Mutex::new(None),
         }
     }
 }

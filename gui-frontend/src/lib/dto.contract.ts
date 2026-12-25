@@ -24,6 +24,7 @@
 
 import type {
   ColorSchemePayload,
+  ConvertSettings,
   EditableMetadata,
   ExifFrameConfig,
   ExifInfo,
@@ -89,7 +90,10 @@ export const processResultCompressed: ProcessResult = {
   final_quality: 72,
   final_size_mb: 1.5,
   input_path: "/in/photo.jpg",
+  original_deleted: false,
   output_path: "/out/photo.jpg",
+  paired_jpeg: null,
+  renamed: false,
   size_limit_exceeded: false,
   warnings: ["EXIF を読めませんでした"],
 };
@@ -99,7 +103,10 @@ export const processResultOverLimit: ProcessResult = {
   final_quality: null,
   final_size_mb: 12.0,
   input_path: "/in/huge.jpg",
+  original_deleted: false,
   output_path: "/out/huge.jpg",
+  paired_jpeg: "jpeg/huge.jpg",
+  renamed: true,
   size_limit_exceeded: true,
   warnings: [],
 };
@@ -123,7 +130,10 @@ export const processBatchResponse: ProcessBatchResponse = {
       final_quality: 90,
       final_size_mb: 1.5,
       input_path: "/in/photo.jpg",
+      original_deleted: true,
       output_path: "/out/photo.jpg",
+      paired_jpeg: null,
+      renamed: false,
       size_limit_exceeded: false,
       warnings: [],
     },
@@ -286,20 +296,52 @@ export const backgroundColors: ProcessingConfig["bg_color"][] = ["white", "black
 /** Exif フレームの配置位置の綴り */
 export const exifPositions: ExifPosition[] = ["auto", "bottom", "top", "right", "left"];
 
+/** 前回の変換の設定（load_convert_settings の戻り値） */
+export const convertSettings: ConvertSettings = {
+  options: {
+    bg_color: "black",
+    exif_frame: true,
+    max_size_mb: 4,
+    max_width: 2000,
+    mode: "pad",
+    preset: "film",
+    quality: 80,
+  },
+  output_folder: "/home/user/Pictures/out",
+};
+
+/** まだ何も保存していないとき（出力先と出力幅の上限は null で来る） */
+export const convertSettingsDefault: ConvertSettings = {
+  options: {
+    bg_color: "white",
+    exif_frame: false,
+    max_size_mb: 8,
+    max_width: null,
+    mode: "crop",
+    preset: "default",
+    quality: 90,
+  },
+  output_folder: null,
+};
+
 /** 振り分けの登録（load_sort_settings などの戻り値） */
 export const sortSettings: SortSettings = {
   cutoff_hour: 4,
   inbox: "/home/user/LrC",
+  inbox_missing: false,
   quality: 90,
   root: "/home/user/Pictures/ILCE-7RM6",
+  root_missing: false,
 };
 
-/** 未登録、または今は使えない登録（受け箱・ルートが null で来る） */
+/** 未登録、または入れ子になった登録（受け箱・ルートが null で来る） */
 export const sortSettingsUnregistered: SortSettings = {
   cutoff_hour: 0,
   inbox: null,
+  inbox_missing: false,
   quality: 100,
   root: null,
+  root_missing: false,
 };
 
 /** pick_sort_folder の target の綴り */
@@ -316,8 +358,10 @@ export const sortPlan: SortPlan = {
         kind: "move",
         overwrite: false,
       },
+      drops_metadata: false,
       jxl_name: "20261123-DSC05534.jxl",
       paired_jpeg_name: "20261123-DSC05534.jpg",
+      stale_pair: false,
       taken_at: "2026-11-23 23:41:00",
     },
     {
@@ -327,8 +371,10 @@ export const sortPlan: SortPlan = {
         kind: "move",
         overwrite: true,
       },
+      drops_metadata: false,
       jxl_name: "20261124-DSC05536.jxl",
       paired_jpeg_name: null,
+      stale_pair: false,
       taken_at: "2026-11-24 09:30:00",
     },
     {
@@ -338,8 +384,10 @@ export const sortPlan: SortPlan = {
           kind: "no_capture_date",
         },
       },
+      drops_metadata: false,
       jxl_name: "kept.jxl",
       paired_jpeg_name: null,
+      stale_pair: false,
       taken_at: null,
     },
     {
@@ -350,8 +398,10 @@ export const sortPlan: SortPlan = {
           message: "Failed to read Exif",
         },
       },
+      drops_metadata: false,
       jxl_name: "kept.jxl",
       paired_jpeg_name: null,
+      stale_pair: false,
       taken_at: null,
     },
     {
@@ -362,8 +412,10 @@ export const sortPlan: SortPlan = {
           kind: "ambiguous_pair",
         },
       },
+      drops_metadata: false,
       jxl_name: "kept.jxl",
       paired_jpeg_name: null,
+      stale_pair: false,
       taken_at: null,
     },
     {
@@ -373,8 +425,10 @@ export const sortPlan: SortPlan = {
           kind: "hdr_without_pair",
         },
       },
+      drops_metadata: false,
       jxl_name: "kept.jxl",
       paired_jpeg_name: null,
+      stale_pair: false,
       taken_at: null,
     },
     {
@@ -385,8 +439,10 @@ export const sortPlan: SortPlan = {
           others: ["A.jxl"],
         },
       },
+      drops_metadata: false,
       jxl_name: "kept.jxl",
       paired_jpeg_name: null,
+      stale_pair: false,
       taken_at: null,
     },
     {
@@ -396,8 +452,10 @@ export const sortPlan: SortPlan = {
           kind: "overwrite_not_approved",
         },
       },
+      drops_metadata: false,
       jxl_name: "kept.jxl",
       paired_jpeg_name: null,
+      stale_pair: false,
       taken_at: null,
     },
     {
@@ -408,8 +466,23 @@ export const sortPlan: SortPlan = {
           message: "ゴミ箱へ送れませんでした",
         },
       },
+      drops_metadata: false,
       jxl_name: "kept.jxl",
       paired_jpeg_name: null,
+      stale_pair: false,
+      taken_at: null,
+    },
+    {
+      action: {
+        kind: "keep",
+        reason: {
+          kind: "changed_after_plan",
+        },
+      },
+      drops_metadata: false,
+      jxl_name: "kept.jxl",
+      paired_jpeg_name: null,
+      stale_pair: false,
       taken_at: null,
     },
     {
@@ -420,11 +493,14 @@ export const sortPlan: SortPlan = {
           message: "書き込めませんでした",
         },
       },
+      drops_metadata: false,
       jxl_name: "kept.jxl",
       paired_jpeg_name: null,
+      stale_pair: false,
       taken_at: null,
     },
   ],
+  orphan_jpegs: ["20261123-DSC05530.jpg"],
   root: "/home/user/Pictures/ILCE-7RM6",
 };
 
@@ -450,6 +526,7 @@ export const sortReport: SortReport = {
     },
   ],
   not_started: ["20261124-DSC05538.jxl"],
+  orphan_jpegs: ["20261123-DSC05530.jpg"],
   warnings: ["受け箱を同期できませんでした"],
 };
 
@@ -458,6 +535,7 @@ export const sortReportEmpty: SortReport = {
   kept: [],
   moved: [],
   not_started: [],
+  orphan_jpegs: [],
   warnings: [],
 };
 

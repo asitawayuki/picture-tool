@@ -1,18 +1,24 @@
-//! 受け箱の列挙と、写真ごとの行き先・状態の判定（画素は読まない）
+//! 受け箱の列挙と、写真ごとの行き先・状態の判定（画素は読まない）。
+//! 上書きになる写真だけは、古い版と新しい版の★・タイトル・コメントも読む
 
 use super::date::{self, CaptureTime};
 use super::{JpegSource, KeepReason, SortAction, SortConfig, SortItem};
-use crate::decode::{self, Format};
+use crate::decode::{self, Format, jxl::Completeness};
+use crate::{FileStamp, metadata, output_exif};
 use anyhow::{Context, Result, anyhow};
 use exif::{In, Tag, Value};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+/// 対の JPEG の書き出しがこれを超えて古ければ（秒）、前の書き出しの残りを疑って知らせる。同じ回の書き出しでも、
+/// JPEG と JPEG XL を続けて別々に書き出すと数十分は離れる
+const STALE_PAIR: i64 = 60 * 60;
+
 /// JPEG のサブフォルダー名と、配布用 JPEG の拡張子（行き先の名前は常にこれ）
-pub(super) const JPEG_DIR: &str = "jpeg";
+pub(crate) const JPEG_DIR: &str = "jpeg";
 pub(super) const JPEG_EXT: &str = "jpg";
 
 struct Entry {
@@ -20,25 +26,51 @@ struct Entry {
     path: PathBuf,
 }
 
-/// 名前の昇順。小文字で比べ、同じなら元の名前（`gui` の `sort_entries` と同じ規則）
+/// 名前の昇順（写真の一覧と同じ規則）
 fn by_name(a: &Entry, b: &Entry) -> Ordering {
-    a.name
-        .to_lowercase()
-        .cmp(&b.name.to_lowercase())
-        .then_with(|| a.name.cmp(&b.name))
+    crate::compare_names(&a.name, &b.name)
 }
 
-/// 行き先のフォルダーにある名前（小文字）。フォルダーが無ければ空
-type NameSet = HashSet<String>;
+/// 行き先のフォルダーにあるもの（小文字の名前から、その名前のパス全部）。フォルダーが無ければ空
+type Listing = HashMap<String, Vec<PathBuf>>;
 
-fn list_names(dir: &Path) -> Result<NameSet> {
+fn list_names(dir: &Path) -> Result<Listing> {
     let read = match fs::read_dir(dir) {
         Ok(read) => read,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(NameSet::new()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Listing::new()),
         Err(e) => return Err(e).with_context(|| format!("Failed to read {}", dir.display())),
     };
-    read.map(|e| Ok(e?.file_name().to_string_lossy().to_lowercase()))
-        .collect()
+    let mut listing = Listing::new();
+    for entry in read {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        listing.entry(name).or_default().push(entry.path());
+    }
+    Ok(listing)
+}
+
+/// `old` のどれかにだけ付いている★・タイトル・コメントがあるか。値が違うだけなら数えない
+/// （書き出し直した側の値が新しい）。読めないファイルは判定できないので数えない
+fn drops_metadata(old: &[PathBuf], new: &Path) -> bool {
+    let read = |path: &Path| {
+        metadata::read_metadata_fast(path)
+            .ok()
+            .map(|read| read.metadata.normalized())
+    };
+    if old.is_empty() {
+        return false;
+    }
+    let Some(new) = read(new) else {
+        return false;
+    };
+    old.iter().filter_map(|path| read(path)).any(|old| {
+        // JPEG の Exif `ImageDescription` はタイトルとして読むが、LrC などはキャプションの写しを入れる。
+        // コメントと同じ値のタイトルは、コメントのほうだけで見る
+        let title = old.title.is_some() && old.title != old.comment;
+        (title && new.title.is_none())
+            || (old.comment.is_some() && new.comment.is_none())
+            || (old.rating.is_some() && new.rating.is_none())
+    })
 }
 
 /// 小文字の stem から、その名前の JPEG（名前順）
@@ -56,6 +88,9 @@ fn list_inbox(inbox: &Path) -> Result<(Vec<Entry>, JpegsByStem)> {
             continue;
         }
         let path = entry.path();
+        if crate::is_hidden_name(&path) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         let ext = path
             .extension()
@@ -88,6 +123,41 @@ fn jpeg_ends_with_eoi(path: &Path) -> Result<bool> {
     let mut tail = [0u8; 2];
     file.read_exact(&mut tail)?;
     Ok(tail == [0xFF, 0xD9])
+}
+
+/// 書き出した日時（Exif の `DateTime`）と、その機体の時差（`OffsetTime`）
+type ExportTime = (CaptureTime, Option<i64>);
+
+/// 写真の中の、書き出した日時。無い・読めないときは `None`
+///
+/// 更新日時は使わない。★を保存すると JPEG XL の更新日時だけが新しくなり、正しい対まで古く見える
+fn export_time(path: &Path) -> Option<ExportTime> {
+    let format = decode::sniff(path).ok()?;
+    let exif = output_exif::load(path, format).ok()??;
+    let text = |tag| match &exif.get_field(tag, In::PRIMARY)?.value {
+        Value::Ascii(values) => Some(String::from_utf8_lossy(values.first()?).into_owned()),
+        _ => None,
+    };
+    let time = date::parse_exif_datetime(&text(Tag::DateTime)?)?;
+    let offset = text(Tag::OffsetTime).and_then(|t| date::parse_exif_offset(&t));
+    Some((time, offset))
+}
+
+/// 対の JPEG の書き出しが、JPEG XL より [`STALE_PAIR`] を超えて前か。比べられないときは `false`
+fn is_stale_pair(jxl: &Path, jpeg: &Path) -> bool {
+    let (Some((jxl, jxl_offset)), Some((jpeg, jpeg_offset))) =
+        (export_time(jxl), export_time(jpeg))
+    else {
+        return false;
+    };
+    let offsets = match (jxl_offset, jpeg_offset) {
+        (Some(jxl), Some(jpeg)) => jxl - jpeg,
+        (None, None) => 0,
+        // 片方だけでは、同じ時計で比べられない
+        _ => return false,
+    };
+    // 現地時刻から時差を引くと UTC になる
+    jxl.seconds() - jpeg.seconds() - offsets > STALE_PAIR
 }
 
 /// `DateTimeOriginal`（`In::PRIMARY` の ASCII）。無い・読めない値は `None`
@@ -123,12 +193,15 @@ fn judge(
     shared: bool,
     cutoff_hour: u8,
     taken_at: &mut Option<String>,
+    needs_decode_check: &mut bool,
 ) -> Result<Verdict> {
     if decode::sniff(&entry.path)? != Format::Jxl {
         return Err(anyhow!("Not a JPEG XL file"));
     }
-    if !decode::jxl_container_is_complete(&entry.path)? {
-        return Err(anyhow!("JPEG XL file is truncated"));
+    match decode::jxl_completeness(&entry.path)? {
+        Completeness::Complete => {}
+        Completeness::Truncated => return Err(anyhow!("JPEG XL file is truncated")),
+        Completeness::Unknown => *needs_decode_check = true,
     }
     if pair.len() > 1 || (shared && !pair.is_empty()) {
         let candidates = pair.iter().map(|p| p.name.clone()).collect();
@@ -154,7 +227,12 @@ fn judge(
     Ok(Verdict::Move(date::folder_name(&time, cutoff_hour), source))
 }
 
-pub(super) fn build_items(inbox: &Path, root: &Path, config: &SortConfig) -> Result<Vec<SortItem>> {
+/// 写真ごとの項目と、対になる JPEG XL の無い JPEG の名前
+pub(super) fn build_items(
+    inbox: &Path,
+    root: &Path,
+    config: &SortConfig,
+) -> Result<(Vec<SortItem>, Vec<String>)> {
     let (jxls, jpegs) = list_inbox(inbox)?;
     let stem_of = |e: &Entry| {
         e.path
@@ -163,14 +241,14 @@ pub(super) fn build_items(inbox: &Path, root: &Path, config: &SortConfig) -> Res
             .unwrap_or_default()
     };
 
-    // 行き先ごとの既存の名前。同じフォルダーは 1 回だけ読む
-    let mut listings: HashMap<PathBuf, Result<NameSet, String>> = HashMap::new();
-    let mut has_name = |dir: PathBuf, name: &str| -> Result<bool, String> {
+    // 行き先ごとの既存のファイル。同じフォルダーは 1 回だけ読む
+    let mut listings: HashMap<PathBuf, Result<Listing, String>> = HashMap::new();
+    let mut existing = |dir: PathBuf, name: &str| -> Result<Vec<PathBuf>, String> {
         listings
             .entry(dir)
             .or_insert_with_key(|dir| list_names(dir).map_err(|e| format!("{e:#}")))
             .as_ref()
-            .map(|names| names.contains(name))
+            .map(|listing| listing.get(name).cloned().unwrap_or_default())
             .map_err(Clone::clone)
     };
 
@@ -191,8 +269,21 @@ pub(super) fn build_items(inbox: &Path, root: &Path, config: &SortConfig) -> Res
         let pair = jpegs.get(&stem).map(Vec::as_slice).unwrap_or(&[]);
         let shared = jxls_per_stem[&stem] > 1;
         let paired = (pair.len() == 1 && !shared).then(|| &pair[0]);
+        // 中身を読む前に取る。読んだ後だと、間に書き直されたものを「計画どおり」と見てしまう
+        let jxl_stamp = FileStamp::read(&entry.path).ok();
+        let paired_jpeg_stamp = paired.and_then(|p| FileStamp::read(&p.path).ok());
+        let stale_pair = paired.is_some_and(|p| is_stale_pair(&entry.path, &p.path));
         let mut taken_at = None;
-        let verdict = judge(entry, pair, shared, config.cutoff_hour, &mut taken_at);
+        let mut needs_decode_check = false;
+        let mut drops = false;
+        let verdict = judge(
+            entry,
+            pair,
+            shared,
+            config.cutoff_hour,
+            &mut taken_at,
+            &mut needs_decode_check,
+        );
         let action = match verdict {
             Err(e) => SortAction::Keep {
                 reason: KeepReason::Unreadable {
@@ -211,13 +302,19 @@ pub(super) fn build_items(inbox: &Path, root: &Path, config: &SortConfig) -> Res
                         .to_string_lossy()
                         .to_lowercase()
                 );
-                let in_jpeg = has_name(day.join(JPEG_DIR), &jpeg_name);
-                match (has_name(day, &entry.name.to_lowercase()), in_jpeg) {
-                    (Ok(in_day), Ok(in_jpeg)) => SortAction::Move {
-                        folder,
-                        jpeg,
-                        overwrite: in_day || in_jpeg,
-                    },
+                let old_jpegs = existing(day.join(JPEG_DIR), &jpeg_name);
+                match (existing(day, &entry.name.to_lowercase()), old_jpegs) {
+                    (Ok(old_jxls), Ok(old_jpegs)) => {
+                        // JPEG を作る写真では、新しい JPEG の情報は JPEG XL から来る
+                        let new_jpeg = paired.map_or(&entry.path, |p| &p.path);
+                        drops = drops_metadata(&old_jxls, &entry.path)
+                            || drops_metadata(&old_jpegs, new_jpeg);
+                        SortAction::Move {
+                            folder,
+                            jpeg,
+                            overwrite: !old_jxls.is_empty() || !old_jpegs.is_empty(),
+                        }
+                    }
                     (Err(message), _) | (_, Err(message)) => SortAction::Keep {
                         reason: KeepReason::Unreadable { message },
                     },
@@ -233,9 +330,14 @@ pub(super) fn build_items(inbox: &Path, root: &Path, config: &SortConfig) -> Res
                 jxl_name: entry.name.clone(),
                 paired_jpeg_name: paired.map(|p| p.name.clone()),
                 taken_at,
+                stale_pair: stale_pair && destination.is_some(),
+                drops_metadata: drops,
                 action,
                 jxl_path: entry.path.clone(),
                 paired_jpeg_path: paired.map(|p| p.path.clone()),
+                jxl_stamp,
+                paired_jpeg_stamp,
+                needs_decode_check,
             },
             destination,
         });
@@ -258,13 +360,23 @@ pub(super) fn build_items(inbox: &Path, root: &Path, config: &SortConfig) -> Res
                 .filter(|&&j| j != i)
                 .map(|&j| rows[j].item.jxl_name.clone())
                 .collect();
-            rows[i].item.action = SortAction::Keep {
+            let item = &mut rows[i].item;
+            item.action = SortAction::Keep {
                 reason: KeepReason::NameCollision { others },
             };
+            item.stale_pair = false;
+            item.drops_metadata = false;
         }
     }
+    let mut orphans: Vec<&Entry> = jpegs
+        .iter()
+        .filter(|(stem, _)| !jxls_per_stem.contains_key(*stem))
+        .flat_map(|(_, list)| list)
+        .collect();
+    orphans.sort_by(|a, b| by_name(a, b));
+    let orphans = orphans.into_iter().map(|e| e.name.clone()).collect();
     // 受け箱の列挙順（`by_name`）のまま返す
-    Ok(rows.into_iter().map(|r| r.item).collect())
+    Ok((rows.into_iter().map(|r| r.item).collect(), orphans))
 }
 
 #[cfg(test)]
@@ -421,6 +533,18 @@ mod tests {
         let z = item(&d, &p, "z.jxl");
         assert_eq!(z.action, mv("261123", JpegSource::Paired, false));
         assert_eq!(z.paired_jpeg_name.as_deref(), Some("z.jpg"));
+    }
+
+    /// Mac が外付けに作る付属ファイルは、写真としても対の JPEG としても数えない
+    #[test]
+    fn names_starting_with_a_dot_are_not_listed() {
+        let d = dirs();
+        write(&d.inbox, "a2.jxl", &dated_jxl(DATE));
+        write(&d.inbox, "a10.jxl", &dated_jxl(DATE));
+        write(&d.inbox, "._a2.jxl", b"Mac OS X");
+        write(&d.inbox, "._a2.jpg", b"Mac OS X");
+        let names: Vec<_> = plan(&d).items.into_iter().map(|i| i.jxl_name).collect();
+        assert_eq!(names, ["a2.jxl", "a10.jxl"]);
     }
 
     #[test]
@@ -699,5 +823,215 @@ mod tests {
         let p = plan(&d);
         item(&d, &p, "a.jxl");
         assert_eq!(p.items.len(), 1);
+    }
+
+    /// 長さだけを見ると揃って見える形。対の JPEG があると、移す前に JPEG XL をデコードしない
+    #[test]
+    fn a_jxl_cut_between_boxes_stays_even_with_a_paired_jpeg() {
+        let exif = || exif_with_date(Some(DATE));
+        let (head, tail) = BASE_CODESTREAM.split_at(BASE_CODESTREAM.len() / 2);
+        let part = |index: [u8; 4], body: &[u8]| boxed(b"jxlp", &[&index[..], body].concat());
+        let first = part([0, 0, 0, 0], head);
+        let last = part([0x80, 0, 0, 1], tail);
+
+        let d = dirs();
+        for (name, boxes) in [
+            ("whole", vec![first.clone(), last]),
+            ("cut", vec![first]),
+            ("empty", vec![]),
+        ] {
+            let bytes = with_codestream_boxes(exif(), &boxes);
+            write(&d.inbox, &format!("{name}.jxl"), &bytes);
+            write(&d.inbox, &format!("{name}.jpg"), &small_jpeg());
+        }
+        let p = plan(&d);
+        // 前提: 2 つに分けただけのものは移る
+        assert_eq!(
+            item(&d, &p, "whole.jxl").action,
+            mv("261123", JpegSource::Paired, false)
+        );
+        for name in ["cut.jxl", "empty.jxl"] {
+            assert_eq!(
+                item(&d, &p, name).action,
+                keep(KeepReason::Unreadable {
+                    message: "JPEG XL file is truncated".into()
+                }),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn jpegs_without_a_jxl_are_named_in_the_plan() {
+        let d = dirs();
+        write(&d.inbox, "a.jxl", &dated_jxl(DATE));
+        write(&d.inbox, "A.JPG", &small_jpeg());
+        for name in ["x10.jpg", "x2.JPEG", "b.jpg"] {
+            write(&d.inbox, name, &small_jpeg());
+        }
+        assert_eq!(plan(&d).orphan_jpegs, ["b.jpg", "x2.JPEG", "x10.jpg"]);
+    }
+
+    /// 境界は 1 時間ちょうど（印なし）と、それを 1 秒越えたところ
+    #[test]
+    fn a_jpeg_exported_much_earlier_than_the_jxl_is_marked() {
+        let at = |time: &'static str, offset| Some((time, offset));
+        let jst = Some("+09:00");
+        let jxl = at("2026:12:01 00:30:00", jst);
+        let d = dirs();
+        let cases = [
+            ("hour", jxl, at("2026:11:30 23:30:00", jst), false),
+            ("old", jxl, at("2026:11:30 23:29:59", jst), true),
+            ("newer", jxl, at("2026:12:01 09:00:00", jst), false),
+            // 時差の違う機体。下の 2 つは、同じ時刻と、2 時間前
+            (
+                "abroad",
+                jxl,
+                at("2026:11:30 07:30:00", Some("-08:00")),
+                false,
+            ),
+            (
+                "abroad-old",
+                jxl,
+                at("2026:11:30 05:30:00", Some("-08:00")),
+                true,
+            ),
+            (
+                "no-offset",
+                at("2026:12:01 00:30:00", None),
+                at("2026:11:30 22:00:00", None),
+                true,
+            ),
+            // 比べられないものは知らせない
+            ("one-offset", jxl, at("2026:11:30 22:00:00", None), false),
+            ("no-time", jxl, None, false),
+            ("blank", jxl, at("    :  :     :  :  ", jst), false),
+        ];
+        for (stem, jxl, jpeg, _) in cases {
+            let exif =
+                |(time, offset): (&str, Option<&str>)| exif_with_export_time(DATE, time, offset);
+            write(
+                &d.inbox,
+                &format!("{stem}.jxl"),
+                &with_metadata(jxl.map(exif), None),
+            );
+            let jpeg = jpeg.map_or_else(small_jpeg, |time| small_jpeg_with_exif(&exif(time)));
+            write(&d.inbox, &format!("{stem}.jpg"), &jpeg);
+        }
+        let p = plan(&d);
+        for (stem, _, _, stale) in cases {
+            let it = item(&d, &p, &format!("{stem}.jxl"));
+            assert_eq!(it.action, mv("261123", JpegSource::Paired, false), "{stem}");
+            assert_eq!(it.stale_pair, stale, "{stem}");
+        }
+    }
+
+    /// ★・タイトル・コメントの保存は、更新日時を新しくするが、書き出しの日時は変えない
+    #[test]
+    fn saving_metadata_does_not_make_the_pair_look_stale() {
+        let exported = "2026:12:01 00:30:00";
+        let exif = exif_with_export_time(DATE, exported, Some("+09:00"));
+        let d = dirs();
+        write(&d.inbox, "a.jxl", &with_metadata(Some(exif.clone()), None));
+        write(&d.inbox, "a.jpg", &small_jpeg_with_exif(&exif));
+        for name in ["a.jxl", "a.jpg"] {
+            let path = d.inbox.join(name);
+            let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+            let before = super::export_time(&path);
+            assert!(before.is_some(), "前提: {name} に書き出しの日時がある");
+            crate::metadata::write_metadata(
+                &path,
+                &crate::metadata::EditableMetadata {
+                    title: Some("t".into()),
+                    comment: Some("c".into()),
+                    rating: Some(4),
+                },
+            )
+            .unwrap();
+            assert_ne!(
+                fs::metadata(&path).unwrap().modified().unwrap(),
+                long_ago,
+                "前提: {name} の更新日時が変わる"
+            );
+            assert_eq!(super::export_time(&path), before, "{name}");
+            if name == "a.jxl" {
+                // JPEG XL だけに★を付けた、いつもの使い方
+                assert!(!item(&d, &plan(&d), "a.jxl").stale_pair);
+            }
+        }
+    }
+
+    fn xmp(rating: Option<u8>, title: Option<&str>) -> Vec<u8> {
+        let rating = rating.map_or(String::new(), |r| format!("<xmp:Rating>{r}</xmp:Rating>"));
+        let title = title.map_or(String::new(), |t| {
+            format!(
+                "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{t}</rdf:li></rdf:Alt></dc:title>"
+            )
+        });
+        format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\
+             <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+             <rdf:Description xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+             xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">{rating}{title}\
+             </rdf:Description></rdf:RDF></x:xmpmeta>"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn an_overwrite_that_drops_the_rating_or_title_is_marked() {
+        let old_and_new = [
+            ("rating", (Some(5), None), (None, None), true),
+            ("title", (None, Some("t")), (Some(3), None), true),
+            // 両方にあって値が違うだけなら、書き出し直した側が新しい
+            ("changed", (Some(5), None), (Some(3), None), false),
+            ("plain", (None, None), (Some(3), None), false),
+        ];
+        let d = dirs();
+        let day = d.root.join("261123");
+        fs::create_dir_all(&day).unwrap();
+        let jxl = |(rating, title)| {
+            with_metadata(Some(exif_with_date(Some(DATE))), Some(&xmp(rating, title)))
+        };
+        for (stem, old, new, _) in old_and_new {
+            write(&day, &format!("{stem}.JXL"), &jxl(old));
+            write(&d.inbox, &format!("{stem}.jxl"), &jxl(new));
+        }
+        let p = plan(&d);
+        for (stem, _, _, expected) in old_and_new {
+            let it = item(&d, &p, &format!("{stem}.jxl"));
+            assert_eq!(it.action, mv("261123", JpegSource::Generate, true));
+            assert_eq!(it.drops_metadata, expected, "{stem}");
+        }
+    }
+
+    /// 配布用の JPEG にだけ★を付けていた場合。対の JPEG と比べる
+    #[test]
+    fn a_rating_only_on_the_old_jpeg_is_marked() {
+        let d = dirs();
+        let old = d.root.join("261123/jpeg");
+        fs::create_dir_all(&old).unwrap();
+        for stem in ["rated", "plain"] {
+            write(&d.inbox, &format!("{stem}.jxl"), &dated_jxl(DATE));
+            write(&d.inbox, &format!("{stem}.jpg"), &small_jpeg());
+            write(&old, &format!("{stem}.jpg"), &small_jpeg());
+        }
+        crate::metadata::write_metadata(
+            &old.join("rated.jpg"),
+            &crate::metadata::EditableMetadata {
+                rating: Some(4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let p = plan(&d);
+        assert!(item(&d, &p, "rated.jxl").drops_metadata);
+        assert!(!item(&d, &p, "plain.jxl").drops_metadata);
     }
 }

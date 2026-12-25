@@ -24,9 +24,10 @@
 //! `matrix_coefficients`・`color_range`・`stride`・`plane` だけ。** dav1d 0.11.1 の
 //! `color_primaries()`・`transfer_characteristic()`・`chroma_location()` は予約値で `unreachable!()`
 //! に落ちる。移植元はこれらを読まないので、読むと差し替え前に開けたファイルが Err になる。
+//! 色の警告のための [`declared_color`] だけは、panic を捕まえたうえで前の 2 つを読む。
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use dav1d::pixel::{MatrixCoefficients as Mc, YUVRange};
+use dav1d::pixel::{ColorPrimaries, MatrixCoefficients as Mc, TransferCharacteristic, YUVRange};
 use dav1d::{BitsPerComponent, Picture, PixelLayout, PlanarImageComponent as Component};
 use image::{DynamicImage, ImageBuffer, Luma, Pixel, Rgba};
 use std::borrow::Cow;
@@ -302,6 +303,29 @@ fn matrix(p: &Picture) -> Option<Matrix> {
         Mc::ChromaticityDerivedConstantLuminance => Matrix::ChromatCl,
         Mc::ICtCp => Matrix::ICtCp,
     })
+}
+
+/// シーケンスヘッダが宣言する原色と伝達関数（ITU-T H.273 の番号）。予約値なら `None`
+///
+/// 呼び出し側は sRGB（原色 1・伝達関数 13）・未指定（2）・PQ（16）・HLG（18）だけを見分けるので、
+/// それ以外は区別せず 0（予約）で返す
+pub(super) fn declared_color(p: &Picture) -> Option<(u16, u16)> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let primaries = match p.color_primaries() {
+            ColorPrimaries::BT709 => 1,
+            ColorPrimaries::Unspecified => 2,
+            _ => 0,
+        };
+        let transfer = match p.transfer_characteristic() {
+            TransferCharacteristic::SRGB => 13,
+            TransferCharacteristic::Unspecified => 2,
+            TransferCharacteristic::PerceptualQuantizer => 16,
+            TransferCharacteristic::HybridLogGamma => 18,
+            _ => 0,
+        };
+        (primaries, transfer)
+    }))
+    .ok()
 }
 
 /// RGB への変換の上での平面の意味

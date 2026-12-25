@@ -14,7 +14,8 @@
 //! | ディレクトリ一覧（名前のみ） | 実在するディレクトリであること |
 //! | ファイル内容の読み出し | 実体パスが対応画像の拡張子を持つこと |
 //! | フォントの読み出し | 実体がユーザーフォントディレクトリ配下の ttf/otf であること |
-//! | 書き込み（変換の出力） | ネイティブダイアログで許可したルート配下 |
+//! | 書き込み（変換の出力） | ネイティブダイアログで許可したルート配下。最後に選ばれた 1 つは Rust が保存し、次の起動で Rust が許可し直す（webview は保存するパスを渡せない） |
+//! | 出力先を開く | 直前の変換の出力先だけ。webview はパスを渡せない |
 //! | 書き込み（メタデータ編集） | 利用者がフォルダー単位で承認したルート配下の、既存の JPEG と JPEG XL のみ |
 //! | 元ファイルの削除 | 実行ごとに OS ネイティブの確認ダイアログで承認されること |
 //! | 振り分けの登録（受け箱・ルート） | Rust 側が開いたフォルダー選択ダイアログの戻り値だけ。Rust が保存し Rust が読む。webview はパスを渡せない |
@@ -259,6 +260,25 @@ pub fn writable_dir(roots: &WritableRoots, raw: &str) -> Result<PathBuf, String>
         return Err(format!("Output path is not a directory: {}", raw));
     }
     Ok(resolved)
+}
+
+/// 実体パスを、画面へ返す・保存する表記にする。
+///
+/// Windows の `canonicalize` は `\\?\C:\photos` を返すが、フォルダーツリーの行は `C:\photos` なので、
+/// そのまま返すと画面側の比較（お気に入りの星・書き込みの許可）が一致しない。
+/// **比べて表示するためだけの表記で、検証には使わない**
+pub fn display_path(path: &str) -> String {
+    let Some(rest) = path.strip_prefix(r"\\?\") else {
+        return path.to_string();
+    };
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return format!(r"\\{share}");
+    }
+    // ドライブ以外（`\\?\Volume{…}`）は、外すと別の意味になる
+    match rest.as_bytes() {
+        [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic() => rest.to_string(),
+        _ => path.to_string(),
+    }
 }
 
 fn canonicalize(raw: &str) -> Result<PathBuf, String> {
@@ -753,6 +773,20 @@ mod tests {
     }
 
     // --- 一覧の境界: 実在ディレクトリのみ ---
+
+    #[test]
+    fn display_path_matches_the_spelling_of_the_folder_tree() {
+        for (canonical, shown) in [
+            (r"\\?\C:\photos", r"C:\photos"),
+            (r"\\?\C:\", r"C:\"),
+            (r"\\?\UNC\nas\photos\2026", r"\\nas\photos\2026"),
+            (r"\\?\Volume{1234}\photos", r"\\?\Volume{1234}\photos"),
+            (r"C:\photos", r"C:\photos"),
+            ("/home/u/photos", "/home/u/photos"),
+        ] {
+            assert_eq!(display_path(canonical), shown);
+        }
+    }
 
     #[test]
     fn existing_dir_accepts_only_directories_that_exist() {

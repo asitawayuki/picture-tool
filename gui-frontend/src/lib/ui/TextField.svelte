@@ -136,6 +136,8 @@
 
 <style>
   .field {
+    /* 中の position: absolute の基準。無いとスクロールする枠の外に置かれ、フォーカスで画面全体がずれる */
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: var(--space-1);

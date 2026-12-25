@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { sortPlan } from "../dto.contract";
 import type { KeepReason, SortItem, SortPlan } from "../types";
-import { keepReasonLabel, listSummary, summarize } from "./sortLabels";
+import { countByFolder, keepReasonLabel, listSummary, summarize } from "./sortLabels";
 
 function move(folder: string, overwrite = false): SortItem {
   return {
@@ -9,6 +9,8 @@ function move(folder: string, overwrite = false): SortItem {
     paired_jpeg_name: null,
     taken_at: "2026-11-23 10:00:00",
     action: { kind: "move", folder, jpeg: "paired", overwrite },
+    stale_pair: false,
+    drops_metadata: false,
   };
 }
 
@@ -18,11 +20,13 @@ function keep(reason: KeepReason): SortItem {
     paired_jpeg_name: null,
     taken_at: null,
     action: { kind: "keep", reason },
+    stale_pair: false,
+    drops_metadata: false,
   };
 }
 
 function planOf(items: SortItem[]): SortPlan {
-  return { inbox: "/i", root: "/r", items };
+  return { inbox: "/i", root: "/r", items, orphan_jpegs: [] };
 }
 
 describe("summarize（右パネルの要約: {photos} 枚 → {folders} フォルダー / うち上書き / 受け箱に残る）", () => {
@@ -55,6 +59,21 @@ describe("summarize（右パネルの要約: {photos} 枚 → {folders} フォ�
   });
 });
 
+test("countByFolder は日付ごとの枚数を日付の順に返す", () => {
+  const photo = (folder: string) => ({
+    jxl_name: "a.jxl",
+    folder,
+    jpeg: "paired" as const,
+    overwrote: false,
+    warnings: [],
+  });
+  expect(countByFolder([photo("261124"), photo("261123"), photo("261124")])).toEqual([
+    { folder: "261123", count: 1 },
+    { folder: "261124", count: 2 },
+  ]);
+  expect(countByFolder([])).toEqual([]);
+});
+
 describe("listSummary（一覧の上の要約: N 件 · 移す a · 残す b · 上書き c）", () => {
   test("移す 3（うち上書き 1）・残す 2 の計画は total 5・move 3・keep 2・overwrite 1", () => {
     const plan = planOf([
@@ -74,7 +93,7 @@ describe("listSummary（一覧の上の要約: N 件 · 移す a · 残す b · 
 });
 
 describe("keepReasonLabel（受け箱に残す理由の文言）", () => {
-  // 期待値は spec §8 とタスクの文言表から。契約の fixture が全 8 種を含むので、
+  // 期待値は spec §8 とタスクの文言表から。契約の fixture が全 9 種を含むので、
   // 理由が増えたとき（型は網羅を強制するが、文言の欠けは強制しない）ここで気づく
   const EXPECTED: Record<KeepReason["kind"], string> = {
     no_capture_date: "撮影日時が読めない",
@@ -84,6 +103,7 @@ describe("keepReasonLabel（受け箱に残す理由の文言）", () => {
     name_collision: "名前が衝突",
     overwrite_not_approved: "上書きを承認していない",
     trash_unavailable: "ゴミ箱へ送れない",
+    changed_after_plan: "振り分けの間に、ほかのアプリが書き直した（もう一度実行すると移せます）",
     failed: "失敗: 書き込めませんでした",
   };
 

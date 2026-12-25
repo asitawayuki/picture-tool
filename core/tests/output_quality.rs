@@ -837,3 +837,36 @@ fn broken_jxl_exif_is_dropped_with_a_warning() {
         result.warnings
     );
 }
+
+/// ICC を sRGB へ変換できなかった写真は色がずれうるので、削除オンでも元を残す。
+/// 変換できた写真の元は消える
+#[test]
+fn an_original_whose_icc_could_not_be_applied_is_kept() {
+    let convert = |icc: Vec<u8>| {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("photo.png");
+        let mut encoder =
+            image::codecs::png::PngEncoder::new(std::fs::File::create(&input).unwrap());
+        image::ImageEncoder::set_icc_profile(&mut encoder, icc).unwrap();
+        image::DynamicImage::new_rgb8(40, 50)
+            .write_with_encoder(encoder)
+            .unwrap();
+        let config = ProcessingConfig {
+            mode: ConversionMode::Quality,
+            bg_color: BackgroundColor::White,
+            quality: 90,
+            max_size_mb: 8,
+            delete_originals: true,
+            max_width: None,
+        };
+        let result = process_image(&input, dir.path(), &config, None, None).unwrap();
+        (input.exists(), result)
+    };
+
+    let (kept, result) = convert(b"not an icc profile".to_vec());
+    assert!(kept, "{:?}", result.warnings);
+    assert!(!result.original_deleted);
+    let (kept, result) = convert(moxcms::ColorProfile::new_display_p3().encode().unwrap());
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert!(!kept);
+}

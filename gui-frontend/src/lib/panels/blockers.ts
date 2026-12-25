@@ -66,6 +66,8 @@ export function metadataBlocker(s: {
 
 export function sortBlocker(s: {
   registered: boolean;
+  /** 登録はあるが、受け箱かルートが今は見つからない */
+  missing: boolean;
   running: boolean;
   converting: boolean;
   /** 一覧を読み直している。出ている一覧は古く、実行すると別の行き先になりうる */
@@ -73,6 +75,7 @@ export function sortBlocker(s: {
   plan: SortPlan | null;
 }): Blocker | null {
   if (!s.registered) return say("受け箱とルートを登録すると実行できます");
+  if (s.missing) return say("受け箱かルートが見つかりません");
   if (s.converting) return say("変換の実行中は振り分けできません");
   if (s.running) return silent;
   // 一覧の読み込み中・失敗は、一覧の側に出ている

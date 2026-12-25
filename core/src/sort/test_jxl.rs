@@ -40,6 +40,17 @@ pub(crate) fn wrap_codestream(
     out
 }
 
+/// 絵の箱（最後の箱）を `boxes` に差し替える。撮影日などの箱はそのまま
+pub(crate) fn with_codestream_boxes(exif: Vec<u8>, boxes: &[Vec<u8>]) -> Vec<u8> {
+    let whole = wrap_codestream(&[], Some(exif), None);
+    [&whole[..whole.len() - 8], &boxes.concat()].concat()
+}
+
+/// 長さ 0（ファイル末尾まで）の `jxlc`
+pub(crate) fn to_the_end(codestream: &[u8]) -> Vec<u8> {
+    [&[0u8; 4][..], b"jxlc", codestream].concat()
+}
+
 fn tiff_with(fields: &[Field]) -> Vec<u8> {
     let mut writer = Writer::new();
     for f in fields {
@@ -95,6 +106,31 @@ pub(crate) fn exif_with_gps_and_serial(date: &str) -> Vec<u8> {
 /// `DateTime`（更新日時）だけを持つ TIFF
 pub(crate) fn exif_with_datetime_only(date: &str) -> Vec<u8> {
     tiff_with(&[ascii(Tag::DateTime, date)])
+}
+
+/// 撮影日時のほかに、書き出した日時（`DateTime`）と時差（`OffsetTime`）を持つ TIFF
+pub(crate) fn exif_with_export_time(date: &str, exported: &str, offset: Option<&str>) -> Vec<u8> {
+    let mut fields = vec![
+        ascii(Tag::DateTime, exported),
+        ascii(Tag::DateTimeOriginal, date),
+    ];
+    fields.extend(offset.map(|offset| ascii(Tag::OffsetTime, offset)));
+    tiff_with(&fields)
+}
+
+/// `exif`（生の TIFF）を持つ小さな JPEG
+pub(crate) fn small_jpeg_with_exif(exif: &[u8]) -> Vec<u8> {
+    let jpeg = small_jpeg();
+    let len = u16::try_from(2 + 6 + exif.len()).unwrap().to_be_bytes();
+    [
+        &jpeg[..2],
+        &[0xFF, 0xE1],
+        &len,
+        b"Exif\0\0",
+        exif,
+        &jpeg[2..],
+    ]
+    .concat()
 }
 
 /// 小さな実 JPEG（SOI から EOI まで）

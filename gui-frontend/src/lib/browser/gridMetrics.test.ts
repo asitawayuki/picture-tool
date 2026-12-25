@@ -16,6 +16,7 @@ import {
   OVERSCAN_ROWS,
   computeGridMetrics,
   computeVisibleRange,
+  rovingTileIndex,
   scrollTopKeepingAnchor,
   scrollTopToReveal,
   tileLabel,
@@ -277,5 +278,41 @@ describe("scrollTopKeepingAnchor", () => {
 
   test("行の高さが未確定（0）なら動かさない", () => {
     expect(scrollTopKeepingAnchor(grid(1, 0), grid(4, 300), 500)).toBe(500);
+  });
+});
+
+describe("rovingTileIndex", () => {
+  // 4 列・行の送り 308px（タイル 300px）・先頭の余白 12px。r 行目の上端は 12 + 308r
+  const grid: GridMetrics = {
+    columns: 4,
+    rowHeight: 308,
+    tileWidth: 0,
+    tileHeight: 300,
+    totalRows: 50,
+    contentHeight: 0,
+    thumbnailSize: 256,
+  };
+
+  test("触った写真が見えていれば、その写真", () => {
+    expect(rovingTileIndex(grid, 5, 0, 700)).toBe(5);
+    // 2 行目は 320〜620px。下端が 1px でも見えていれば残す
+    expect(rovingTileIndex(grid, 5, 619, 700)).toBe(5);
+  });
+
+  test("画面の外へ出たら、全体が見えている最初の行の先頭", () => {
+    // 620px から見ると 2 行目は消え、3 行目の上端は 628px
+    expect(rovingTileIndex(grid, 5, 620, 700)).toBe(8);
+    // 下へ外れたとき。3 行目（628px〜）は 0〜628px の画面に入らない
+    expect(rovingTileIndex(grid, 9, 0, 628)).toBe(0);
+    // まだどれにも触っていない。3 行目は上端が欠けているので 4 行目（936px〜）
+    expect(rovingTileIndex(grid, -1, 700, 700)).toBe(12);
+  });
+
+  test("全体の見える行が無ければ、上端にかかっている行", () => {
+    expect(rovingTileIndex(grid, -1, 700, 200)).toBe(8);
+  });
+
+  test("末尾を超えた位置でも、最後の行に収まる", () => {
+    expect(rovingTileIndex(grid, -1, 99_999, 700)).toBe(49 * 4);
   });
 });

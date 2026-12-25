@@ -45,11 +45,17 @@ pub const SORT_PROGRESS_EVENT: &str = "sort-progress";
 ///
 /// 受け箱とルートは**表示用**。webview がこの値をコマンドへ送り返す経路は無い
 /// （振り分けのコマンドはどれもパスを引数に取らない。`security.rs` のモジュールコメント）。
-/// 読み出し時に、今は無い・入れ子になったフォルダーは `None` にして返す（保存値は消さない）
+/// 読み出し時に、入れ子になったフォルダーは `None` にして返す（保存値は消さない）
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SortSettings {
     pub inbox: Option<String>,
     pub root: Option<String>,
+    /// 登録はあるが、今は見つからない（外付けドライブを外している・名前が変わった）。
+    /// 返すたびに確かめる値で、保存した値は使わない
+    #[serde(default)]
+    pub inbox_missing: bool,
+    #[serde(default)]
+    pub root_missing: bool,
     pub cutoff_hour: u8,
     pub quality: u8,
 }
@@ -60,10 +66,51 @@ impl Default for SortSettings {
         Self {
             inbox: None,
             root: None,
+            inbox_missing: false,
+            root_missing: false,
             cutoff_hour: config.cutoff_hour,
             quality: config.quality,
         }
     }
+}
+
+/// 変換の設定のうち、次の起動でも使うもの。store `convert.json` に Rust 側が保存する。
+///
+/// **「元ファイルを削除」は持たない。** 前回の設定のまま、気付かずに元を消さないため、毎回オフで始める
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConvertOptions {
+    pub mode: core::ConversionMode,
+    pub bg_color: core::BackgroundColor,
+    pub quality: u8,
+    pub max_size_mb: usize,
+    pub max_width: Option<u32>,
+    pub exif_frame: bool,
+    /// 選んでいるプリセットの名前
+    pub preset: String,
+}
+
+impl Default for ConvertOptions {
+    fn default() -> Self {
+        Self {
+            mode: core::ConversionMode::Crop,
+            bg_color: core::BackgroundColor::White,
+            quality: 90,
+            max_size_mb: 8,
+            max_width: None,
+            exif_frame: false,
+            preset: core::exif_frame::ExifFrameConfig::default().name,
+        }
+    }
+}
+
+/// 起動時に復元する変換の設定（`load_convert_settings` の戻り値と、store の中身）
+///
+/// 出力先は書き込みの許可を兼ねるので、`pick_output_folder` だけが保存する。保存の
+/// `save_convert_options` は [`ConvertOptions`] しか受け取らない（webview からパスを送る経路が無い）
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConvertSettings {
+    pub output_folder: Option<String>,
+    pub options: ConvertOptions,
 }
 
 /// `pick_sort_folder` でどちらを選ぶか
@@ -195,6 +242,7 @@ mod contract {
             KeepReason::TrashUnavailable {
                 message: "ゴミ箱へ送れませんでした".to_string(),
             },
+            KeepReason::ChangedAfterPlan,
             KeepReason::Failed {
                 message: "書き込めませんでした".to_string(),
             },
@@ -208,6 +256,7 @@ mod contract {
                 | KeepReason::NameCollision { .. }
                 | KeepReason::OverwriteNotApproved
                 | KeepReason::TrashUnavailable { .. }
+                | KeepReason::ChangedAfterPlan
                 | KeepReason::Failed { .. } => {}
             }
         }
@@ -366,6 +415,9 @@ mod contract {
                     final_size_mb: 1.5,
                     final_quality: Some(72),
                     size_limit_exceeded: false,
+                    original_deleted: false,
+                    renamed: false,
+                    paired_jpeg: None,
                     warnings: vec!["EXIF を読めませんでした".to_string()],
                 },
             ),
@@ -379,6 +431,9 @@ mod contract {
                     final_size_mb: 12.0,
                     final_quality: None,
                     size_limit_exceeded: true,
+                    original_deleted: false,
+                    renamed: true,
+                    paired_jpeg: Some("jpeg/huge.jpg".to_string()),
                     warnings: Vec::new(),
                 },
             ),
@@ -402,6 +457,9 @@ mod contract {
                         final_size_mb: 1.5,
                         final_quality: Some(90),
                         size_limit_exceeded: false,
+                        original_deleted: true,
+                        renamed: false,
+                        paired_jpeg: None,
                         warnings: Vec::new(),
                     }],
                     failures: vec![ProcessFailure {
@@ -593,12 +651,37 @@ mod contract {
                 ]),
             },
             entry(
+                "convertSettings",
+                "ConvertSettings",
+                "前回の変換の設定（load_convert_settings の戻り値）",
+                ConvertSettings {
+                    output_folder: Some("/home/user/Pictures/out".to_string()),
+                    options: ConvertOptions {
+                        mode: ConversionMode::Pad,
+                        bg_color: BackgroundColor::Black,
+                        quality: 80,
+                        max_size_mb: 4,
+                        max_width: Some(2000),
+                        exif_frame: true,
+                        preset: "film".to_string(),
+                    },
+                },
+            ),
+            entry(
+                "convertSettingsDefault",
+                "ConvertSettings",
+                "まだ何も保存していないとき（出力先と出力幅の上限は null で来る）",
+                ConvertSettings::default(),
+            ),
+            entry(
                 "sortSettings",
                 "SortSettings",
                 "振り分けの登録（load_sort_settings などの戻り値）",
                 SortSettings {
                     inbox: Some("/home/user/LrC".to_string()),
                     root: Some("/home/user/Pictures/ILCE-7RM6".to_string()),
+                    inbox_missing: false,
+                    root_missing: false,
                     cutoff_hour: 4,
                     quality: 90,
                 },
@@ -606,10 +689,12 @@ mod contract {
             entry(
                 "sortSettingsUnregistered",
                 "SortSettings",
-                "未登録、または今は使えない登録（受け箱・ルートが null で来る）",
+                "未登録、または入れ子になった登録（受け箱・ルートが null で来る）",
                 SortSettings {
                     inbox: None,
                     root: None,
+                    inbox_missing: false,
+                    root_missing: false,
                     cutoff_hour: 0,
                     quality: 100,
                 },
@@ -627,6 +712,7 @@ mod contract {
                 SortPlan {
                     inbox: "/home/user/LrC".into(),
                     root: "/home/user/Pictures/ILCE-7RM6".into(),
+                    orphan_jpegs: vec!["20261123-DSC05530.jpg".to_string()],
                     items: {
                         let mut items = vec![
                             SortItem::fixture(
@@ -677,6 +763,7 @@ mod contract {
                         warnings: Vec::new(),
                     }],
                     not_started: vec!["20261124-DSC05538.jxl".to_string()],
+                    orphan_jpegs: vec!["20261123-DSC05530.jpg".to_string()],
                     warnings: vec!["受け箱を同期できませんでした".to_string()],
                 },
             ),
@@ -710,6 +797,7 @@ mod contract {
             &entries,
             &[
                 "ColorSchemePayload",
+                "ConvertSettings",
                 "EditableMetadata",
                 "ExifFrameConfig",
                 "ExifInfo",

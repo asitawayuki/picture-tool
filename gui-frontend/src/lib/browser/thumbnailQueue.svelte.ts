@@ -138,11 +138,14 @@ export function createThumbnailQueue(): ThumbnailQueue {
         versions.set(image.path, version);
       }
       if (changed.size === 0) return;
+      const isChanged = (key: string) => changed.has(key.slice(0, key.lastIndexOf(":")));
       for (const key of [...values.keys()]) {
-        if (!changed.has(key.slice(0, key.lastIndexOf(":")))) continue;
+        if (!isChanged(key)) continue;
         values.delete(key);
         budget.remove(key);
       }
+      // 書き出しの途中で読んで失敗した写真も、書き終わっていれば取り直す
+      for (const key of [...failed]) if (isChanged(key)) failed.delete(key);
     },
 
     stats() {

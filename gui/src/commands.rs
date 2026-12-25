@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 use tauri_plugin_store::StoreExt;
 
 /// 各コマンドはこの関数を通したパスだけを触る。理由は `security` モジュール参照。
@@ -51,7 +53,7 @@ pub fn list_directory(path: String) -> Result<Vec<FolderEntry>, String> {
         });
     }
 
-    entries.sort_by_cached_key(|e| e.name.to_lowercase());
+    entries.sort_by(|a, b| core::compare_names(&a.name, &b.name));
 
     Ok(entries)
 }
@@ -87,18 +89,12 @@ fn epoch_ms(time: std::time::SystemTime) -> Option<i64> {
         .and_then(|d| i64::try_from(d.as_millis()).ok())
 }
 
-/// 一覧の順序。**小文字化した名前 → 元の名前**の 2 段で比較する。
+/// 一覧の順序。規則は [`core::compare_names`]（フロントの `sortImages` の名前順と同じ）。
 ///
-/// 1 段だけだと安定ソート任せになり、同じ小文字名を持つ `A.jpg` と `a.jpg` の
-/// 相対順が `read_dir` の返すファイルシステム順のままになる（＝実行ごとに変わりうる）。
-/// フロントの `sortImages` が同値を名前の昇順で解決しているのと同じ規則に揃える。
+/// 同じ小文字名を持つ `A.jpg` と `a.jpg` にも順序が付くので、`read_dir` の返す
+/// ファイルシステム順には左右されない。
 fn sort_entries(entries: &mut [ImageEntry]) {
-    entries.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    entries.sort_by(|a, b| core::compare_names(&a.name, &b.name));
 }
 
 /// フォルダー直下の画像を `ImageEntry` にする。**再帰しない。**
@@ -209,6 +205,23 @@ pub async fn get_full_image(
     .map_err(|e| e.to_string())?
 }
 
+/// 1 枚表示で拡大した範囲を、原寸から切り出して返す
+#[tauri::command]
+pub async fn get_image_region(
+    path: String,
+    region: core::ImageRegion,
+    max_width: u32,
+    max_height: u32,
+) -> Result<String, String> {
+    let file = security::readable_image(&path)?;
+    tokio::task::spawn_blocking(move || {
+        core::generate_image_region_base64(&file, &region, max_width, max_height)
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 出力先フォルダーをネイティブダイアログで選ばせ、書き込み許可を与える
 ///
 /// **ダイアログを Rust 側で開くことが本質。** フロントエンドの
@@ -241,8 +254,142 @@ pub async fn pick_output_folder(
     let resolved = fs::canonicalize(&picked)
         .map_err(|e| format!("Cannot access {}: {}", picked.display(), e))?;
 
-    state.writable_roots.grant(resolved.clone());
-    Ok(Some(resolved.to_string_lossy().to_string()))
+    let shown = security::display_path(&resolved.to_string_lossy());
+    state.writable_roots.grant(resolved);
+
+    // 保存できなくても、選んだ出力先へは変換できる。次の起動で選び直しになるだけなので失敗にしない
+    let result = read_convert_settings(&app_handle).and_then(|mut saved| {
+        saved.output_folder = Some(shown.clone());
+        write_convert_settings(&app_handle, &saved)
+    });
+    if let Err(e) = result {
+        eprintln!("Failed to save the output folder: {e}");
+    }
+    Ok(Some(shown))
+}
+
+/// 変換の設定の保存先。**ファイル名は Rust 側に固定する**（`FAVORITES_STORE` と同じ理由）
+const CONVERT_STORE: &str = "convert.json";
+const CONVERT_KEY: &str = "settings";
+
+/// 保存した設定を読む（加工しない）。未保存や読めない値は既定値（`read_sort_settings` と同じ）
+fn read_convert_settings(app_handle: &tauri::AppHandle) -> Result<ConvertSettings, String> {
+    let store = app_handle.store(CONVERT_STORE).map_err(|e| e.to_string())?;
+    Ok(store
+        .get(CONVERT_KEY)
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
+}
+
+fn write_convert_settings(
+    app_handle: &tauri::AppHandle,
+    settings: &ConvertSettings,
+) -> Result<(), String> {
+    let store = app_handle.store(CONVERT_STORE).map_err(|e| e.to_string())?;
+    store.set(
+        CONVERT_KEY,
+        serde_json::to_value(settings).map_err(|e| e.to_string())?,
+    );
+    store.save().map_err(|e| e.to_string())
+}
+
+fn validate_convert_options(options: &ConvertOptions) -> Result<(), String> {
+    core::validate_config(&core::ProcessingConfig {
+        mode: options.mode,
+        bg_color: options.bg_color,
+        quality: options.quality,
+        max_size_mb: options.max_size_mb,
+        delete_originals: false,
+        max_width: options.max_width,
+    })
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// 保存した設定を、今使える形にして、出力先の実体と一緒に返す。**保存値は変えない**
+/// （今は無い出力先は未選択に見え、外付けドライブを挿し直せば戻る。`sanitize_settings` と同じ）
+fn usable_convert_settings(saved: ConvertSettings) -> (ConvertSettings, Option<PathBuf>) {
+    let folder = saved.output_folder.as_deref().and_then(existing_folder);
+    let options = if validate_convert_options(&saved.options).is_ok() {
+        saved.options
+    } else {
+        ConvertOptions::default()
+    };
+    let output_folder = saved.output_folder.filter(|_| folder.is_some());
+    (
+        ConvertSettings {
+            output_folder,
+            options,
+        },
+        folder,
+    )
+}
+
+/// 前回の変換の設定を返し、出力先への書き込みを許可する。
+///
+/// 許可するのは、前にダイアログで選ばれて `pick_output_folder` が保存したフォルダーだけ
+#[tauri::command(async)]
+pub fn load_convert_settings(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, ProcessingState>,
+) -> Result<ConvertSettings, String> {
+    let (settings, folder) = usable_convert_settings(read_convert_settings(&app_handle)?);
+    if let Some(folder) = folder {
+        state.writable_roots.grant(folder);
+    }
+    Ok(settings)
+}
+
+/// 変換の設定を保存する。出力先は受け取らず、保存してあるものを残す
+#[tauri::command(async)]
+pub fn save_convert_options(
+    app_handle: tauri::AppHandle,
+    options: ConvertOptions,
+) -> Result<(), String> {
+    validate_convert_options(&options)?;
+    let mut saved = read_convert_settings(&app_handle)?;
+    saved.options = options;
+    write_convert_settings(&app_handle, &saved)
+}
+
+/// 直前の変換の出力先を、OS のファイルマネージャーで開く。
+///
+/// **パスを引数に取らない。** 受け取ると、乗っ取られた webview が任意のファイルを既定のアプリで
+/// 開ける（実行できる）ようになる
+#[tauri::command(async)]
+pub fn open_output_folder(state: tauri::State<'_, ProcessingState>) -> Result<(), String> {
+    let folder = state
+        .last_output
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .filter(|folder| folder.is_dir())
+        .ok_or("出力先のフォルダーがありません")?;
+    open_folder(&folder)
+}
+
+#[cfg(target_os = "linux")]
+fn open_folder(folder: &Path) -> Result<(), String> {
+    use gio::prelude::FileExt;
+    let uri = gio::File::for_path(folder).uri();
+    gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_folder(folder: &Path) -> Result<(), String> {
+    // macOS の `open` にフォルダーをそのまま渡すと、`.app` は開かずに起動する
+    let (opener, args): (_, &[&str]) = if cfg!(windows) {
+        ("explorer", &[])
+    } else {
+        ("open", &["-a", "Finder"])
+    };
+    // explorer は `\\?\` の形を開けない。終了コードは成功でも 1 なので見ない
+    std::process::Command::new(opener)
+        .args(args)
+        .arg(security::display_path(&folder.to_string_lossy()))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -289,6 +436,7 @@ pub async fn process_images(
     if !output.exists() {
         fs::create_dir_all(&output).map_err(|e| e.to_string())?;
     }
+    *state.last_output.lock().unwrap_or_else(|e| e.into_inner()) = Some(output.clone());
 
     let cancel_flag = Arc::clone(&state.cancel_flag);
     let batch = run_batch(
@@ -534,9 +682,19 @@ pub fn load_favorites(app_handle: tauri::AppHandle) -> Result<Vec<String>, Strin
     // お気に入りが消える、という挙動になるのを避けるため。
     // 不正な値が入り込む経路は save 側で塞いである。
     match store.get(FAVORITES_KEY) {
-        Some(value) => serde_json::from_value(value).map_err(|e| e.to_string()),
+        Some(value) => serde_json::from_value(value)
+            .map(shown_favorites)
+            .map_err(|e| e.to_string()),
         None => Ok(Vec::new()),
     }
+}
+
+/// 保存値をツリーと同じ表記にする（以前の版は Windows で `\\?\C:\photos` の形で保存していた）
+fn shown_favorites(saved: Vec<String>) -> Vec<String> {
+    saved
+        .iter()
+        .map(|path| security::display_path(path))
+        .collect()
 }
 
 /// 新しく加わるものは、実在するディレクトリの実体パスにする。
@@ -549,7 +707,7 @@ fn validate_favorites(saved: &[String], requested: &[String]) -> Result<Vec<Stri
         let path = if saved.contains(raw) {
             raw.clone()
         } else {
-            security::existing_dir(raw)?.to_string_lossy().into_owned()
+            security::display_path(&security::existing_dir(raw)?.to_string_lossy())
         };
         if !validated.contains(&path) {
             validated.push(path);
@@ -567,6 +725,7 @@ pub fn save_favorites(app_handle: tauri::AppHandle, favorites: Vec<String>) -> R
     let saved: Vec<String> = store
         .get(FAVORITES_KEY)
         .and_then(|value| serde_json::from_value(value).ok())
+        .map(shown_favorites)
         .unwrap_or_default();
     let validated = validate_favorites(&saved, &favorites)?;
     store.set(FAVORITES_KEY, serde_json::json!(validated));
@@ -620,18 +779,23 @@ fn nests(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
-/// 保存した登録を、今使える形にして返す。**保存値は変えない**（外付けドライブを外している
-/// 間だけ未登録に見え、挿し直せば戻る。`load_favorites` が実在確認をしないのと同じ考え）。
+/// 保存した登録を、画面へ返す形にする。**保存値は変えない**。
 ///
-/// - 今は無いフォルダーは、その 1 つだけ `None`
+/// - 今は見つからないフォルダーは、場所を残したまま `*_missing` を立てる（登録が消えたように
+///   見せると、利用者が別の場所を登録し直しかねない）
 /// - 受け箱とルートが同じ・入れ子なら両方 `None`（どちらが誤りかは決められない）
 /// - 範囲外の区切り時刻・品質は既定値（store は webview から書けないが、手で壊されうる）
 fn sanitize_settings(saved: SortSettings) -> SortSettings {
     let inbox_dir = saved.inbox.as_deref().and_then(existing_folder);
     let root_dir = saved.root.as_deref().and_then(existing_folder);
     let nested = matches!((&inbox_dir, &root_dir), (Some(i), Some(r)) if nests(i, r));
-    let inbox = saved.inbox.filter(|_| inbox_dir.is_some() && !nested);
-    let root = saved.root.filter(|_| root_dir.is_some() && !nested);
+    let shown = |saved: Option<String>| {
+        saved
+            .filter(|_| !nested)
+            .map(|path| security::display_path(&path))
+    };
+    let inbox_missing = saved.inbox.is_some() && inbox_dir.is_none();
+    let root_missing = saved.root.is_some() && root_dir.is_none();
 
     let config = core::sort::SortConfig {
         cutoff_hour: saved.cutoff_hour,
@@ -644,8 +808,10 @@ fn sanitize_settings(saved: SortSettings) -> SortSettings {
     };
 
     SortSettings {
-        inbox,
-        root,
+        inbox: shown(saved.inbox),
+        root: shown(saved.root),
+        inbox_missing,
+        root_missing,
         cutoff_hour: config.cutoff_hour,
         quality: config.quality,
     }
@@ -751,7 +917,19 @@ pub async fn preview_sort(app_handle: tauri::AppHandle) -> Result<core::sort::So
     .map_err(|e| e.to_string())?
 }
 
-/// 振り分けを実行する。**上書きの確認を拒否したら `None`**（何もしない）。
+/// 登録したルートを、OS のファイルマネージャーで開く。**パスを引数に取らない**
+/// （`open_output_folder` と同じ理由）
+#[tauri::command(async)]
+pub fn open_sort_root(app_handle: tauri::AppHandle) -> Result<(), String> {
+    let root = read_sort_settings(&app_handle)?
+        .root
+        .as_deref()
+        .and_then(existing_folder)
+        .ok_or("ルートのフォルダーが見つかりません")?;
+    open_folder(&root)
+}
+
+/// 振り分けを実行する。**上書きの確認で「やめる」を選んだら `None`**（何もしない）。
 ///
 /// 計画は `preview_sort` の結果を使わず、**実行時の受け箱で立て直す**。一覧を出した後に
 /// 受け箱やルートが変わっていても、確認ダイアログは実行する中身に対して出る（spec §9）
@@ -774,15 +952,21 @@ pub async fn run_sort(
 
     // 上書きは webview が偽装できない OS のダイアログで毎回承認する（spec §6.4・§9）。
     // `execute_sort` に `true` を渡すと計画にある上書きを**すべて**承認したことになるので、
-    // ここを通った後でしか渡さない
-    if overwrite_count(&plan) > 0 && !confirm_overwrite(&app_handle, &plan) {
-        return Ok(None);
-    }
+    // ここで「上書きする」と答えたときしか渡さない
+    let overwrite = if overwrite_targets(&plan).next().is_none() {
+        false
+    } else {
+        match confirm_overwrite(&app_handle, &plan) {
+            OverwriteAnswer::Overwrite => true,
+            OverwriteAnswer::MoveOthers => false,
+            OverwriteAnswer::Stop => return Ok(None),
+        }
+    };
 
     let cancel = Arc::clone(&state.sort_cancel);
     let report = tokio::task::spawn_blocking(move || {
         let on_progress = progress_callback(app_handle, SORT_PROGRESS_EVENT, cancel);
-        core::sort::execute_sort(&plan, &config, true, Some(on_progress))
+        core::sort::execute_sort(&plan, &config, overwrite, Some(on_progress))
             .map_err(|e| format!("{e:#}"))
     })
     .await
@@ -808,8 +992,18 @@ fn overwrite_targets(plan: &core::sort::SortPlan) -> impl Iterator<Item = String
     })
 }
 
-fn overwrite_count(plan: &core::sort::SortPlan) -> usize {
-    overwrite_targets(plan).count()
+/// 上書きにならずに移る写真の枚数
+fn plain_moves(plan: &core::sort::SortPlan) -> usize {
+    let plain = |item: &&core::sort::SortItem| {
+        matches!(
+            item.action,
+            core::sort::SortAction::Move {
+                overwrite: false,
+                ..
+            }
+        )
+    };
+    plan.items.iter().filter(plain).count()
 }
 
 /// 上書きの確認の文面。**枚数だけでなく振り分け先と名前を出す**（`confirm_delete_originals` と
@@ -824,31 +1018,67 @@ fn overwrite_message(plan: &core::sort::SortPlan) -> String {
     if targets.len() > SHOWN_OVERWRITES {
         lines.push(format!("・他 {} 件", targets.len() - SHOWN_OVERWRITES));
     }
+    let dropped = plan.items.iter().filter(|i| i.drops_metadata).count();
+    let dropped = if dropped > 0 {
+        format!(
+            "\nこのうち {dropped} 枚は、古い版にだけ付いている★・タイトル・コメントが外れます。"
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "上書きになる写真が {} 枚あります。\n古い版はゴミ箱へ送ります。\n\n振り分け先: {}\n{}",
+        "上書きになる写真が {} 枚あります。\n古い版はゴミ箱へ送ります。{dropped}\n\n振り分け先: {}\n{}",
         targets.len(),
-        plan.root.display(),
+        security::display_path(&plan.root.to_string_lossy()),
         lines.join("\n")
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum OverwriteAnswer {
+    Overwrite,
+    /// 上書きになる写真は受け箱に残し、ほかを移す（CLI の `--overwrite` なしと同じ）
+    MoveOthers,
+    Stop,
+}
+
+const OVERWRITE: &str = "上書きする";
+const MOVE_OTHERS: &str = "上書きせず残りを移す";
+const STOP: &str = "やめる";
+
+/// 押されたボタン。独自の文言のボタンは、どの OS でもその文言で返る。
+/// **知らない答え（Esc・閉じるボタンなど）は「やめる」にする**
+fn overwrite_answer(result: &MessageDialogResult) -> OverwriteAnswer {
+    match result {
+        MessageDialogResult::Custom(label) if label == OVERWRITE => OverwriteAnswer::Overwrite,
+        MessageDialogResult::Custom(label) if label == MOVE_OTHERS => OverwriteAnswer::MoveOthers,
+        _ => OverwriteAnswer::Stop,
+    }
+}
+
 /// 上書きの確認（OS ネイティブ）。webview の確認では代えない（spec §9）
-fn confirm_overwrite(app_handle: &tauri::AppHandle, plan: &core::sort::SortPlan) -> bool {
+fn confirm_overwrite(
+    app_handle: &tauri::AppHandle,
+    plan: &core::sort::SortPlan,
+) -> OverwriteAnswer {
+    // 残りが 1 枚も無ければ「残りを移す」は何もしないので、2 択にする
+    let buttons = if plain_moves(plan) > 0 {
+        MessageDialogButtons::YesNoCancelCustom(OVERWRITE.into(), MOVE_OTHERS.into(), STOP.into())
+    } else {
+        MessageDialogButtons::OkCancelCustom(OVERWRITE.into(), STOP.into())
+    };
     let mut builder = app_handle
         .dialog()
         .message(overwrite_message(plan))
         .title("振り分け先の写真を上書きしますか？")
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "上書きする".to_string(),
-            "やめる".to_string(),
-        ));
+        .buttons(buttons);
 
     if let Some(window) = app_handle.get_webview_window("main") {
         builder = builder.parent(&window);
     }
 
-    builder.blocking_show()
+    overwrite_answer(&builder.blocking_show_with_result())
 }
 
 #[tauri::command]
@@ -1132,7 +1362,7 @@ pub async fn grant_metadata_editing(
     // **返すのは解決後の実体パス。** 呼び出し側が送った生の文字列を保持すると、
     // シンボリックリンク越しなどで境界とフロントの表示がずれ、
     // 「承認済みと出ているのに保存が弾かれる」になる
-    let granted = dir.to_string_lossy().to_string();
+    let granted = security::display_path(&dir.to_string_lossy());
     approve_metadata_root(&state, dir);
     Ok(Some(granted))
 }
@@ -1169,11 +1399,60 @@ mod tests {
             final_size_mb: 1.0,
             final_quality: Some(90),
             size_limit_exceeded: false,
+            original_deleted: false,
+            renamed: false,
+            paired_jpeg: None,
             warnings: Vec::new(),
         }
     }
 
+    // --- 変換の設定 ---
+
+    #[test]
+    fn convert_settings_survive_a_missing_folder_and_broken_values() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let options = ConvertOptions {
+            quality: 70,
+            exif_frame: true,
+            ..ConvertOptions::default()
+        };
+        let saved = |folder: &Path, options: &ConvertOptions| ConvertSettings {
+            output_folder: Some(folder.to_string_lossy().into_owned()),
+            options: options.clone(),
+        };
+
+        // 実在する出力先は、そのまま返して許可の対象にする
+        let good = saved(dir.path(), &options);
+        assert_eq!(
+            usable_convert_settings(good.clone()),
+            (good, Some(fs::canonicalize(dir.path()).unwrap()))
+        );
+
+        // 無くなった出力先と、フォルダーではないものは未選択にし、許可しない。ほかの設定は残す
+        let file = dir.path().join("file");
+        fs::write(&file, b"x").unwrap();
+        for bad in [dir.path().join("gone"), file] {
+            let (settings, folder) = usable_convert_settings(saved(&bad, &options));
+            assert_eq!(folder, None);
+            assert_eq!(settings.output_folder, None);
+            assert_eq!(settings.options, options);
+        }
+
+        // 範囲外の値は既定値にする
+        let broken = ConvertOptions {
+            quality: 0,
+            ..options
+        };
+        let (settings, _) = usable_convert_settings(saved(dir.path(), &broken));
+        assert_eq!(settings.options, ConvertOptions::default());
+    }
+
     // --- お気に入り ---
+
+    /// 画面とのやり取りに使う表記（Windows では `canonicalize` の結果と違う）
+    fn shown(path: &Path) -> String {
+        security::display_path(&path.to_string_lossy())
+    }
 
     #[test]
     fn a_missing_saved_favorite_does_not_block_other_changes() {
@@ -1181,13 +1460,13 @@ mod tests {
         let root = fs::canonicalize(dir.path()).unwrap();
         let added = root.join("added");
         fs::create_dir(&added).unwrap();
-        let [gone, gone_too] = ["gone", "gone-too"].map(|n| as_str(&root.join(n)));
+        let [gone, gone_too] = ["gone", "gone-too"].map(|n| shown(&root.join(n)));
         let saved = [gone.clone(), gone_too.clone()];
 
         // 追加
         assert_eq!(
-            validate_favorites(&saved, &[gone.clone(), gone_too.clone(), as_str(&added)]),
-            Ok(vec![gone.clone(), gone_too.clone(), as_str(&added)])
+            validate_favorites(&saved, &[gone.clone(), gone_too.clone(), shown(&added)]),
+            Ok(vec![gone.clone(), gone_too.clone(), shown(&added)])
         );
         // 片方を外す
         assert_eq!(
@@ -1206,8 +1485,19 @@ mod tests {
         fs::create_dir(&real).unwrap();
         let spelled = as_str(&real.join("..").join("real"));
         assert_eq!(
-            validate_favorites(&[as_str(&real)], &[as_str(&real), spelled]),
-            Ok(vec![as_str(&real)])
+            validate_favorites(&[shown(&real)], &[shown(&real), spelled]),
+            Ok(vec![shown(&real)])
+        );
+    }
+
+    /// 前の版が `\\?\` 付きで保存したお気に入りも、ツリーの行と同じ表記で返り、外せる
+    #[test]
+    fn favorites_saved_with_the_verbatim_prefix_can_be_removed() {
+        let saved = shown_favorites(vec![r"\\?\C:\photos".into(), r"\\?\D:\old".into()]);
+        assert_eq!(saved, [r"C:\photos", r"D:\old"]);
+        assert_eq!(
+            validate_favorites(&saved, &[r"D:\old".into()]),
+            Ok(vec![r"D:\old".to_string()])
         );
     }
 
@@ -1494,6 +1784,21 @@ mod tests {
         );
     }
 
+    /// ツリーの行も、写真の一覧と同じ規則で並ぶ
+    #[test]
+    fn folders_are_listed_with_numbers_in_order() {
+        let dir = TempDir::new().unwrap();
+        for name in ["10月", "2月", "1月"] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let names: Vec<_> = list_directory(as_str(dir.path()))
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names, ["1月", "2月", "10月"]);
+    }
+
     /// 小文字化した比較が第 1 キーであること（`Z.jpg` が `a.jpg` より前に来ない）
     #[test]
     fn entries_are_ordered_case_insensitively_first() {
@@ -1542,6 +1847,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         write_real_jpeg(&dir.path().join("ok.jpg"));
         fs::write(dir.path().join("broken.jpg"), b"not a jpeg at all").unwrap();
+        // Mac が外付けに作る付属ファイルは、壊れた写真としても並ばない
+        fs::write(dir.path().join("._ok.jpg"), b"Mac OS X").unwrap();
         fs::write(
             dir.path().join("shot.png"),
             [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
@@ -1679,7 +1986,43 @@ mod tests {
             inbox: PathBuf::from("/photos/inbox"),
             root: PathBuf::from("/photos/ILCE-7RM6"),
             items,
+            orphan_jpegs: Vec::new(),
         }
+    }
+
+    /// 閉じるボタン・Esc・知らない答えで、上書きも移動も始めない
+    #[test]
+    fn only_the_named_buttons_start_a_sort() {
+        let custom = |s: &str| MessageDialogResult::Custom(s.to_string());
+        for (result, answer) in [
+            (custom("上書きする"), OverwriteAnswer::Overwrite),
+            (custom("上書きせず残りを移す"), OverwriteAnswer::MoveOthers),
+            (custom("やめる"), OverwriteAnswer::Stop),
+            (custom(""), OverwriteAnswer::Stop),
+            (MessageDialogResult::Cancel, OverwriteAnswer::Stop),
+            (MessageDialogResult::Ok, OverwriteAnswer::Stop),
+            (MessageDialogResult::Yes, OverwriteAnswer::Stop),
+        ] {
+            assert_eq!(overwrite_answer(&result), answer, "{result:?}");
+        }
+    }
+
+    #[test]
+    fn overwrite_message_counts_photos_that_lose_their_rating() {
+        let mut items = vec![
+            moved("a.jxl", "261121", true),
+            moved("b.jxl", "261121", true),
+            moved("c.jxl", "261121", true),
+        ];
+        items[0].drops_metadata = true;
+        items[2].drops_metadata = true;
+        assert_eq!(
+            overwrite_message(&plan_of(items)),
+            "上書きになる写真が 3 枚あります。\n古い版はゴミ箱へ送ります。\n\
+             このうち 2 枚は、古い版にだけ付いている★・タイトル・コメントが外れます。\n\n\
+             振り分け先: /photos/ILCE-7RM6\n\
+             ・261121/a.jxl\n・261121/b.jxl\n・261121/c.jxl"
+        );
     }
 
     /// 文面は枚数・振り分け先・先頭 5 件の「yymmdd/名前」を出し、残りは件数だけにする。
@@ -1739,6 +2082,8 @@ mod tests {
         SortSettings {
             inbox: inbox.map(as_str),
             root: root.map(as_str),
+            inbox_missing: false,
+            root_missing: false,
             cutoff_hour: 5,
             quality: 80,
         }
@@ -1769,16 +2114,24 @@ mod tests {
         assert_eq!((reversed.inbox, reversed.root), (None, None));
     }
 
-    /// 外付けドライブを外した等で今は無いフォルダーは、その 1 つだけを未登録として返す
+    /// 外付けドライブを外した等で今は無いフォルダーは、登録した場所を残したまま、見つからないと返す
     #[test]
-    fn sort_settings_drop_only_the_folder_that_is_missing_now() {
+    fn sort_settings_keep_the_place_of_a_folder_that_is_missing_now() {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("root");
         fs::create_dir_all(&root).unwrap();
         let missing = dir.path().join("unplugged");
 
         let read = sanitize_settings(settings(Some(&missing), Some(&root)));
-        assert_eq!(read.inbox, None);
+        assert_eq!(read.inbox, Some(as_str(&missing)));
         assert_eq!(read.root, Some(as_str(&root)));
+        assert_eq!((read.inbox_missing, read.root_missing), (true, false));
+
+        // 戻ってくれば消える。未登録は「見つからない」ではない
+        fs::create_dir_all(&missing).unwrap();
+        let back = sanitize_settings(read);
+        assert_eq!((back.inbox_missing, back.root_missing), (false, false));
+        let none = sanitize_settings(settings(None, Some(&root)));
+        assert_eq!((none.inbox, none.inbox_missing), (None, false));
     }
 }

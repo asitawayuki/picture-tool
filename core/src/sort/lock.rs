@@ -10,7 +10,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use std::fs::{self, File, TryLockError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 持っている間、ほかの振り分けは始められない。落とすと外れる
 #[derive(Debug)]
@@ -18,13 +18,13 @@ pub(super) struct SortLock {
     _file: File,
 }
 
-impl SortLock {
-    pub(super) fn acquire() -> Result<Self> {
-        let dir = crate::exif_frame::user_config_dir().context("No config folder to lock in")?;
-        Self::acquire_in(&dir)
-    }
+/// ロックファイルを置くフォルダー
+pub(super) fn folder() -> Result<PathBuf> {
+    crate::exif_frame::user_config_dir().context("No config folder to lock in")
+}
 
-    fn acquire_in(dir: &Path) -> Result<Self> {
+impl SortLock {
+    pub(super) fn acquire_in(dir: &Path) -> Result<Self> {
         let path = dir.join("sort.lock");
         fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
         let file = File::options()

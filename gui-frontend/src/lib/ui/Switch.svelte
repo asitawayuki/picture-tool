@@ -27,6 +27,8 @@
 
 <style>
   .switch {
+    /* 中の position: absolute の基準。無いとスクロールする枠の外に置かれ、フォーカスで画面全体がずれる */
+    position: relative;
     display: flex;
     align-items: center;
     gap: var(--space-3);

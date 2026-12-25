@@ -154,6 +154,36 @@ export function scrollTopToReveal(
 }
 
 /**
+ * キーボードの枠（tabindex="0"）を置く写真。触った写真が画面に見えていればそれ、
+ * 見えていなければ、全体が見えている最初の行の先頭。
+ *
+ * **描画範囲（`computeVisibleRange`）では決めない。** 前後に余分に描いた行を含むので、
+ * 画面の外の写真に枠が残り、Space で見えていない写真を選んでしまう
+ */
+export function rovingTileIndex(
+  metrics: GridMetrics,
+  focusedIndex: number,
+  scrollTop: number,
+  viewportHeight: number,
+): number {
+  const { columns, rowHeight, tileHeight, totalRows } = metrics;
+  if (rowHeight <= 0) return Math.max(0, focusedIndex);
+  const topOf = (row: number) => GRID_PADDING + row * rowHeight;
+  const bottom = scrollTop + viewportHeight;
+
+  const focusedTop = topOf(Math.floor(focusedIndex / columns));
+  if (focusedIndex >= 0 && focusedTop < bottom && focusedTop + tileHeight > scrollTop) {
+    return focusedIndex;
+  }
+  const lastRow = Math.max(0, totalRows - 1);
+  const clamp = (row: number) => Math.min(lastRow, Math.max(0, row));
+  const whole = clamp(Math.ceil((scrollTop - GRID_PADDING) / rowHeight));
+  if (topOf(whole) + tileHeight <= bottom) return whole * columns;
+  // 行が画面より高いなどで全体の見える行が無ければ、上端にかかっている行
+  return clamp(Math.floor((scrollTop - GRID_PADDING) / rowHeight)) * columns;
+}
+
+/**
  * 列数や行の高さが変わったあと、**先頭に見えていた写真を先頭に保つ** `scrollTop`。
  *
  * `scrollTop` は px なので、そのままでは列数が変わると別の写真が先頭に来る

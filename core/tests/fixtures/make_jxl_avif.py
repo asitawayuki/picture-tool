@@ -1,11 +1,12 @@
 """tests/jxl_avif_input.rs のフィクスチャ（*.jxl / *.avif。各ファイルの中身はテスト冒頭の表）を作る。
 
-使い方: uv run --no-project --with pillow --with brotli python make_jxl_avif.py <出力先>
-要件: Pillow（AVIF 対応版）、brotli と、libjxl 入りの ffmpeg（7 以降。表示行列を JPEG XL の向きに書く）。
+使い方: uv run --no-project --with pillow --with brotli --with pillow-jxl-plugin python make_jxl_avif.py <出力先>
+要件: Pillow（AVIF 対応版）、pillow-jxl-plugin、brotli と、libjxl 入りの ffmpeg（7 以降。表示行列を JPEG XL の向きに書く）。
 中間ファイル（src_*, plain.jxl）はコミットしない。
 """
 import struct, subprocess, sys, os
 import brotli
+import pillow_jxl  # noqa: F401（Pillow に JPEG XL の書き出しを足す）
 from PIL import Image
 
 out = sys.argv[1]
@@ -26,9 +27,9 @@ def exif(orientation):
 img.save(f"{out}/src_o6.jpg", exif=exif(6), quality=95)
 img.save(f"{out}/src.png")
 
-def ff(src, dst, *extra):
+def ff(src, dst, *extra, vf="null"):
     subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *extra,
-                    "-i", src, "-c:v", "libjxl", "-distance", "0", dst], check=True)
+                    "-i", src, "-vf", vf, "-c:v", "libjxl", "-distance", "0", dst], check=True)
 
 # bare codestream, no orientation
 ff(f"{out}/src.png", f"{out}/plain.jxl")
@@ -148,6 +149,19 @@ for name, trc in [("hdr_pq", "smpte2084"), ("hdr_hlg", "arib-std-b67")]:
                     "-frames:v", "1",
                     "-vf", f"format=rgb48le,setparams=color_primaries=bt709:color_trc={trc}",
                     "-c:v", "libjxl", "-distance", "0", f"{out}/{name}.jxl"], check=True)
+
+# 出力の色がずれるかの判定（`jxl_color`。jxl_hdr.rs）のテスト用。40x20 の赤と青で、画素の値は判定に使わない。
+# 色の記述（enum）が Display P3 のもの・階調がリニアのもの（色の書き方は上の HDR と同じ）
+for name, primaries, trc in [("wide_p3", "smpte432", "iec61966-2-1"), ("linear", "bt709", "linear")]:
+    ff(f"{out}/src.png", f"{out}/{name}.jxl",
+       vf=f"setparams=color_primaries={primaries}:color_trc={trc}")
+# 色の記述が ICC のもの。ICC 付きの JPEG を可逆変換して作る（pillow-jxl-plugin は ICC だけを渡せない）。
+# ICC は icc/ のフィクスチャから取り出す（LrC の sRGB・Adobe RGB）
+here = os.path.dirname(os.path.abspath(__file__))
+for name, source in [("icc_srgb", "srgb_lrc.jpg"), ("icc_adobe", "adobe.png")]:
+    icc = Image.open(f"{here}/icc/{source}").info["icc_profile"]
+    img.save(f"{out}/src_{name}.jpg", icc_profile=icc)
+    Image.open(f"{out}/src_{name}.jpg").save(f"{out}/{name}.jxl", lossless_jpeg=True)
 
 for f in sorted(os.listdir(out)):
     print(f, os.path.getsize(f"{out}/{f}"))

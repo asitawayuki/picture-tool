@@ -15,6 +15,15 @@
     config: ProcessingConfig;
     outputFolder: string;
     selectedCount: number;
+    /** 「表示中の N 枚を選ぶ」の N（絞り込み後の、変換済みを除いた枚数）。選ぶものが残っていなければ 0 */
+    selectableCount: number;
+    /** 表示中のうち、変換の出力の名前なのでまとめて選ばない枚数 */
+    convertedCount: number;
+    /** 選んだ写真のうち、拡張子だけが違うもの（JPEG XL と JPEG など）の組の数 */
+    sameNameCount: number;
+    /** 出力先が、開いているフォルダー（元の写真の場所）と同じ */
+    outputIsSource: boolean;
+    onSelectVisible: () => void;
     /** 押せない理由。null なら押せる（App の `convertBlocker`） */
     blocker: Blocker | null;
     exifFrameEnabled: boolean;
@@ -33,6 +42,11 @@
     config = $bindable(),
     outputFolder,
     selectedCount,
+    selectableCount,
+    convertedCount,
+    sameNameCount,
+    outputIsSource,
+    onSelectVisible,
     blocker,
     exifFrameEnabled = $bindable(),
     presetNames,
@@ -64,7 +78,7 @@
    * 空欄は「無制限」ではない ── それを表すのは上のトグルなので、直前の値へ戻す。
    */
   function normalizeMaxWidth(value: number | null): number {
-    if (value === null) return lastMaxWidth;
+    if (value === null) return config.max_width ?? lastMaxWidth;
     const clamped = Math.min(Math.max(value, MAX_WIDTH_MIN), MAX_WIDTH_MAX);
     return Math.floor(clamped / 4) * 4;
   }
@@ -80,11 +94,8 @@
   }
 
   function toggleMaxWidth(enabled: boolean) {
-    config.max_width = enabled ? lastMaxWidth : null;
-  }
-
-  function commitMaxWidth() {
     if (config.max_width !== null) lastMaxWidth = config.max_width;
+    config.max_width = enabled ? lastMaxWidth : null;
   }
 </script>
 
@@ -147,7 +158,6 @@
               min={MAX_WIDTH_MIN}
               max={MAX_WIDTH_MAX}
               normalize={normalizeMaxWidth}
-              onchange={commitMaxWidth}
               hint={maxWidthLabel ? `→ ${maxWidthLabel}` : null}
             />
           </div>
@@ -186,6 +196,12 @@
       <p class="path" title={outputFolder || undefined}>
         {outputFolder || "未選択"}
       </p>
+      {#if outputIsSource}
+        <p class="warning" role="status">
+          <span class="caution" aria-hidden="true">●</span>
+          元の写真と同じフォルダーです。変換した写真が、元の写真と混ざって並びます
+        </p>
+      {/if}
       <Button variant="outlined" onclick={onPickOutputFolder}>フォルダーを選択...</Button>
     </Section>
 
@@ -199,6 +215,21 @@
 
   <!-- 主ボタンはパネル最下部に固定（spec §5-1） -->
   <div class="action">
+    <!-- 選択の操作だが、一覧のヘッダーには置かない。初期の窓幅でも空きが無く、
+         サイズのスライダーと絞り込みが畳まれる -->
+    {#if selectableCount > 0}
+      <Button variant="text" full onclick={onSelectVisible}>
+        表示中の {selectableCount} 枚を選ぶ{convertedCount > 0
+          ? `（変換済み ${convertedCount} 枚を除く）`
+          : ""}
+      </Button>
+    {/if}
+    {#if sameNameCount > 0}
+      <p class="same-name" role="status">
+        <span class="caution" aria-hidden="true">●</span>
+        同じ名前で形式の違う写真が {sameNameCount} 組あります。それぞれ変換され、出力は番号で分かれます
+      </p>
+    {/if}
     <BlockerLine {blocker} onAction={onBlockerAction} />
     <Button variant="filled" full disabled={blocker !== null} onclick={onProcess}>
       {selectedCount} 枚を変換
@@ -253,6 +284,16 @@
     font: var(--md-sys-typescale-body-sm);
     color: var(--md-sys-color-on-surface-variant);
     overflow-wrap: anywhere;
+  }
+
+  .warning {
+    margin: 0 0 var(--space-3);
+    font: var(--md-sys-typescale-body-sm);
+  }
+
+  .same-name {
+    margin: 0;
+    font: var(--md-sys-typescale-body-sm);
   }
 
   .frame-unsaved {

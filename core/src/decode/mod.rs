@@ -55,6 +55,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use image::codecs::jpeg::JpegDecoder;
 use image::{ColorType, DynamicImage, ImageDecoder as _, ImageReader};
 use jxl_oxide::integration::JxlDecoder;
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, Cursor, Read, Seek};
 use std::path::Path;
@@ -192,28 +193,70 @@ pub(crate) fn probe(path: &Path) -> Result<Header> {
 
 /// 画像をデコードする。JPEG XL / AVIF は形式固有の向きを適用済み、それ以外は向き未適用
 ///
-/// [`open_with_warnings`] の警告を捨てる包み（サムネイル・プレビュー用）。
+/// サムネイル・プレビュー用。警告は捨て、途中で切れた JPEG XL は読めたところまでを返す
+/// （JPEG も同じく、欠けた部分を埋めた絵で見せる）
 pub(crate) fn open(path: &Path, header: &Header) -> Result<DynamicImage> {
-    open_with_warnings(path, header).map(|(img, _)| img)
+    decode(path, header, false).map(|(img, _)| img)
 }
 
-/// [`open`] と同じくデコードし、ICC の扱いで起きた事象を警告として返す
+/// [`open`] と同じくデコードし、sRGB にできなかったこと（出力の色がずれる）を警告として返す
 ///
 /// JPEG / PNG / WebP は埋め込まれた ICC を sRGB へ変換する（[`crate::color::to_srgb`]）。
 /// ICC の失敗は警告にして続け、`Err` にしない（spec 2026-10-20「付随処理の失敗」）。
-/// JPEG XL / AVIF は色管理をしない（spec「やらないこと」）ので警告は常に空。
+/// JPEG XL / AVIF は色管理をしない（spec「やらないこと」）ので、画素が sRGB と確かめられなければ
+/// 警告する。色の情報を何も持たない AVIF は、ICC の無い JPEG などと同じく sRGB とみなす。
 ///
 /// **出力 512MB の上限は [`probe`] が判定済みで、ここでは判定しない。** 代わりに、デコーダが読んだ
 /// 寸法・色型（AVIF は宣言とファイルの大きさ）が `header` と同じことを確かめる。ヘッダを 2 回読むので、
 /// その間にファイルが差し替わると、見積もりと無関係な大きさを開くことになるため
+///
+/// **途中で切れた JPEG XL は `Err` にする。** jxl-oxide は欠けた部分を黒で埋めて成功させる。
+/// 器の無い形と、最後の箱の長さが 0 の形は箱の長さからは欠けが分からないので、絵を読み終える前に
+/// ファイルの終わりへ達したかで見分ける（JPEG は [`jpeg_is_complete`] で別に確かめる）
 pub(crate) fn open_with_warnings(
     path: &Path,
     header: &Header,
 ) -> Result<(DynamicImage, Vec<String>)> {
+    decode(path, header, true)
+}
+
+/// 画素の色が sRGB か（色管理をしない JPEG XL / AVIF だけで調べる）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceColor {
+    Srgb,
+    /// PQ / HLG
+    Hdr,
+    /// 広色域・sRGB と違う階調曲線・読めない色の情報
+    Other,
+}
+
+impl SourceColor {
+    fn warning(self) -> Option<String> {
+        match self {
+            SourceColor::Srgb => None,
+            SourceColor::Hdr => Some(
+                "This is an HDR (PQ / HLG) photo. Its colors are shifted in the converted JPEG",
+            ),
+            SourceColor::Other => Some(
+                "The colors of this photo are not sRGB, or could not be confirmed to be. \
+                 They are shifted in the converted JPEG",
+            ),
+        }
+        .map(str::to_string)
+    }
+}
+
+/// `for_output` は、出力を書くためのデコードか。途中で切れた JPEG XL を `Err` にし、
+/// JPEG XL / AVIF の色も確かめる
+fn decode(path: &Path, header: &Header, for_output: bool) -> Result<(DynamicImage, Vec<String>)> {
     let mut warnings = Vec::new();
     let img = match header.format {
         Format::Jxl => guarded(|| {
-            let mut decoder = jxl_decoder(path)?;
+            let ran_out = Cell::new(false);
+            let mut decoder = jxl_decoder_from(WatchEnd {
+                inner: bare_codestream(path)?,
+                ran_out: &ran_out,
+            })?;
             ensure!(
                 decoder.dimensions() == (header.width, header.height)
                     && decoder.color_type() == header.color,
@@ -223,7 +266,15 @@ pub(crate) fn open_with_warnings(
             let mut limits = image::Limits::no_limits();
             limits.max_alloc = Some(crate::budget::estimate::jxl_working_bytes(header));
             decoder.set_limits(limits)?;
-            Ok(DynamicImage::from_decoder(decoder)?)
+            let img = DynamicImage::from_decoder(decoder)?;
+            ensure!(
+                !(for_output && ran_out.get()),
+                "The JPEG XL data is truncated"
+            );
+            if for_output {
+                warnings.extend(jxl_hdr::jxl_color(path)?.warning());
+            }
+            Ok(img)
         }),
         Format::Avif => guarded(|| {
             let data = std::fs::read(path)?;
@@ -243,6 +294,9 @@ pub(crate) fn open_with_warnings(
             );
             let limits = frame_size_limits(primary, alpha)?;
             let color = av1::decode(&parsed.primary_item, limits.primary)?;
+            if for_output {
+                warnings.extend(layout.color(&color).warning());
+            }
             let alpha = match (&parsed.alpha_item, limits.alpha) {
                 (Some(a), Some(limit)) => Some(av1::decode(a, limit)?),
                 _ => None,
@@ -265,19 +319,11 @@ pub(crate) fn open_with_warnings(
                 CHANGED
             );
             let icc = decoder.icc_profile().unwrap_or_else(|e| {
-                warnings.push(format!(
-                    "Ignoring unreadable ICC profile in {}: {e}",
-                    path.display()
-                ));
+                warnings.push(format!("Ignoring unreadable ICC profile: {e}"));
                 None
             });
             let img = DynamicImage::from_decoder(decoder)?;
-            Ok(crate::color::to_srgb(
-                img,
-                icc.as_deref(),
-                path,
-                &mut warnings,
-            ))
+            Ok(crate::color::to_srgb(img, icc.as_deref(), &mut warnings))
         }),
     }
     .with_context(|| format!("Failed to open image: {}", path.display()))?;
@@ -374,10 +420,14 @@ pub(crate) fn jxl_exif(path: &Path) -> Result<Option<Vec<u8>>> {
     guarded(|| jxl::raw_exif(BufReader::new(File::open(path)?)))
 }
 
-/// JPEG XL のコンテナの箱が最後まで揃っているか（途中で切れたファイルを弾く）。
-/// 素のコードストリームと、最後の箱の長さが 0 のコンテナは見分けられないので `true`
-pub(crate) fn jxl_container_is_complete(path: &Path) -> Result<bool> {
-    guarded(|| jxl::container_is_complete(BufReader::new(File::open(path)?)))
+/// JPEG XL に Exif の箱があるか。[`jxl_exif`] の `None` が「無い」か「あるが取り出せない」かを見分ける
+pub(crate) fn jxl_has_exif(path: &Path) -> Result<bool> {
+    guarded(|| jxl::has_exif(BufReader::new(File::open(path)?)))
+}
+
+/// JPEG XL が途中で切れていないかを、画素を読まずに判定する
+pub(crate) fn jxl_completeness(path: &Path) -> Result<jxl::Completeness> {
+    guarded(|| jxl::completeness(BufReader::new(File::open(path)?)))
 }
 
 /// JPEG XL の XMP ボックス（`xml `、または中身が `xml ` の `brob`）を取り出す。
@@ -394,10 +444,33 @@ pub(crate) fn jxl_xmp(path: &Path) -> Result<Option<Vec<u8>>> {
 /// 一括変換はファイル単位で並列に動くので全体は遅くならない（1 枚だけを開くときは、
 /// 24MP の非可逆 JPEG XL で約 0.5 秒遅くなる）。
 fn jxl_decoder(path: &Path) -> Result<JxlDecoder<impl Read>> {
+    jxl_decoder_from(bare_codestream(path)?)
+}
+
+fn jxl_decoder_from<R: Read>(codestream: R) -> Result<JxlDecoder<R>> {
     Ok(JxlDecoder::with_thread_pool(
-        bare_codestream(path)?,
+        codestream,
         jxl_oxide::JxlThreadPool::none(),
     )?)
+}
+
+/// 終わりに達したかを覚える `Read`
+///
+/// `JxlDecoder` は最初の絵（keyframe）を読み終えた時点で読むのをやめる。終わりに達したなら、
+/// 絵の途中でデータが尽きている
+struct WatchEnd<'a, R> {
+    inner: R,
+    ran_out: &'a Cell<bool>,
+}
+
+impl<R: Read> Read for WatchEnd<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n == 0 {
+            self.ran_out.set(true);
+        }
+        Ok(n)
+    }
 }
 
 /// コンテナを剥がしたコードストリーム

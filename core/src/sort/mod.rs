@@ -19,9 +19,11 @@ mod trash;
 /// 計測用の入り口（`lib.rs` の `write_distribution_jpeg_for_measure`）
 pub(crate) use jpeg::write_distribution_jpeg;
 pub use run::{KeptPhoto, MovedPhoto, SortReport, execute_sort};
+pub(crate) use scan::JPEG_DIR;
 #[cfg(test)]
 pub(crate) mod test_jxl;
 
+use crate::FileStamp;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -76,6 +78,8 @@ pub struct SortPlan {
     pub inbox: PathBuf,
     pub root: PathBuf,
     pub items: Vec<SortItem>,
+    /// 同じ名前の JPEG XL が受け箱に無い JPEG（名前順）。動かさずに残す
+    pub orphan_jpegs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,10 +90,23 @@ pub struct SortItem {
     /// `2026-11-23 23:41:00`
     pub taken_at: Option<String>,
     pub action: SortAction,
+    /// 対の JPEG の書き出しが JPEG XL より 1 時間を超えて前（前の書き出しの残りで、現像が古いかもしれない）。
+    /// 写真の中の日時で比べ、比べられなければ偽
+    pub stale_pair: bool,
+    /// 上書きすると、行き先の古い版にだけ付いている★・タイトル・コメントが外れる
+    pub drops_metadata: bool,
     #[serde(skip)]
     pub(crate) jxl_path: PathBuf,
     #[serde(skip)]
     pub(crate) paired_jpeg_path: Option<PathBuf>,
+    /// 計画で読む前の印。実行がこれと違うファイルを移したり消したりしない
+    #[serde(skip)]
+    pub(crate) jxl_stamp: Option<FileStamp>,
+    #[serde(skip)]
+    pub(crate) paired_jpeg_stamp: Option<FileStamp>,
+    /// 切れていないかを箱の長さから判定できない。対の JPEG があっても、移す前にデコードして確かめる
+    #[serde(skip)]
+    pub(crate) needs_decode_check: bool,
 }
 
 /// 表示用の値だけを持つ項目。**境界の契約テスト（GUI）が代表値を作るためだけのもの**で、
@@ -108,8 +125,13 @@ impl SortItem {
             paired_jpeg_name: paired_jpeg_name.map(str::to_string),
             taken_at: taken_at.map(str::to_string),
             action,
+            stale_pair: false,
+            drops_metadata: false,
             jxl_path: PathBuf::new(),
             paired_jpeg_path: None,
+            jxl_stamp: None,
+            paired_jpeg_stamp: None,
+            needs_decode_check: false,
         }
     }
 }
@@ -138,21 +160,38 @@ pub enum JpegSource {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum KeepReason {
     NoCaptureDate,
-    Unreadable { message: String },
-    AmbiguousPair { candidates: Vec<String> },
+    Unreadable {
+        message: String,
+    },
+    AmbiguousPair {
+        candidates: Vec<String>,
+    },
     HdrWithoutPair,
-    NameCollision { others: Vec<String> },
+    NameCollision {
+        others: Vec<String>,
+    },
     OverwriteNotApproved,
-    TrashUnavailable { message: String },
-    Failed { message: String },
+    TrashUnavailable {
+        message: String,
+    },
+    /// 計画の後に、受け箱の写真か対の JPEG が書き直された
+    ChangedAfterPlan,
+    Failed {
+        message: String,
+    },
 }
 
 /// 受け箱を読んで、写真ごとの行き先・JPEG の用意の仕方・状態を決める
 pub fn plan_sort(inbox: &Path, root: &Path, config: &SortConfig) -> Result<SortPlan> {
     validate_sort_config(config)?;
     let (inbox, root) = validate_sort_folders(inbox, root)?;
-    let items = scan::build_items(&inbox, &root, config)?;
-    Ok(SortPlan { inbox, root, items })
+    let (items, orphan_jpegs) = scan::build_items(&inbox, &root, config)?;
+    Ok(SortPlan {
+        inbox,
+        root,
+        items,
+        orphan_jpegs,
+    })
 }
 
 #[cfg(test)]

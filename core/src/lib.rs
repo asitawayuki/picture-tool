@@ -8,10 +8,10 @@
 //!
 //! | 分類 | API |
 //! |------|-----|
-//! | 検証・収集 | [`validate_config`], [`is_supported_image`], [`collect_image_files`] |
+//! | 検証・収集 | [`validate_config`], [`is_supported_image`], [`collect_image_files`], [`is_output_name`], [`compare_names`] |
 //! | 変換 | [`process_image`], [`process_batch`]（[`ProgressCallback`] で進捗とキャンセル） |
 //! | EXIF | [`read_exif_info`], [`apply_orientation`], [`oriented_dimensions`], [`open_image_oriented`], [`image_dimensions_oriented`] |
-//! | base64 出力（GUI 用） | [`generate_thumbnail_base64`], [`generate_full_image_base64`], [`generate_exif_frame_preview_base64`]（下地は [`ExifFramePreviewSource`]） |
+//! | base64 出力（GUI 用） | [`generate_thumbnail_base64`], [`generate_full_image_base64`], [`generate_image_region_base64`], [`generate_exif_frame_preview_base64`]（下地は [`ExifFramePreviewSource`]） |
 //! | Exif フレーム | [`exif_frame::render_exif_frame`], [`exif_frame::AssetDirs`], [`exif_frame::ExifAssets`], [`exif_frame::preset`] |
 //! | メタデータ編集 | [`metadata::read_metadata`], [`metadata::write_metadata`], [`metadata::EditableMetadata`] |
 //! | 撮影日での振り分け | [`sort::plan_sort`]（計画。何も書かない）→ [`sort::execute_sort`]（実行。古い版は OS のゴミ箱へ。[`ProgressCallback`] で進捗とキャンセル）, [`sort::SortConfig`], [`sort::SortReport`] |
@@ -35,7 +35,8 @@
 //!   書くことは止められない（libdav1d のログ、`decode` の `guarded` が捕まえた panic の
 //!   既定 hook のメッセージ）。これは core の `eprintln!` ではなく、既知の制限として許容する。
 //! - **変換は元の画像ファイルを上書きしない。** 削除は `delete_originals` を
-//!   立てたときだけ。例外の 1 つが [`metadata::write_metadata`] で、これは
+//!   立てたときだけで、頼まれたとおりに作れなかった写真（Exif フレームを付けられない・HDR・
+//!   サイズ上限を超えた）と、変換の間に書き直された写真の元は残して警告する。例外の 1 つが [`metadata::write_metadata`] で、これは
 //!   元ファイルのメタデータセグメントのみを差し替える（画素は再エンコード
 //!   せずバイト単位で不変。読み戻し検証つきの原子的置換）。
 //!   もう 1 つの例外が振り分け（[`sort::execute_sort`]）で、検証済みの移動（コピーを確かめ、書き込みを済ませてから受け箱の元を消す）と、
@@ -56,6 +57,7 @@ mod encode;
 pub mod exif_frame;
 pub mod metadata;
 pub mod model_map;
+mod name_order;
 mod output_exif;
 pub mod sort;
 
@@ -65,12 +67,16 @@ pub mod sort;
 #[doc(hidden)]
 pub use budget::{Event, EventKind, MemoryBudget, OverMemoryLimit};
 
+pub use name_order::compare_names;
+
 use anyhow::{Context, Result};
 use budget::estimate::{Work, estimate};
 use image::metadata::Orientation;
 use image::{DynamicImage, GenericImageView};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -137,6 +143,17 @@ pub struct ProcessResult {
     /// 主機能であるサイズ制限が破られたことをサイレントにしないためのフラグ。
     #[serde(default)]
     pub size_limit_exceeded: bool,
+    /// 元ファイルを消した。`delete_originals` でも、残した写真では偽（理由は `warnings`）
+    #[serde(default)]
+    pub original_deleted: bool,
+    /// `X_processed.jpg` が既にあるか、同じ回のほかの写真が使うので、連番の名前にした。
+    /// 見慣れた名前のほうが古い版でありうるので、利用者に知らせる
+    #[serde(default)]
+    pub renamed: bool,
+    /// 色がずれた JPEG XL と同じ写真の JPEG（写真のフォルダーから見た相対パス。`X.jpg` か `jpeg/X.jpg`）。
+    /// 色がずれていない・JPEG が無いなら `None`
+    #[serde(default)]
+    pub paired_jpeg: Option<String>,
     /// 処理は成功したが利用者に伝えるべき事象（EXIF 読み取り失敗、Exif フレームの
     /// フォールバック、元ファイル削除の失敗など）。core は自ら出力せず呼び出し元に委ねる。
     #[serde(default)]
@@ -226,37 +243,22 @@ pub fn read_exif_info(path: &Path) -> Result<ExifInfo> {
             _ => f.display_value().to_string().parse::<u32>().ok(),
         });
 
-    let shutter_speed = exif_data
-        .get_field(exif::Tag::ExposureTime, exif::In::PRIMARY)
-        .and_then(|f| match &f.value {
+    let get_rational = |tag: exif::Tag| -> Option<exif::Rational> {
+        match &exif_data.get_field(tag, exif::In::PRIMARY)?.value {
             exif::Value::Rational(v) => v.first().copied(),
             _ => None,
-        })
-        .and_then(shutter_text);
+        }
+    };
 
-    let focal_length = exif_data
-        .get_field(exif::Tag::FocalLength, exif::In::PRIMARY)
-        .map(|f| {
-            let s = f.display_value().to_string();
-            if s.ends_with(" mm") {
-                s.replace(" mm", "mm")
-            } else if s.ends_with("mm") {
-                s
-            } else {
-                format!("{s}mm")
-            }
-        });
+    let shutter_speed = get_rational(exif::Tag::ExposureTime).and_then(shutter_text);
 
-    let f_number = exif_data
-        .get_field(exif::Tag::FNumber, exif::In::PRIMARY)
-        .map(|f| {
-            let s = f.display_value().to_string();
-            if s.starts_with("f/") {
-                s
-            } else {
-                format!("f/{s}")
-            }
-        });
+    let focal_length = get_rational(exif::Tag::FocalLength)
+        .and_then(|value| rounded(value, 1))
+        .map(|mm| format!("{mm}mm"));
+
+    let f_number = get_rational(exif::Tag::FNumber)
+        .and_then(|value| rounded(value, 2))
+        .map(|f| format!("f/{f}"));
 
     let orientation = exif_data
         .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
@@ -300,6 +302,17 @@ fn shutter_text(exif::Rational { num, denom }: exif::Rational) -> Option<String>
         return Some(format!("1/{}s", (1.0 / seconds).round()));
     }
     Some(format!("{}s", (seconds * 10.0).round() / 10.0))
+}
+
+/// 分数を小数 `digits` 桁までに丸める（末尾の 0 は付けない）。スマートフォンは F1.78 を
+/// `1.7799999713880652` になる分数で書く。0 と分母 0 は値が無いものとする
+fn rounded(exif::Rational { num, denom }: exif::Rational, digits: i32) -> Option<f64> {
+    if denom == 0 {
+        return None;
+    }
+    let scale = 10f64.powi(digits);
+    let value = (f64::from(num) / f64::from(denom) * scale).round() / scale;
+    (value > 0.0).then_some(value)
 }
 
 /// EXIF Orientation を画像に適用して「見たままの向き」に正規化する
@@ -382,8 +395,20 @@ pub fn validate_config(config: &ProcessingConfig) -> Result<()> {
     Ok(())
 }
 
-/// サポートされている画像形式かチェック
+/// `.` で始まる名前か。
+///
+/// Mac は exFAT などの外付けや SD カードに、写真ごとの付属ファイル `._DSC0001.jpg` を作る。
+/// 名前は写真でも中身は画像ではない
+pub(crate) fn is_hidden_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+}
+
+/// サポートされている画像形式かチェック（拡張子で見る。`.` で始まる名前は写真として扱わない）
 pub fn is_supported_image(path: &Path) -> bool {
+    if is_hidden_name(path) {
+        return false;
+    }
     if let Some(ext) = path.extension() {
         let ext = ext.to_string_lossy().to_lowercase();
         matches!(
@@ -397,12 +422,20 @@ pub fn is_supported_image(path: &Path) -> bool {
 
 /// 指定フォルダー内の画像ファイルを収集
 ///
+/// `recursive` が偽なら直下だけを見る。サブフォルダーまで広げるのは、利用者が求めたときだけにする
+/// （変換は `delete_originals` で元を消すので、知らないうちに広がると取り返しがつかない）。
 /// 走査できなかったエントリは戻り値の `skipped` に載せる。
 /// シンボリックリンクは辿らない（`follow_links(false)`）。
-pub fn collect_image_files(dir: &Path) -> CollectedImages {
+pub fn collect_image_files(dir: &Path, recursive: bool) -> CollectedImages {
     let mut result = CollectedImages::default();
+    let max_depth = if recursive { usize::MAX } else { 1 };
 
-    for entry in WalkDir::new(dir).follow_links(false) {
+    // 名前順に固定する。同じ名前の写真の連番は、入力の順で決まる
+    for entry in WalkDir::new(dir)
+        .max_depth(max_depth)
+        .follow_links(false)
+        .sort_by_file_name()
+    {
         match entry {
             Ok(entry) => {
                 // `Path::is_file` は fs::metadata 経由でリンクを常に解決してしまうため、
@@ -416,6 +449,26 @@ pub fn collect_image_files(dir: &Path) -> CollectedImages {
     }
 
     result
+}
+
+/// 変換の出力の名前（`X_processed.jpg`・`X_processed_N.jpg`）か
+///
+/// 出力先が入力と同じフォルダーのとき、前回の出力をもう一度変換しないために使う。名前の付け方は
+/// `write_new_output_file` と対。GUI の `outputName.ts` も同じ規則で、見本
+/// （`tests/fixtures/output_names.json`）を共有する
+pub fn is_output_name(path: &Path) -> bool {
+    let Some(stem) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".jpg"))
+    else {
+        return false;
+    };
+    let unnumbered = match stem.rsplit_once('_') {
+        Some((head, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => stem,
+    };
+    unnumbered.ends_with("_processed")
 }
 
 /// アルファを持つ画像を、ストレートアルファの over（`c·a + bg·(1−a)`）で背景色へ合成する。
@@ -455,6 +508,7 @@ pub fn process_image(
             config,
             exif_frame_config,
             assets,
+            0,
         )
     })
 }
@@ -480,7 +534,13 @@ fn max_bytes(config: &ProcessingConfig) -> u64 {
     (config.max_size_mb as u64).saturating_mul(1024 * 1024)
 }
 
-/// [`process_image`] の借りない版
+/// 元を残す理由のうち、Exif フレームを付けられなかったもの
+const NO_FRAME: &str = "the Exif frame was not added";
+/// 元を残す理由のうち、Exif を出力に載せられなかったもの（撮影日などは元にしか残らない）
+const NO_EXIF: &str = "its EXIF could not be carried over";
+
+/// [`process_image`] の借りない版。出力の名前は `first_number` 番（0 は番号なし）から空きを探す
+#[allow(clippy::too_many_arguments)]
 fn process_image_unbudgeted(
     input_path: &Path,
     header: &decode::Header,
@@ -488,7 +548,12 @@ fn process_image_unbudgeted(
     config: &ProcessingConfig,
     exif_frame_config: Option<&exif_frame::ExifFrameConfig>,
     assets: Option<&exif_frame::ExifAssets>,
+    first_number: u32,
 ) -> Result<ProcessResult> {
+    // 変換の間にほかのアプリが書き直していないかを、消す直前に比べる
+    let before = FileStamp::read(input_path)
+        .with_context(|| format!("Failed to read: {}", input_path.display()))?;
+
     // デコーダは欠けた部分を灰色で埋めて成功させる。JPEG XL / AVIF と同じく失敗にする
     let complete = decode::jpeg_is_complete(input_path)
         .with_context(|| format!("Failed to read: {}", input_path.display()))?;
@@ -500,7 +565,10 @@ fn process_image_unbudgeted(
 
     // core はライブラリであり stdout/stderr を持たない（GUI には届かない）。
     // 処理は続行するが利用者に伝えるべき事象はここに積み、ProcessResult で呼び出し元へ返す。
+    // 写真の名前は文に入れない（呼び出し元が、同じ警告を 1 行にまとめて名前を並べる）。
     let mut warnings = Vec::new();
+    // 頼まれたとおりの出力にならなかった理由。1 つでもあれば、`delete_originals` でも元を消さない
+    let mut shortfalls: Vec<&str> = Vec::new();
 
     // EXIF は Orientation の適用と Exif フレーム描画の両方で使うため一度だけ読む。
     let exif = match read_exif_info(input_path) {
@@ -509,11 +577,7 @@ fn process_image_unbudgeted(
             // 「EXIF が無い」「EXIF を解析できない」は read_exif_info が default を返す。
             // ここに来るのはファイルを開けない・形式を判定できない場合だけなので、
             // 黙って握りつぶさない（壊れた EXIF は下の output_exif::load が警告する）。
-            warnings.push(format!(
-                "Failed to read EXIF from {}: {:#}",
-                input_path.display(),
-                e
-            ));
+            warnings.push(format!("Failed to read EXIF: {e:#}"));
             ExifInfo::default()
         }
     };
@@ -522,16 +586,20 @@ fn process_image_unbudgeted(
     let source_exif = match output_exif::load(input_path, header.format) {
         Ok(exif) => exif,
         Err(e) => {
-            warnings.push(format!(
-                "Writing without EXIF: failed to read EXIF from {}: {e:#}",
-                input_path.display()
-            ));
+            warnings.push(format!("Writing without EXIF: failed to read it: {e:#}"));
+            shortfalls.push(NO_EXIF);
             None
         }
     };
 
     // ICC は sRGB へ変換済み（アルファを持ったまま変換してから、下で背景色へ合成する）
     let (img, decode_warnings) = decode::open_with_warnings(input_path, header)?;
+    // デコードの警告は、sRGB にできず色がずれるときだけ（HDR・広色域・変換できない ICC）
+    let mut paired_jpeg = None;
+    if !decode_warnings.is_empty() {
+        shortfalls.push("its colors could not be converted to sRGB");
+        paired_jpeg = find_paired_jpeg(input_path);
+    }
     warnings.extend(decode_warnings);
     let img = apply_orientation(img, exif.orientation);
     // JPEG にアルファは無い。モードを問わず、ここで背景色へ合成して確定させる
@@ -580,6 +648,9 @@ fn process_image_unbudgeted(
                     Ok(framed) => {
                         // core は自ら出力しない。フレームを諦めた等の事象は呼び出し元へ運ぶ。
                         warnings.extend(framed.warnings);
+                        if !framed.frame_drawn {
+                            shortfalls.push(NO_FRAME);
+                        }
                         Converted::Image(framed.image)
                     }
                     Err(e) => {
@@ -587,6 +658,7 @@ fn process_image_unbudgeted(
                             "Exif frame failed, falling back to pad only: {:#}",
                             e
                         ));
+                        shortfalls.push(NO_FRAME);
                         // フレームなしの pad と同じく、キャンバスを作らずに行を都度作る経路に渡す
                         convert_aspect_ratio_pad(img, config.bg_color)
                     }
@@ -627,14 +699,13 @@ fn process_image_unbudgeted(
                     "Writing without EXIF: EXIF of {} bytes does not fit in a JPEG segment",
                     tiff.len()
                 ));
+                shortfalls.push(NO_EXIF);
                 None
             }
             Ok(tiff) => tiff,
             Err(e) => {
-                warnings.push(format!(
-                    "Writing without EXIF: failed to rebuild EXIF for {}: {e:#}",
-                    input_path.display()
-                ));
+                warnings.push(format!("Writing without EXIF: failed to rebuild it: {e:#}"));
+                shortfalls.push(NO_EXIF);
                 None
             }
         }
@@ -654,7 +725,10 @@ fn process_image_unbudgeted(
             },
         )
     })?;
-    let output_path = write_new_output_file(input_path, output_folder, &encoded.bytes)?;
+    let (output_path, number) =
+        write_new_output_file(input_path, output_folder, first_number, |file| {
+            write_all_and_flush(file, &encoded.bytes)
+        })?;
 
     let final_size_mb = encoded.bytes.len() as f64 / (1024.0 * 1024.0);
 
@@ -663,16 +737,23 @@ fn process_image_unbudgeted(
             "Size limit not met: {:.1} MB > {} MB even at minimum quality {}",
             final_size_mb, config.max_size_mb, encoded.quality
         ));
+        shortfalls.push("the output exceeds the size limit");
     }
 
-    // 成功時のみ元ファイルを削除
-    if config.delete_originals
-        && let Err(e) = delete_original(input_path, &output_path)
-    {
-        warnings.push(format!(
-            "The original file was kept: {}: {e:#}",
-            input_path.display()
-        ));
+    // 頼まれたとおりに作れたときだけ元ファイルを削除
+    let mut original_deleted = false;
+    if config.delete_originals {
+        let kept = if shortfalls.is_empty() {
+            delete_original(input_path, &before, &output_path)
+                .err()
+                .map(|e| format!("{e:#}"))
+        } else {
+            Some(shortfalls.join(", "))
+        };
+        original_deleted = kept.is_none();
+        if let Some(reason) = kept {
+            warnings.push(format!("The original file was kept: {reason}"));
+        }
     }
 
     Ok(ProcessResult {
@@ -685,16 +766,54 @@ fn process_image_unbudgeted(
             None
         },
         size_limit_exceeded: !encoded.within_limit,
+        original_deleted,
+        renamed: number > 0,
+        paired_jpeg,
         warnings,
     })
 }
 
-/// 変換の元を消す。出力をディスクへ書き出せないときは消さずに理由を返す
-fn delete_original(input: &Path, output: &Path) -> Result<()> {
+/// JPEG XL と同じ写真の JPEG。同じフォルダーか、振り分けが配布用 JPEG を置く `jpeg/` にあるもの
+fn find_paired_jpeg(input: &Path) -> Option<String> {
+    if !input.extension()?.eq_ignore_ascii_case("jxl") {
+        return None;
+    }
+    let dir = input.parent()?;
+    let stem = input.file_stem()?.to_string_lossy();
+    [String::new(), format!("{}/", sort::JPEG_DIR)]
+        .iter()
+        .flat_map(|sub| ["jpg", "jpeg", "JPG", "JPEG"].map(|ext| format!("{sub}{stem}.{ext}")))
+        .find(|name| dir.join(name).is_file())
+}
+
+/// ファイルが書き直されたかを見分ける印（大きさと更新日時）
+#[derive(Debug, Clone, PartialEq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+        Ok(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+/// 変換の元を消す。出力をディスクへ書き出せないとき・`before` の後に元が書き直されたときは、
+/// 消さずに理由を返す（書き直された中身は、どこにも変換されていない）
+fn delete_original(input: &Path, before: &FileStamp, output: &Path) -> Result<()> {
     durable::sync_file(output)?;
     if let Some(dir) = output.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         durable::sync_dir(dir)?;
     }
+    anyhow::ensure!(
+        FileStamp::read(input).context("Failed to read it again")? == *before,
+        "it was changed by another app during the conversion"
+    );
     fs::remove_file(input).context("Failed to delete it")
 }
 
@@ -896,11 +1015,13 @@ fn process_batch_in(
     let cancelled = AtomicBool::new(false);
     let processed_count = AtomicUsize::new(0);
     let work = convert_work(config, exif_frame_config, assets);
+    let numbers = first_numbers(files, output_folder);
 
     pool.install(|| {
         files
             .par_iter()
-            .map(|path| {
+            .zip(&numbers)
+            .map(|(path, &first_number)| {
                 if cancelled.load(Ordering::Relaxed) {
                     return Err(anyhow::Error::new(Cancelled));
                 }
@@ -919,6 +1040,7 @@ fn process_batch_in(
                             config,
                             exif_frame_config,
                             assets,
+                            first_number,
                         );
                         (Some(lease), result)
                     }
@@ -1055,8 +1177,54 @@ pub fn image_dimensions_oriented(path: &Path) -> Result<(u32, u32)> {
     Ok(oriented_dimensions(raw, orientation))
 }
 
+/// 写真の中の範囲。**向きを適用した後**の見え方で、左上が (0, 0)、右下が (1, 1)
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ImageRegion {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl ImageRegion {
+    const WHOLE: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+    };
+
+    /// 画素の範囲 (左, 上, 幅, 高さ)。写真からはみ出す分は切り、1 画素は残す。
+    /// 端の画素は四捨五入で決める（隣り合う範囲が重ならず、隙間もできない）
+    fn pixels(&self, (w, h): (u32, u32)) -> Result<(u32, u32, u32, u32)> {
+        let values = [self.x, self.y, self.width, self.height];
+        if values.iter().any(|v| !v.is_finite()) || self.width <= 0.0 || self.height <= 0.0 {
+            anyhow::bail!("Invalid image region");
+        }
+        let span = |start: f64, length: f64, size: u32| {
+            let edge = |at: f64| (at.clamp(0.0, 1.0) * f64::from(size)).round() as u32;
+            let from = edge(start).min(size.saturating_sub(1));
+            (from, edge(start + length).max(from + 1) - from)
+        };
+        let (x, width) = span(self.x, self.width, w);
+        let (y, height) = span(self.y, self.height, h);
+        Ok((x, y, width, height))
+    }
+}
+
 /// フル解像度画像をbase64エンコードされたJPEG文字列として生成（プレビュー用）
 pub fn generate_full_image_base64(path: &Path, max_width: u32, max_height: u32) -> Result<String> {
+    generate_image_region_base64(path, &ImageRegion::WHOLE, max_width, max_height)
+}
+
+/// 写真の一部を**原寸から**切り出して、base64 エンコードされた JPEG 文字列にする（1 枚表示の拡大用）。
+/// 上限より大きければ縮小し、小さければ原寸のまま返す（引き伸ばさない）
+pub fn generate_image_region_base64(
+    path: &Path,
+    region: &ImageRegion,
+    max_width: u32,
+    max_height: u32,
+) -> Result<String> {
     use base64::Engine as _;
 
     let max_width = max_width.min(2560);
@@ -1064,9 +1232,13 @@ pub fn generate_full_image_base64(path: &Path, max_width: u32, max_height: u32) 
 
     // 予算は縮小・エンコードまで借りる（原寸の画像がその間も生きている）
     let jpeg_bytes = open_budgeted(budget::global(), path, &Work::View, |header| {
-        let img = open_oriented_unbudgeted(path, header)?;
+        let mut img = open_oriented_unbudgeted(path, header)?;
 
-        let (w, h) = img.dimensions();
+        let (x, y, w, h) = region.pixels(img.dimensions())?;
+        if (w, h) != img.dimensions() {
+            // 原寸と切り出しが同時に生きるのはここだけ（見積もりの「向きの複製」の区間に収まる）
+            img = img.crop_imm(x, y, w, h);
+        }
 
         let resized = if w > max_width || h > max_height {
             img.resize(max_width, max_height, image::imageops::FilterType::Lanczos3)
@@ -1190,33 +1362,62 @@ impl Converted {
     }
 }
 
-/// 出力ファイルを新規作成し、内容を書き込んで確定したパスを返す（重複時は連番）
+/// 出力の名前。`number` が 0 なら番号を付けない
+fn output_name(stem: &OsStr, number: u32) -> OsString {
+    let mut name = stem.to_os_string();
+    if number == 0 {
+        name.push("_processed.jpg");
+    } else {
+        name.push(format!("_processed_{number}.jpg"));
+    }
+    name
+}
+
+/// 出力の番号を探し始めるところを、入力の順に決める
+///
+/// 書く時に空きを探すだけだと、同じ名前の写真（`X.jxl` と `X.jpg` など）の番号が並列の処理の順で
+/// 入れ替わり、どちらから作ったかが実行のたびに変わる
+fn first_numbers(files: &[PathBuf], output_folder: &Path) -> Vec<u32> {
+    let mut next: HashMap<&OsStr, u32> = HashMap::new();
+    files
+        .iter()
+        .map(|file| {
+            // 名前が無いものは、変換が失敗にする
+            let Some(stem) = file.file_stem() else {
+                return 0;
+            };
+            let next = next.entry(stem).or_default();
+            while output_folder.join(output_name(stem, *next)).exists() {
+                *next += 1;
+            }
+            let number = *next;
+            *next += 1;
+            number
+        })
+        .collect()
+}
+
+/// 出力ファイルを新規作成し、内容を書き込んで、確定したパスと番号を返す（重複時は連番）
 ///
 /// `exists()` で調べてから作る方式は TOCTOU であり、`process_batch` は常に並列なので
 /// `sub1/photo.jpg` と `sub2/photo.jpg` を処理する2スレッドが同じ `photo_processed.jpg` を
 /// 掴んで片方を破壊しうる。`create_new(true)` は「作成」と「不在の確認」を OS 側で
 /// 不可分に行うため、勝者が1スレッドに定まる。
+///
+/// `write` が失敗したら、書きかけのファイルは消す。
 fn write_new_output_file(
     input_path: &Path,
     output_folder: &Path,
-    bytes: &encode::JpegBytes,
-) -> Result<PathBuf> {
+    first_number: u32,
+    write: impl FnOnce(File) -> std::io::Result<()>,
+) -> Result<(PathBuf, u32)> {
     // to_string_lossy は非UTF-8名を U+FFFD に丸め、異なる元ファイルを同じ stem に潰す。
     // OsString のまま組み立てて元の名前を保つ。
-    let stem = input_path
-        .file_stem()
-        .context("Failed to get file stem")?
-        .to_os_string();
+    let stem = input_path.file_stem().context("Failed to get file stem")?;
 
-    let mut counter: u32 = 0;
+    let mut counter = first_number;
     loop {
-        let mut filename = stem.clone();
-        if counter == 0 {
-            filename.push("_processed.jpg");
-        } else {
-            filename.push(format!("_processed_{}.jpg", counter));
-        }
-        let candidate = output_folder.join(filename);
+        let candidate = output_folder.join(output_name(stem, counter));
 
         match fs::OpenOptions::new()
             .write(true)
@@ -1225,12 +1426,12 @@ fn write_new_output_file(
         {
             Ok(file) => {
                 // 予約はできたので、以降の失敗では中途半端なファイルを残さない。
-                if let Err(e) = write_all_and_flush(file, bytes) {
+                if let Err(e) = write(file) {
                     let _ = fs::remove_file(&candidate);
                     return Err(e)
                         .with_context(|| format!("Failed to write: {}", candidate.display()));
                 }
-                return Ok(candidate);
+                return Ok((candidate, counter));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => counter += 1,
             Err(e) => {
@@ -1380,12 +1581,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn is_supported_image_rejects_names_starting_with_a_dot() {
+        assert!(!is_supported_image(Path::new("/card/._DSC0001.jpg")));
+        assert!(!is_supported_image(Path::new(".hidden.jxl")));
+        // 見るのはファイルの名前だけ。親のフォルダーや途中の点では外さない
+        assert!(is_supported_image(Path::new("/home/u/.photos/a.b.jpg")));
+    }
+
     // =========================================================
     // ファイル収集
     // =========================================================
 
     #[test]
-    fn collect_image_files_finds_images_in_subdirectories() {
+    fn collect_image_files_goes_into_subdirectories_only_when_asked() {
         let dir = tempfile::tempdir().unwrap();
         let sub = dir.path().join("subdir");
         fs::create_dir(&sub).unwrap();
@@ -1393,15 +1602,21 @@ mod tests {
         create_test_image(&dir.path().join("root.jpg"), 10, 10);
         create_test_image(&sub.join("nested.png"), 10, 10);
         fs::write(dir.path().join("readme.txt"), b"text").unwrap();
+        fs::write(dir.path().join("._root.jpg"), b"Mac OS X").unwrap();
 
-        let files = collect_image_files(dir.path()).files;
-        assert_eq!(files.len(), 2);
+        assert_eq!(
+            collect_image_files(dir.path(), false).files,
+            [dir.path().join("root.jpg")]
+        );
+        let mut all = collect_image_files(dir.path(), true).files;
+        all.sort();
+        assert_eq!(all, [dir.path().join("root.jpg"), sub.join("nested.png")]);
     }
 
     #[test]
     fn collect_image_files_returns_empty_for_empty_dir() {
         let dir = tempfile::tempdir().unwrap();
-        let files = collect_image_files(dir.path()).files;
+        let files = collect_image_files(dir.path(), true).files;
         assert!(files.is_empty());
     }
 
@@ -1667,8 +1882,8 @@ mod tests {
             delete_originals: true,
             ..test_config()
         };
-        let result = process_image(&input, out.path(), &config, None, None);
-        assert!(result.is_ok());
+        let result = process_image(&input, out.path(), &config, None, None).unwrap();
+        assert!(result.original_deleted);
         assert!(
             !input.exists(),
             "delete_originals=trueなのに元ファイルが残っている"
@@ -1719,6 +1934,250 @@ mod tests {
         assert!(!input.exists());
     }
 
+    /// 頼まれたとおりに作れなかった写真の元は、削除オンでも残して理由を知らせる
+    fn assert_original_is_kept(input: &Path, result: &ProcessResult, reason: &str) {
+        assert!(input.exists(), "{reason}: 元を消した");
+        assert!(!result.original_deleted, "{reason}");
+        assert!(Path::new(&result.output_path).exists(), "{reason}");
+        let kept: Vec<_> = result
+            .warnings
+            .iter()
+            .filter(|w| w.starts_with("The original file was kept"))
+            .collect();
+        assert_eq!(kept.len(), 1, "{:?}", result.warnings);
+        assert!(kept[0].contains(reason), "{kept:?}");
+    }
+
+    #[test]
+    fn delete_originals_keeps_a_photo_over_the_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let input = dir.path().join("noise.jpg");
+        create_incompressible_image(&input, 2000, 2500);
+
+        let config = ProcessingConfig {
+            mode: ConversionMode::Quality,
+            max_size_mb: 1,
+            delete_originals: true,
+            ..test_config()
+        };
+        let result = process_image(&input, out.path(), &config, None, None).unwrap();
+        assert!(result.size_limit_exceeded, "前提が崩れている");
+        assert_original_is_kept(&input, &result, "size limit");
+    }
+
+    #[test]
+    fn delete_originals_keeps_a_photo_whose_frame_was_not_added() {
+        let assets = exif_frame::ExifAssets::load(exif_frame::AssetDirs {
+            user_logos_dir: None,
+            user_fonts_dir: None,
+            user_model_map: None,
+            user_presets_dir: None,
+        })
+        .unwrap();
+        let config = ProcessingConfig {
+            mode: ConversionMode::Pad,
+            delete_originals: true,
+            ..test_config()
+        };
+        let convert = |width, height, font_path: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("photo.jpg");
+            create_test_image(&input, width, height);
+            let mut frame = exif_frame::ExifFrameConfig::default();
+            frame.font.font_path = font_path.map(str::to_string);
+            let result =
+                process_image(&input, dir.path(), &config, Some(&frame), Some(&assets)).unwrap();
+            (dir, input, result)
+        };
+
+        // 短辺 200px 未満は帯を描けない。フォントが読めないときはフレームなしの pad になる
+        let (_small, input, result) = convert(300, 199, None);
+        assert_original_is_kept(&input, &result, "frame was not added");
+        let (_font, input, result) = convert(300, 200, Some("/nonexistent/font.ttf"));
+        assert_original_is_kept(&input, &result, "frame was not added");
+        // フレームを付けられた写真の元は消える
+        let (_ok, input, result) = convert(300, 200, None);
+        assert_eq!(result.warnings, Vec::<String>::new());
+        assert!(!input.exists());
+    }
+
+    /// Exif を載せられなかった写真は、撮影日などが元にしか残らない
+    #[test]
+    fn delete_originals_keeps_a_photo_whose_exif_was_not_carried_over() {
+        let fixture = |name: &str| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            fs::read(path.join(name)).unwrap()
+        };
+        let field = |tag, value| exif::Field {
+            tag,
+            ifd_num: exif::In::PRIMARY,
+            value,
+        };
+        let make = || field(exif::Tag::Make, exif::Value::Ascii(vec![b"M".to_vec()]));
+        let png = |fields: &[exif::Field]| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("a.jpg");
+            write_jpeg_with_exif(&path, fields);
+            fs::read(path).unwrap()
+        };
+        let mut broken = png(&[make()]);
+        let tiff = broken.windows(4).position(|w| w == b"Exif").unwrap() + 6;
+        broken[tiff..tiff + 4].copy_from_slice(b"XX\0\0");
+        for (name, bytes, kept) in [
+            ("ok.jpg", png(&[make()]), false),
+            ("broken.jpg", broken, true),
+            ("ok.jxl", fixture("exif_brob.jxl"), false),
+            ("broken.jxl", fixture("broken_brob.jxl"), true),
+            // 大きすぎて取り出さない Exif
+            ("huge.jxl", fixture("exif_bomb.jxl"), true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join(name);
+            fs::write(&input, bytes).unwrap();
+            let config = ProcessingConfig {
+                delete_originals: true,
+                ..test_config()
+            };
+            let result = process_image(&input, dir.path(), &config, None, None).unwrap();
+            if kept {
+                assert_original_is_kept(&input, &result, "EXIF could not be carried over");
+            } else {
+                assert_eq!(result.warnings, Vec::<String>::new(), "{name}");
+                assert!(!input.exists(), "{name}");
+            }
+        }
+    }
+
+    /// 同じ名前の写真の番号は、並列の処理の順ではなく入力の順で決まる
+    #[test]
+    fn output_numbers_follow_the_input_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        // 前の写真ほど大きく、終わるのが遅い
+        let files: Vec<PathBuf> = [1600, 800, 400, 20]
+            .iter()
+            .enumerate()
+            .map(|(i, &size)| {
+                let sub = dir.path().join(i.to_string());
+                fs::create_dir(&sub).unwrap();
+                let path = sub.join("photo.png");
+                create_test_image(&path, size, size);
+                path
+            })
+            .collect();
+        fs::write(out.path().join("photo_processed_1.jpg"), b"old").unwrap();
+        let results = process_batch_in(
+            &roomy_budget(),
+            Some(4),
+            &files,
+            out.path(),
+            &test_config(),
+            None,
+            None,
+            None,
+        );
+        let names: Vec<_> = results
+            .iter()
+            .map(|r| {
+                let r = r.as_ref().unwrap();
+                let name = Path::new(&r.output_path).file_name().unwrap();
+                (name.to_string_lossy().into_owned(), r.renamed)
+            })
+            .collect();
+        let expected = [
+            ("photo_processed.jpg", false),
+            ("photo_processed_2.jpg", true),
+            ("photo_processed_3.jpg", true),
+            ("photo_processed_4.jpg", true),
+        ];
+        assert_eq!(names, expected.map(|(name, r)| (name.to_string(), r)));
+        assert_eq!(
+            fs::read(out.path().join("photo_processed_1.jpg")).unwrap(),
+            b"old"
+        );
+    }
+
+    /// 変換の間にほかのアプリが書き直した元は、消すと書き直した中身が失われる
+    #[test]
+    fn an_original_changed_during_the_conversion_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("photo.jpg");
+        let output = dir.path().join("out.jpg");
+        fs::write(&output, b"out").unwrap();
+        let write = |content: &[u8], seconds: u64| {
+            fs::write(&input, content).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            File::options()
+                .write(true)
+                .open(&input)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+
+        write(b"first", 1000);
+        let before = FileStamp::read(&input).unwrap();
+        // 大きさだけ・更新日時だけの違いでも気づく
+        for (content, seconds) in [(&b"longer"[..], 1000), (&b"other"[..], 1001)] {
+            write(content, seconds);
+            let error = delete_original(&input, &before, &output).unwrap_err();
+            assert!(format!("{error:#}").contains("changed"), "{error:#}");
+            assert_eq!(fs::read(&input).unwrap(), content);
+        }
+        write(b"first", 1000);
+        delete_original(&input, &before, &output).unwrap();
+        assert!(!input.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_original_that_cannot_be_deleted_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let input = dir.path().join("photo.jpg");
+        create_test_image(&input, 40, 50);
+        let set_mode = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode));
+        set_mode(0o555).unwrap();
+        let config = ProcessingConfig {
+            delete_originals: true,
+            ..test_config()
+        };
+        let result = process_image(&input, out.path(), &config, None, None);
+        set_mode(0o755).unwrap();
+        assert_original_is_kept(&input, &result.unwrap(), "Failed to delete it");
+    }
+
+    #[test]
+    fn a_half_written_output_is_removed() {
+        let out = tempfile::tempdir().unwrap();
+        let error = write_new_output_file(Path::new("photo.jpg"), out.path(), 0, |mut file| {
+            file.write_all(b"half")?;
+            assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1, "前提");
+            Err(std::io::Error::other("disk full"))
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("disk full"), "{error:#}");
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn output_names_are_recognised() {
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/output_names.json")).unwrap();
+        for (key, expected) in [("output", true), ("not_output", false)] {
+            for name in sample[key].as_array().unwrap() {
+                let name = name.as_str().unwrap();
+                assert_eq!(
+                    is_output_name(&Path::new("in").join(name)),
+                    expected,
+                    "{name}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn delete_originals_false_keeps_source() {
         let dir = tempfile::tempdir().unwrap();
@@ -1730,7 +2189,8 @@ mod tests {
             delete_originals: false,
             ..test_config()
         };
-        process_image(&input, out.path(), &config, None, None).unwrap();
+        let result = process_image(&input, out.path(), &config, None, None).unwrap();
+        assert!(!result.original_deleted);
         assert!(
             input.exists(),
             "delete_originals=falseなのに元ファイルが削除された"
@@ -1942,6 +2402,62 @@ mod tests {
 
         let result = generate_full_image_base64(&img_path, 10000, 10000).unwrap();
         assert!(!result.is_empty());
+    }
+
+    /// 範囲は原寸から切り出す。向きは適用した後の見え方で数える
+    #[test]
+    fn image_region_is_cut_from_the_original_pixels() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quarters.png");
+        // 左上から時計回りに 赤・緑・青・白 の 384x192
+        let quarters = image::RgbImage::from_fn(384, 192, |x, y| match (x < 192, y < 96) {
+            (true, true) => image::Rgb([255, 0, 0]),
+            (false, true) => image::Rgb([0, 255, 0]),
+            (false, false) => image::Rgb([0, 0, 255]),
+            (true, false) => image::Rgb([255, 255, 255]),
+        });
+        quarters.save(&path).unwrap();
+        let cut = |x, y, width, height, max: u32| {
+            let region = ImageRegion {
+                x,
+                y,
+                width,
+                height,
+            };
+            generate_image_region_base64(&path, &region, max, max).map(|text| {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .unwrap();
+                image::load_from_memory(&bytes).unwrap().into_rgb8()
+            })
+        };
+        let near = |pixel: &image::Rgb<u8>, want: [u8; 3]| {
+            pixel.0.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 12)
+        };
+
+        // 右下の 1/4 は原寸の 192x96 のまま。全体を縮めた絵の引き伸ばしではない
+        let blue = cut(0.5, 0.5, 0.5, 0.5, 1000).unwrap();
+        assert_eq!(blue.dimensions(), (192, 96));
+        let off = blue
+            .enumerate_pixels()
+            .find(|(_, _, p)| !near(p, [0, 0, 255]));
+        assert_eq!(off, None);
+
+        // 上限を超えれば縦横比を保って縮める
+        assert_eq!(cut(0.5, 0.5, 0.5, 0.5, 50).unwrap().dimensions(), (50, 25));
+        // はみ出した分は切る。幅の無い範囲も 1 画素は残る
+        assert_eq!(
+            cut(0.75, -0.5, 9.0, 1.0, 1000).unwrap().dimensions(),
+            (96, 96)
+        );
+        assert_eq!(
+            cut(1.0, 0.0, 0.1, 1.0, 1000).unwrap().dimensions(),
+            (1, 192)
+        );
+        // 数でない値・空の範囲は断る
+        assert!(cut(f64::NAN, 0.0, 1.0, 1.0, 1000).is_err());
+        assert!(cut(0.0, 0.0, 0.0, 1.0, 1000).is_err());
     }
 
     // =========================================================
@@ -2280,6 +2796,40 @@ mod tests {
     }
 
     /// シャッター速度は出力画像に焼き込む。割り切れない値の桁を垂れ流さない
+    /// F 値は小数 2 桁、焦点距離は 1 桁まで。0 と分母 0 は値が無いものとする
+    #[test]
+    fn aperture_and_focal_length_are_rounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jpg");
+        let read = |f_number: (u32, u32), focal_length: (u32, u32)| {
+            let field = |tag, (num, denom)| exif::Field {
+                tag,
+                ifd_num: exif::In::PRIMARY,
+                value: exif::Value::Rational(vec![exif::Rational { num, denom }]),
+            };
+            write_jpeg_with_exif(
+                &path,
+                &[
+                    field(exif::Tag::FNumber, f_number),
+                    field(exif::Tag::FocalLength, focal_length),
+                ],
+            );
+            let info = read_exif_info(&path).unwrap();
+            (info.f_number, info.focal_length)
+        };
+        let text = |f: &str, mm: &str| (Some(f.to_string()), Some(mm.to_string()));
+
+        // iPhone の書き方（1.7799999713880652 と 6.764999865652793）
+        assert_eq!(
+            read((1_244_236, 699_009), (251_773, 37_217)),
+            text("f/1.78", "6.8mm")
+        );
+        assert_eq!(read((28, 10), (35, 1)), text("f/2.8", "35mm"));
+        assert_eq!(read((8, 1), (1050, 10)), text("f/8", "105mm"));
+        assert_eq!(read((0, 0), (0, 1)), (None, None));
+        assert_eq!(read((0, 1), (50, 0)), (None, None));
+    }
+
     #[test]
     fn shutter_speed_is_written_the_way_cameras_show_it() {
         use exif::{Field, In, Rational, Tag, Value};
@@ -2443,7 +2993,7 @@ mod tests {
         create_test_image(&root.path().join("real.jpg"), 10, 10);
         std::os::unix::fs::symlink(&target, root.path().join("link.jpg")).unwrap();
 
-        let collected = collect_image_files(root.path());
+        let collected = collect_image_files(root.path(), true);
         let names: Vec<String> = collected
             .files
             .iter()
@@ -2460,7 +3010,7 @@ mod tests {
     #[test]
     fn collect_image_files_reports_unreadable_paths_as_skipped() {
         // 走査できなかったエントリが黙って消えると「件数が減った」ことに気づけない。
-        let collected = collect_image_files(Path::new("/nonexistent/folder"));
+        let collected = collect_image_files(Path::new("/nonexistent/folder"), false);
         assert!(collected.files.is_empty());
         assert!(
             !collected.skipped.is_empty(),

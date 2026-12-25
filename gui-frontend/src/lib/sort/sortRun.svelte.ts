@@ -3,6 +3,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   cancelSort,
   loadSortSettings,
+  openSortRoot,
   pickSortFolder,
   previewSort,
   runSort,
@@ -17,7 +18,7 @@ import { summarize } from "./sortLabels";
  * 振り分けモードの設定・一覧・実行。
  *
  * 受け箱とルートは Rust が持つ（このストアは表示のために写しを持つだけ）。
- * 一覧は「開いたとき・設定を変えたとき・実行の後・読み直すボタン」で
+ * 一覧は「開いたとき・窓に戻ったとき・設定を変えたとき・実行の後・読み直すボタン」で
  * `preview_sort` を呼び直す（spec §8）。
  */
 export function createSortRun() {
@@ -34,15 +35,18 @@ export function createSortRun() {
 
   let registered = $derived(settings !== null && settings.inbox !== null && settings.root !== null);
 
+  /** 登録はあるが、今は見つからない。計画は立てられない */
+  let missing = $derived(settings !== null && (settings.inbox_missing || settings.root_missing));
+
   /** 実行できるか。移す写真が 1 枚も無いときは押させない。変換の実行中は
    *  このストアが知らないので `converting: false` で数え、App が上乗せして止める */
   let canRun = $derived(
-    sortBlocker({ registered, running, converting: false, loading, plan }) === null,
+    sortBlocker({ registered, missing, running, converting: false, loading, plan }) === null,
   );
 
   async function refresh(): Promise<void> {
     const token = ++refreshToken;
-    if (!registered) {
+    if (!registered || missing) {
       plan = null;
       planError = null;
       loading = false;
@@ -72,9 +76,38 @@ export function createSortRun() {
   /** モードを開いたとき。保存済みの登録を読み、一覧を出す */
   async function load(): Promise<void> {
     beginLoading();
+    const token = refreshToken;
     try {
-      settings = await loadSortSettings();
+      const next = await loadSortSettings();
+      if (token !== refreshToken) return;
+      settings = next;
     } catch (e) {
+      if (token !== refreshToken) return;
+      loading = false;
+      toast.error(`振り分けの設定を読めませんでした: ${describeError(e)}`);
+      return;
+    }
+    await refresh();
+  }
+
+  /**
+   * 窓に戻ったとき。受け箱の中身も、フォルダーが見つかるかも変わりうるので、登録から読み直す。
+   * 区切り時刻と品質は画面の値を残す ── 窓へ戻るクリックでスライダーをつかんだとき、
+   * 保存した値で引き戻さないため
+   */
+  async function recheck(): Promise<void> {
+    if (running) return;
+    beginLoading();
+    const token = refreshToken;
+    try {
+      const next = await loadSortSettings();
+      if (token !== refreshToken) return;
+      settings =
+        settings === null
+          ? next
+          : { ...next, cutoff_hour: settings.cutoff_hour, quality: settings.quality };
+    } catch (e) {
+      if (token !== refreshToken) return;
       loading = false;
       toast.error(`振り分けの設定を読めませんでした: ${describeError(e)}`);
       return;
@@ -97,6 +130,9 @@ export function createSortRun() {
     },
     get registered() {
       return registered;
+    },
+    get missing() {
+      return missing;
     },
     get running() {
       return running;
@@ -159,17 +195,20 @@ export function createSortRun() {
     },
 
     refresh,
+    recheck,
 
-    async run(): Promise<void> {
-      if (running || !canRun) return;
+    /** 実行した結果を返す。始めなかった・やめた・失敗したときは null */
+    async run(): Promise<SortReport | null> {
+      if (running || !canRun) return null;
+      let report: SortReport | null = null;
       running = true;
       progress = { current: 0, total: plan ? summarize(plan).photos : 0, file_name: "" };
       try {
-        const report = await runSort();
+        report = await runSort();
         if (report === null) {
-          // 利用者が OS の確認で上書きを断った。何も動いていないので一覧もそのまま
-          toast.warning("上書きをやめました");
-          return;
+          // 利用者が OS の確認で「やめる」を選んだ。何も動いていないので一覧もそのまま
+          toast.warning("振り分けをやめました。写真は移していません");
+          return null;
         }
         result = report;
       } catch (e) {
@@ -179,6 +218,16 @@ export function createSortRun() {
         progress = null;
       }
       await refresh();
+      return report;
+    },
+
+    /** 登録したルートを開く */
+    async openRoot(): Promise<void> {
+      try {
+        await openSortRoot();
+      } catch (e) {
+        toast.error(`ルートを開けませんでした: ${describeError(e)}`);
+      }
     },
 
     async cancel(): Promise<void> {

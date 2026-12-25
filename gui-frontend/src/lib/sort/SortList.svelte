@@ -6,13 +6,15 @@
   interface Props {
     plan: SortPlan | null;
     registered: boolean;
+    /** 登録したフォルダーが今は見つからない */
+    missing: boolean;
     loading: boolean;
     /** 計画を立てられなかった理由 */
     error: string | null;
     onRefresh: () => void;
   }
 
-  let { plan, registered, loading, error, onRefresh }: Props = $props();
+  let { plan, registered, missing, loading, error, onRefresh }: Props = $props();
 </script>
 
 <div class="list">
@@ -29,9 +31,26 @@
     </Button>
   </header>
 
+  {#if plan && plan.orphan_jpegs.length > 0}
+    <details class="orphans">
+      <summary>
+        JPEG XL の無い JPEG が {plan.orphan_jpegs.length} 枚あります。動かさずに受け箱に残します
+      </summary>
+      <ul>
+        {#each plan.orphan_jpegs as name, i (i)}
+          <li>{name}</li>
+        {/each}
+      </ul>
+    </details>
+  {/if}
+
   <div class="scroll">
     {#if !registered}
       <p class="empty">受け箱とルートを登録すると、ここに振り分けの一覧が出ます。</p>
+    {:else if missing}
+      <p class="empty">
+        受け箱かルートが見つかりません。ドライブがつながっているか確かめてください。登録は残っています。
+      </p>
     {:else if error}
       <p class="empty error">一覧を作れませんでした: {error}</p>
     {:else if plan === null}
@@ -57,10 +76,28 @@
               <td class="time">{item.taken_at ?? "—"}</td>
               {#if action.kind === "move"}
                 <td class="dest">{action.folder}</td>
-                <td>{action.jpeg === "paired" ? "JPEG を移す" : "JPEG を作る"}</td>
+                <td>
+                  {action.jpeg === "paired" ? "JPEG を移す" : "JPEG を作る"}
+                  {#if item.stale_pair}
+                    <span
+                      class="caution"
+                      title="JPEG XL より 1 時間を超えて前に書き出した JPEG です。前の書き出しの残りかもしれません"
+                    >
+                      JPEG が古い
+                    </span>
+                  {/if}
+                </td>
                 <td>
                   {#if action.overwrite}
                     <span class="mark" title="行き先の同名の JPEG を置き換えます">上書き</span>
+                    {#if item.drops_metadata}
+                      <span
+                        class="caution"
+                        title="行き先の古い版にだけ付いている★・タイトル・コメントが外れます"
+                      >
+                        ★などが外れる
+                      </span>
+                    {/if}
                   {:else}
                     <span class="moved">移動</span>
                   {/if}
@@ -116,6 +153,29 @@
 
   .caution {
     color: var(--md-sys-color-caution);
+  }
+
+  .orphans {
+    flex-shrink: 0;
+    padding: var(--space-2) var(--space-4);
+    border-bottom: 1px solid var(--md-sys-color-outline-variant);
+    font: var(--md-sys-typescale-body-sm);
+  }
+
+  .orphans summary {
+    color: var(--md-sys-color-caution);
+    cursor: pointer;
+  }
+
+  .orphans ul {
+    max-height: 30vh;
+    margin: var(--space-2) 0 0;
+    padding-left: var(--space-5);
+    overflow-y: auto;
+  }
+
+  .orphans li {
+    overflow-wrap: anywhere;
   }
 
   .moved {

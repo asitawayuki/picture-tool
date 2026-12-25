@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ConvertOptions,
+  ConvertSettings,
   FolderEntry,
   ImageEntry,
   ProcessingConfig,
@@ -74,6 +76,21 @@ export async function processImages(
   });
 }
 
+/** 前回の変換の設定。覚えてある出力先への書き込みは、Rust 側がこの中で許可する */
+export async function loadConvertSettings(): Promise<ConvertSettings> {
+  return invoke("load_convert_settings");
+}
+
+/** 変換の設定を保存する。出力先は渡さない（選んだときに Rust 側が保存する） */
+export async function saveConvertOptions(options: ConvertOptions): Promise<void> {
+  return invoke("save_convert_options", { options });
+}
+
+/** 直前の変換の出力先を、OS のファイルマネージャーで開く */
+export async function openOutputFolder(): Promise<void> {
+  return invoke("open_output_folder");
+}
+
 export async function cancelProcessing(): Promise<void> {
   return invoke("cancel_processing");
 }
@@ -84,6 +101,16 @@ export async function getFullImage(
   maxHeight: number,
 ): Promise<string> {
   return invoke("get_full_image", { path, maxWidth, maxHeight });
+}
+
+/** 写真の一部を原寸から切り出す。範囲は向きを適用した見え方で、写真の幅と高さを 1 とする */
+export async function getImageRegion(
+  path: string,
+  region: { x: number; y: number; width: number; height: number },
+  maxWidth: number,
+  maxHeight: number,
+): Promise<string> {
+  return invoke("get_image_region", { path, region, maxWidth, maxHeight });
 }
 
 export async function getExifInfo(path: string): Promise<ExifInfo> {
@@ -203,6 +230,11 @@ export async function previewSort(): Promise<SortPlan> {
  */
 export async function runSort(): Promise<SortReport | null> {
   return invoke("run_sort");
+}
+
+/** 登録したルートを、OS のファイルマネージャーで開く */
+export async function openSortRoot(): Promise<void> {
+  return invoke("open_sort_root");
 }
 
 export async function cancelSort(): Promise<void> {

@@ -39,8 +39,14 @@ pub struct SortArgs {
     pub dry_run: bool,
 }
 
+/// 対の JPEG が JPEG XL より 1 時間を超えて古い
+const OLDER_PAIR: &str = "older paired jpeg";
+/// 行き先の古い版にだけ★・タイトル・コメントが付いている
+const DROPS_METADATA: &str = "drops rating/title/comment";
+
 /// 計画の 1 行（タブ区切り）: 名前・撮影日時（無ければ `-`）・行き先（`yymmdd` か `inbox`）・
-/// `move` / `generate`・状態（`overwrite`・残す理由・空）
+/// `move` / `generate`・状態（`overwrite`・[`OLDER_PAIR`]・[`DROPS_METADATA`]・残す理由・空。
+/// 2 つ以上なら `, ` で区切る）
 pub fn plan_line(item: &SortItem) -> String {
     let taken_at = item.taken_at.as_deref().unwrap_or("-");
     let (destination, action, state) = match &item.action {
@@ -54,11 +60,15 @@ pub fn plan_line(item: &SortItem) -> String {
                 picture_tool_core::sort::JpegSource::Paired => "move",
                 picture_tool_core::sort::JpegSource::Generate => "generate",
             },
-            if *overwrite {
-                "overwrite".to_string()
-            } else {
-                String::new()
-            },
+            [
+                (*overwrite, "overwrite"),
+                (item.drops_metadata, DROPS_METADATA),
+                (item.stale_pair, OLDER_PAIR),
+            ]
+            .into_iter()
+            .filter_map(|(applies, text)| applies.then_some(text))
+            .collect::<Vec<_>>()
+            .join(", "),
         ),
         SortAction::Keep { reason } => ("inbox", "move", keep_reason_text(reason)),
     };
@@ -81,6 +91,9 @@ pub fn keep_reason_text(reason: &KeepReason) -> String {
         KeepReason::TrashUnavailable { message } => {
             format!("recycle bin unavailable: {message}")
         }
+        KeepReason::ChangedAfterPlan => {
+            "changed by another app during the sort (run it again)".into()
+        }
         KeepReason::Failed { message } => format!("failed: {message}"),
     }
 }
@@ -91,6 +104,20 @@ pub fn sort_exit_code(report: &SortReport) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// 対になる JPEG XL の無い JPEG は動かさない。黙って残すと、受け箱を空にしたときに失う
+fn print_orphans(names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    eprintln!(
+        "{} JPEG(s) stay in the inbox: no JPEG XL with the same name",
+        names.len()
+    );
+    for name in names {
+        eprintln!("  {name}");
     }
 }
 
@@ -105,6 +132,7 @@ pub fn run(args: &SortArgs) -> Result<ExitCode> {
         for item in &plan.items {
             println!("{}", plan_line(item));
         }
+        print_orphans(&plan.orphan_jpegs);
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -147,6 +175,7 @@ pub fn run(args: &SortArgs) -> Result<ExitCode> {
     for name in &report.not_started {
         eprintln!("{name} stays in the inbox: not started");
     }
+    print_orphans(&report.orphan_jpegs);
     for warning in &report.warnings {
         eprintln!("Warning: {warning}");
     }
@@ -234,6 +263,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn plan_lines_show_the_marks_after_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let (inbox, root) = (dir.path().join("inbox"), dir.path().join("root"));
+        fs::create_dir_all(&root).unwrap();
+        write(&inbox, "A.jxl", &jxl(Some("2026:11:23 23:41:00")));
+        let mut item = plan_sort(&inbox, &root, &SortConfig::default())
+            .unwrap()
+            .items
+            .remove(0);
+        let state = |item: &SortItem| plan_line(item).split('\t').next_back().unwrap().to_string();
+        item.stale_pair = true;
+        assert_eq!(state(&item), "older paired jpeg");
+        if let SortAction::Move { overwrite, .. } = &mut item.action {
+            *overwrite = true;
+        }
+        item.drops_metadata = true;
+        assert_eq!(
+            state(&item),
+            "overwrite, drops rating/title/comment, older paired jpeg"
+        );
+    }
+
     fn kept(reason: KeepReason) -> KeptPhoto {
         KeptPhoto {
             jxl_name: "X.jxl".into(),
@@ -314,6 +366,10 @@ mod tests {
                     message: "m".into(),
                 },
                 "recycle bin unavailable: m",
+            ),
+            (
+                KeepReason::ChangedAfterPlan,
+                "changed by another app during the sort (run it again)",
             ),
             (
                 KeepReason::Failed {

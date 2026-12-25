@@ -34,6 +34,7 @@
   import SortList from "./lib/sort/SortList.svelte";
   import SortPanel from "./lib/sort/SortPanel.svelte";
   import SortResultDialog from "./lib/sort/SortResultDialog.svelte";
+  import { countByFolder } from "./lib/sort/sortLabels";
   import { createSortRun } from "./lib/sort/sortRun.svelte";
   import Toast from "./lib/Toast.svelte";
   import { toast, describeError } from "./lib/toasts.svelte";
@@ -56,7 +57,9 @@
   import { createMetadataDraft } from "./lib/panels/metadataDraft.svelte";
   import { createGrantStore } from "./lib/panels/grants.svelte";
   import { isEditableImage } from "./lib/panels/metadataValues";
-  import { parentFolder } from "./lib/panels/grants";
+  import { parentFolder, sameFolder } from "./lib/panels/grants";
+  import { isOutputName } from "./lib/browser/outputName";
+  import { sameNameCount } from "./lib/browser/sameName";
   import type { ImageEntry } from "./lib/types";
 
   // --- 状態 ---
@@ -95,8 +98,13 @@
   /** 削除の確認を出しているプリセット */
   let deletingPreset = $state<string | null>(null);
 
-  // 変換モード専用の選択。フォルダーを変えたらクリアする（spec §3-2）
+  // 変換モード専用の選択。常に今のフォルダーの写真だけを持つ（変換の対象が画面外へ広がらない）
   const selectedPaths = new SvelteSet<string>();
+  /** 離れたフォルダーの選択。戻ったら復元する。アプリを閉じるまで。画面には出さない */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const leftSelections = new Map<string, string[]>();
+  /** 開いたフォルダーで復元する選択。一覧が届いたら使い、null に戻す */
+  let selectionToRestore: string[] | null = null;
 
   /**
    * グリッドの絞り込みと並び順。**フォルダーを変えても保つ** ── 「★を付けた
@@ -139,7 +147,7 @@
   const thumbnails = createThumbnailQueue();
   const tree = createFolderTree();
   const presets = createPresetStore();
-  const convert = createConvertRun();
+  const convert = createConvertRun(presets);
   const sort = createSortRun();
   // 下書きは一覧を読み書きするのでプリセットストアを渡す
   const frame = createFrameDraft(presets);
@@ -164,6 +172,8 @@
       gridSort,
     ),
   );
+  /** まとめて選ぶ写真。前に変換した出力は入れない（もう一度変換すると、帯が 2 本付くなどする） */
+  let selectableImages = $derived(visibleImages.filter((img) => !isOutputName(img.name)));
   let hiddenSelected = $derived(hiddenSelectedCount(visibleImages, selectedPaths));
   let editingImage = $derived(
     editingPath === null ? null : (images.find((img) => img.path === editingPath) ?? null),
@@ -199,6 +209,7 @@
   let sortBlock = $derived(
     sortBlockerOf({
       registered: sort.registered,
+      missing: sort.missing,
       running: sort.running,
       converting: convert.processing,
       loading: sort.loading,
@@ -316,7 +327,9 @@
     const unsubscribeSort = sort.subscribeProgress();
     // OS のテーマ追従。Linux では Rust が portal を見ている（gui/src/theme.rs）
     const unwatchTheme = theme.start();
-    void presets.reload().then(() => frame.reselectIfPristineFallback(presets.selectedName));
+    // 前回選んでいたプリセットの名前を戻してから、一覧と照らし合わせる
+    const restored = convert.restore().then(presets.reload);
+    void restored.then(() => frame.reselectIfPristineFallback(presets.selectedName));
     // キャッシュ上限を実測で決める（Task 15 / spec §7-2）ための窓口。
     // import.meta.env.DEV で囲んであるので本番バンドルには残らない
     if (import.meta.env.DEV) {
@@ -332,6 +345,8 @@
   // --- ハンドラー ---
   // フォルダー連打で古い listImages の応答が新しい一覧を上書きしないようトークンで守る
   let listImagesToken = 0;
+  /** 応答が届いた最後のトークン。`listImagesToken` と違えば、一覧の応答を待っている */
+  let listSettledToken = 0;
 
   // 未保存のまま離れようとしたときに保留していた操作を実行する
   function guarded(action: () => void) {
@@ -408,6 +423,11 @@
   }
 
   async function loadFolder(path: string) {
+    // 復元の前に離れたときは、覚えてある選択がまだ正しい（空で上書きしない）
+    if (currentFolder !== "" && selectionToRestore === null) {
+      leftSelections.set(currentFolder, [...selectedPaths]);
+    }
+    selectionToRestore = leftSelections.get(path) ?? [];
     currentFolder = path;
     gridScrollTop = 0;
     // 前のフォルダーの写真を出し続けない（spec §2）
@@ -417,8 +437,8 @@
     focusedPath = null;
     samplePath = null;
     editingPath = null;
-    // 選択は常に現在のフォルダー内に閉じる。SelectionList を廃止したので
-    // 画面外の選択を可視化・解除する窓口がもう無い（spec §3-2 / §5-1）
+    // 選択は常に現在のフォルダー内に閉じる。画面外の選択を可視化・解除する窓口が
+    // 無いので、前のフォルダーの分は変換の対象にしない（spec §3-2 / §5-1）
     selectedPaths.clear();
     // 前のフォルダーの一覧は応答を待たずに消す。残しておくと、待っている間に
     // 押した写真が新しいフォルダーの選択・編集対象として持ち越される
@@ -432,9 +452,7 @@
     try {
       const result = await listImages(path);
       if (token !== listImagesToken) return;
-      thumbnails.dropChanged(result);
-      images = result;
-      loadingFolder = false;
+      adoptImages(result);
     } catch (e) {
       if (token !== listImagesToken) return;
       images = [];
@@ -444,8 +462,19 @@
     }
   }
 
+  function adoptImages(result: ImageEntry[]) {
+    thumbnails.dropChanged(result);
+    images = result;
+    loadingFolder = false;
+    listSettledToken = listImagesToken;
+    if (selectionToRestore === null) return;
+    const present = new Set(result.map((img) => img.path));
+    for (const path of selectionToRestore) if (present.has(path)) selectedPaths.add(path);
+    selectionToRestore = null;
+  }
+
   /**
-   * 変換の後に一覧を読み直す。元ファイルを消す設定なら写真が減り、
+   * 一覧を読み直す（変換・振り分けの後、窓に戻ったとき、フォルダーの押し直し）。元ファイルを消す設定なら写真が減り、
    * 出力先が同じフォルダーなら増える。フォルダーは変わっていないので、
    * 残っている写真の選択・フォーカスは保ち、消えた写真の分だけ外す
    */
@@ -457,9 +486,16 @@
     try {
       const result = await listImages(currentFolder);
       if (token !== listImagesToken) return;
-      thumbnails.dropChanged(result);
-      images = result;
-      loadingFolder = false;
+      // 入力中の写真が外で改名・削除されても、入力は消さない。写し取れるように画面へ残す
+      const lost =
+        metadata.isDirty && !result.some((img) => img.path === editingPath) ? editingImage : null;
+      if (lost !== null) {
+        result.push(lost);
+        toast.warning(
+          `${lost.name} はフォルダーからなくなりました。入力した内容は、写真を移るまで残します。`,
+        );
+      }
+      adoptImages(result);
       const present = new Set(result.map((img) => img.path));
       // 1 枚表示に出していた写真が消えたか。**消す前の `loupePath` で見る。** 消した後に
       // `loupePath === null` で判定すると、フレーム・振り分けへ移っている間（出す写真が
@@ -484,6 +520,7 @@
     } catch (e) {
       if (token !== listImagesToken) return;
       loadingFolder = false;
+      listSettledToken = token;
       toast.error(`フォルダーを読み直せませんでした: ${describeError(e)}`);
     }
   }
@@ -498,6 +535,17 @@
     guarded(() => void loadFolder(path));
   }
 
+  /**
+   * 窓に戻ったら読み直す（LrC などで書き出してから戻ってきたとき）。変換・振り分けの間は、
+   * 作りかけのファイルを拾うので読まない（終わったときに読み直す）
+   */
+  function handleWindowFocus() {
+    if (convert.processing || sort.running) return;
+    if (mode === "sort") void sort.recheck();
+    if (loadingFolder || loadFailed) return;
+    void refreshFolder();
+  }
+
   function handleVisibleRangeChange(start: number, end: number) {
     thumbnails.setVisibleRange(start, end);
   }
@@ -507,6 +555,33 @@
     if (selectedPaths.has(image.path)) selectedPaths.delete(image.path);
     else selectedPaths.add(image.path);
     handleFocus(image);
+  }
+
+  /** 最後に触った写真から押した写真までを、画面の並びで選択に足す */
+  function handleSelectRange(image: ImageEntry) {
+    const to = visibleImages.findIndex((img) => img.path === image.path);
+    const anchor = visibleImages.findIndex((img) => img.path === focusedPath);
+    const from = anchor < 0 ? to : anchor;
+    for (const img of visibleImages.slice(Math.min(from, to), Math.max(from, to) + 1)) {
+      selectedPaths.add(img.path);
+    }
+    handleFocus(image);
+  }
+
+  function selectVisible() {
+    for (const img of selectableImages) selectedPaths.add(img.path);
+  }
+
+  /** 変換の一覧では、Ctrl+A を「画面の文字を選ぶ」ではなく「写真をすべて選ぶ」にする */
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
+    if (event.key.toLowerCase() !== "a" || mode !== "convert" || showLoupe) return;
+    const target = event.target as Element;
+    if (target.closest?.("input:not([type=range], [type=checkbox], [type=radio]), textarea"))
+      return;
+    if (document.querySelector('[aria-modal="true"]')) return;
+    event.preventDefault();
+    selectVisible();
   }
 
   /**
@@ -594,7 +669,24 @@
   }
 
   function handleConvertBlockerAction(action: BlockerAction) {
-    if (action === "pick-output") void convert.pickOutput(currentFolder);
+    if (action === "pick-output") void pickOutput();
+  }
+
+  async function pickOutput() {
+    await convert.pickOutput(currentFolder);
+    // ダイアログの中で作ったフォルダーを、ツリーにも出す
+    tree.reload(parentFolder(convert.outputFolder));
+  }
+
+  /** 済んだ写真は選択から外し、失敗と未処理だけを残す（押し直せば残りだけを変換できる） */
+  function closeResult() {
+    for (const done of convert.result?.response.results ?? []) {
+      selectedPaths.delete(done.input_path);
+    }
+    // 出力先が無くなっていれば、変換が作り直している
+    tree.reload(parentFolder(convert.outputFolder));
+    convert.dismissResult();
+    void refreshFolder();
   }
 
   function handleMetadataBlockerAction(action: BlockerAction) {
@@ -617,8 +709,13 @@
   /** 振り分けは受け箱から写真を動かす。開いているフォルダーがそこなら一覧が古くなるので、
    *  途中で失敗したときも含めて読み直す */
   async function handleSort() {
-    await sort.run();
+    const report = await sort.run();
     void refreshFolder();
+    const root = sort.settings?.root;
+    if (!root) return;
+    // 新しくできた日付フォルダーと、その中の `jpeg` をツリーにも出す
+    tree.reload(root);
+    for (const { folder } of countByFolder(report?.moved ?? [])) tree.reload(`${root}/${folder}`);
   }
 
   async function handleGrant() {
@@ -646,6 +743,8 @@
         const savedPath = metadata.path!;
         const stars = metadata.values.rating === 0 ? null : metadata.values.rating;
         images = images.map((img) => (img.path === savedPath ? { ...img, rating: stars } : img));
+        // 読み直しの応答を待っていたら、保存前の★が載って戻りうるので、読み直しをやり直す
+        if (listSettledToken !== listImagesToken) void refreshFolder();
       }
       return didSave;
     } catch (e) {
@@ -674,6 +773,8 @@
     return true;
   }
 </script>
+
+<svelte:window onfocus={handleWindowFocus} onkeydown={handleWindowKeydown} />
 
 <AppShell
   {mode}
@@ -727,6 +828,7 @@
       <SortList
         plan={sort.plan}
         registered={sort.registered}
+        missing={sort.missing}
         loading={sort.loading}
         error={sort.planError}
         onRefresh={() => void sort.refresh()}
@@ -798,6 +900,7 @@
             onVisibleRangeChange={handleVisibleRangeChange}
             bind:scrollTop={gridScrollTop}
             onToggleSelect={handleToggleSelect}
+            onSelectRange={handleSelectRange}
             onFocus={handleFocus}
             onOpenLoupe={handleOpenLoupe}
             {pendingReveal}
@@ -819,12 +922,20 @@
         config={convert.config}
         outputFolder={convert.outputFolder}
         selectedCount={selectedPaths.size}
+        selectableCount={showLoupe || selectableImages.every((img) => selectedPaths.has(img.path))
+          ? 0
+          : selectableImages.length}
+        convertedCount={visibleImages.length - selectableImages.length}
+        sameNameCount={sameNameCount(selectedImages.map((img) => img.name))}
+        outputIsSource={convert.outputFolder !== "" &&
+          sameFolder(convert.outputFolder, currentFolder)}
+        onSelectVisible={selectVisible}
         blocker={convertBlock}
         bind:exifFrameEnabled={convert.exifFrameEnabled}
         presetNames={presets.presets.map((p) => p.name)}
         frameUnsaved={frame.isDirty && presets.selectedName === frame.editingName}
         bind:selectedPresetName={presets.selectedName}
-        onPickOutputFolder={() => convert.pickOutput(currentFolder)}
+        onPickOutputFolder={() => void pickOutput()}
         onBlockerAction={handleConvertBlockerAction}
         onProcess={handleProcess}
         onEditFrame={() => handleModeChange("frame")}
@@ -873,7 +984,11 @@
           blocker={frameBlock}
           canDelete={frame.canDelete}
           convertMode={convert.config.mode}
-          onUsePad={() => (convert.config.mode = "pad")}
+          exifFrameEnabled={convert.exifFrameEnabled}
+          onEnableFrame={() => {
+            convert.config.mode = "pad";
+            convert.exifFrameEnabled = true;
+          }}
           onSave={() => void frame.save()}
           onDelete={() => (deletingPreset = frame.editingName)}
         />
@@ -917,7 +1032,11 @@
 />
 
 {#if sort.result}
-  <SortResultDialog report={sort.result} onClose={sort.dismissResult} />
+  <SortResultDialog
+    report={sort.result}
+    onOpenRoot={() => void sort.openRoot()}
+    onClose={sort.dismissResult}
+  />
 {/if}
 
 {#if convert.confirming !== null}
@@ -933,10 +1052,10 @@
     requested={convert.result.requested}
     response={convert.result.response}
     cancelled={convert.result.cancelled}
-    onClose={() => {
-      convert.dismissResult();
-      void refreshFolder();
-    }}
+    outputFolder={convert.result.outputFolder}
+    deleteRequested={convert.result.deleteRequested}
+    onOpenOutput={() => void convert.openOutput()}
+    onClose={closeResult}
   />
 {/if}
 

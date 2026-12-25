@@ -49,6 +49,12 @@ export interface ProcessResult {
   final_quality: number | null;
   /** 品質を下限まで下げても max_size_mb を満たせなかった */
   size_limit_exceeded: boolean;
+  /** 元ファイルを消した。削除オンでも残した写真では false（理由は warnings） */
+  original_deleted: boolean;
+  /** 名前が使われていたので連番にした */
+  renamed: boolean;
+  /** 色がずれた JPEG XL と同じ写真の JPEG（写真のフォルダーからの相対パス） */
+  paired_jpeg: string | null;
   /** 処理は成功したが利用者に伝えるべき事象（core は stderr へ出力しない） */
   warnings: string[];
 }
@@ -166,13 +172,34 @@ export type ColorSchemePayload = "light" | "dark";
 
 // 撮影日での振り分け（Rust: gui/src/types.rs の SortSettings / SortFolder と core::sort）
 
+/** 変換の設定のうち、次の起動でも使うもの。「元ファイルを削除」は入れない（毎回オフで始める） */
+export interface ConvertOptions {
+  mode: ProcessingConfig["mode"];
+  bg_color: ProcessingConfig["bg_color"];
+  quality: number;
+  max_size_mb: number;
+  max_width: number | null;
+  exif_frame: boolean;
+  /** 選んでいるプリセットの名前 */
+  preset: string;
+}
+
+/** 前回の変換の設定。出力先は Rust 側が保存し、今は無いフォルダーなら null で来る */
+export interface ConvertSettings {
+  output_folder: string | null;
+  options: ConvertOptions;
+}
+
 /**
  * 振り分けの登録と設定。受け箱とルートは**表示用**で、Rust 側が保存し Rust 側が読む。
- * 今は無い・入れ子になったフォルダーは null で来る（保存値は消えていない）
+ * 入れ子になったフォルダーは null で来る（保存値は消えていない）
  */
 export interface SortSettings {
   inbox: string | null;
   root: string | null;
+  /** 登録はあるが、今は見つからない（ドライブを外しているなど） */
+  inbox_missing: boolean;
+  root_missing: boolean;
   /** この時刻より前の撮影は前日のフォルダーへ（0〜23） */
   cutoff_hour: number;
   /** 配布用 JPEG の品質（1〜100） */
@@ -194,6 +221,7 @@ export type KeepReason =
   | { kind: "name_collision"; others: string[] }
   | { kind: "overwrite_not_approved" }
   | { kind: "trash_unavailable"; message: string }
+  | { kind: "changed_after_plan" }
   | { kind: "failed"; message: string };
 
 export type SortAction =
@@ -206,6 +234,10 @@ export interface SortItem {
   /** `2026-11-23 23:41:00`。読めなければ null */
   taken_at: string | null;
   action: SortAction;
+  /** 対の JPEG が JPEG XL より 1 時間を超えて古い */
+  stale_pair: boolean;
+  /** 上書きすると、行き先の古い版にだけ付いている★・タイトル・コメントが外れる */
+  drops_metadata: boolean;
 }
 
 /** `preview_sort` の戻り値 */
@@ -213,6 +245,8 @@ export interface SortPlan {
   inbox: string;
   root: string;
   items: SortItem[];
+  /** 同じ名前の JPEG XL が受け箱に無い JPEG。動かさずに残す */
+  orphan_jpegs: string[];
 }
 
 export interface MovedPhoto {
@@ -229,12 +263,14 @@ export interface KeptPhoto {
   warnings: string[];
 }
 
-/** `run_sort` の戻り値（上書きの確認を拒否したときは null） */
+/** `run_sort` の戻り値（上書きの確認で「やめる」を選んだときは null） */
 export interface SortReport {
   moved: MovedPhoto[];
   kept: KeptPhoto[];
   /** 取り消しで着手しなかった写真（受け箱に元のまま残る） */
   not_started: string[];
+  /** 同じ名前の JPEG XL が無いので受け箱に残した JPEG */
+  orphan_jpegs: string[];
   warnings: string[];
 }
 

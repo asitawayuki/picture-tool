@@ -28,6 +28,8 @@ pub struct LogoMatchEntry {
 #[serde(rename_all = "snake_case")]
 enum MatchType {
     Contains,
+    /// 前後に英字が続かない形だけに当てる（`GM` を `SIGMA` に当てない）
+    Word,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,16 +120,25 @@ impl ModelMap {
 
     pub fn lens_brand_logo(&self, lens_model: &str) -> Option<&str> {
         for rule in &self.lens_brand_match {
-            match rule.match_type {
-                MatchType::Contains => {
-                    if lens_model.contains(&rule.pattern) {
-                        return Some(&rule.logo);
-                    }
-                }
+            let matched = match rule.match_type {
+                MatchType::Contains => lens_model.contains(&rule.pattern),
+                MatchType::Word => contains_word(lens_model, &rule.pattern),
+            };
+            if matched {
+                return Some(&rule.logo);
             }
         }
         None
     }
+}
+
+/// `text` の中に、前後が英字でない `word` があるか
+fn contains_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        !before.is_some_and(char::is_alphabetic) && !after.is_some_and(char::is_alphabetic)
+    })
 }
 
 /// アセット参照名がディレクトリを脱出しないことを保証する（S4-M8）。
@@ -215,6 +226,25 @@ mod tests {
             bundled().lens_brand_logo("FE 24-70mm f/2.8 GM II"),
             Some("gmaster.png")
         );
+    }
+
+    /// `SIGMA` に含まれる GM は G Master ではない
+    #[test]
+    fn gm_is_matched_as_a_word() {
+        let map = bundled();
+        for lens in [
+            "SIGMA 24-70mm F2.8 DG DN II | Art 024",
+            "24-70mm F2.8 | SIGMA",
+        ] {
+            assert_eq!(map.lens_brand_logo(lens), None, "{lens}");
+        }
+        for lens in [
+            "FE 24-70mm F2.8 GM",
+            "FE 70-200mm F2.8 GM OSS II",
+            "SEL2470GM2",
+        ] {
+            assert_eq!(map.lens_brand_logo(lens), Some("gmaster.png"), "{lens}");
+        }
     }
 
     #[test]
