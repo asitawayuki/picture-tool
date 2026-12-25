@@ -45,6 +45,43 @@ test.describe("フォルダーツリー", () => {
   });
 });
 
+test("初期の幅で、月別フォルダーの名前が最後まで読める", async ({ page }) => {
+  await installTauriStub(page, { imageCount: 4 });
+  await page.addInitScript(() => {
+    const children: Record<string, string[]> = {
+      "/": ["home"],
+      "/home": ["photo"],
+      "/home/photo": ["Pictures"],
+      "/home/photo/Pictures": ["2026-08", "2026-09"],
+    };
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const original = internals.invoke.bind(internals);
+    internals.invoke = async (cmd: string, args: any) => {
+      if (cmd !== "list_directory") return original(cmd, args);
+      const [folder] = await original(cmd, args);
+      const parent = args.path === "/" ? "" : args.path;
+      return (children[args.path] ?? []).map((name) => ({
+        ...folder,
+        name,
+        path: `${parent}/${name}`,
+      }));
+    };
+  });
+  await clearStorageOnce(page);
+  await page.goto("/");
+  const row = (path: string) => page.locator(`[data-region="left"] button[title="${path}"]`);
+  for (const path of ["/", "/home", "/home/photo", "/home/photo/Pictures"]) {
+    await expect(row(path)).toBeVisible();
+    if ((await row(path).getAttribute("aria-expanded")) === "false") await row(path).click();
+  }
+
+  const name = row("/home/photo/Pictures/2026-08").locator(".name");
+  await expect(name).toHaveText("2026-08");
+  const [shown, natural] = await name.evaluate((el) => [el.clientWidth, el.scrollWidth]);
+  expect(natural).toBeGreaterThan(0);
+  expect(shown).toBeGreaterThanOrEqual(natural);
+});
+
 test.describe("フォルダーの切り替え", () => {
   /**
    * 選択と編集対象は常に現在のフォルダーに閉じる（spec §3-2）。次のフォルダーの

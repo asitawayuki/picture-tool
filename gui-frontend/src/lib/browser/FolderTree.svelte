@@ -151,6 +151,7 @@
      ::after は border-radius: inherit なので、状態レイヤーは選択中の pill と
      同じ形になる必要がある。したがって .tree-item ではなく行そのものに付ける。 */
   .tree-row {
+    position: relative;
     display: flex;
     align-items: center;
     border-radius: var(--shape-control);
@@ -180,9 +181,16 @@
     text-align: left;
   }
 
+  /* 名前の右端に重ねる。幅を取らせると、初期の幅で名前が「202…」まで縮んで見分けられない。
+     下の名前が透けないよう、行と同じ色で塗る */
   .fav-toggle {
-    flex-shrink: 0;
-    background: none;
+    position: absolute;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    align-items: center;
+    border-radius: var(--shape-control);
+    background: var(--md-sys-color-surface-container-low);
     border: none;
     color: var(--md-sys-color-on-surface-variant);
     display: flex;
@@ -191,6 +199,10 @@
     cursor: pointer;
     /* 常時表示だと視覚的に騒がしいので、ホバー・フォーカス・登録済みのみ見せる */
     opacity: 0;
+  }
+
+  .tree-row.selected .fav-toggle {
+    background: var(--md-sys-color-selection);
   }
 
   .tree-row:hover .fav-toggle,
