@@ -3,7 +3,10 @@ mod sort;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use options::{apply_custom_text, max_width_warning, resolve_exif_frame, select_preset, summarize};
+use options::{
+    apply_custom_text, max_width_warning, relative_name, resolve_delete_originals,
+    resolve_exif_frame, select_preset, summarize,
+};
 use picture_tool_core::{self as core, BackgroundColor, ConversionMode, ProcessingConfig};
 use std::fs;
 use std::io::{IsTerminal, Write};
@@ -23,9 +26,13 @@ struct Args {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// 入力フォルダーパス
+    /// 入力フォルダーパス。変換するのは直下の写真だけ（サブフォルダーも含めるなら --recursive）
     #[arg(short, long, required = true)]
     input: Option<PathBuf>,
+
+    /// サブフォルダーの写真も変換する（--delete-originals の削除も及ぶ）
+    #[arg(short, long, default_value = "false")]
+    recursive: bool,
 
     /// 変換モード (crop, pad, quality)
     #[arg(short, long, default_value = "crop")]
@@ -51,7 +58,7 @@ struct Args {
     #[arg(short, long, default_value = "./")]
     output: PathBuf,
 
-    /// 変換完了後に元ファイルを削除
+    /// 変換完了後に元ファイルを削除（Exif フレームを付けられない・HDR・サイズ上限を超えた写真の元は残す）
     #[arg(long, default_value = "false")]
     delete_originals: bool,
 
@@ -94,7 +101,7 @@ fn main() -> Result<ExitCode> {
     // サブコマンドが無ければ `input` は clap が必須にしている
     let input = args.input.take().expect("clap requires --input");
 
-    let config = ProcessingConfig {
+    let mut config = ProcessingConfig {
         mode: args.mode,
         bg_color: args.bg_color,
         quality: args.quality,
@@ -116,6 +123,13 @@ fn main() -> Result<ExitCode> {
         eprintln!("Warning: {}", warning);
     }
 
+    let (delete_originals, warning) =
+        resolve_delete_originals(args.delete_originals, args.exif_frame, exif_frame_requested);
+    config.delete_originals = delete_originals;
+    if let Some(warning) = warning {
+        eprintln!("Warning: {}", warning);
+    }
+
     let (exif_frame_config, exif_assets) = if exif_frame_requested {
         let dirs = core::exif_frame::AssetDirs::default();
         // --preset-file は --preset より優先する（中身をそのまま使う）
@@ -126,11 +140,7 @@ fn main() -> Result<ExitCode> {
                 .with_context(|| format!("Failed to parse preset file: {}", path.display()))?
         } else {
             let all = core::exif_frame::preset::list_all_presets(dirs.user_presets_dir.as_deref());
-            let (config, warning) = select_preset(all, &args.preset);
-            if let Some(warning) = warning {
-                eprintln!("Warning: {}", warning);
-            }
-            config
+            select_preset(all, &args.preset)?
         };
 
         apply_custom_text(&mut config, &args.custom_text);
@@ -168,7 +178,7 @@ fn main() -> Result<ExitCode> {
     println!("Processing images in: {}", input.display());
     println!("Output folder: {}", args.output.display());
 
-    let collected = core::collect_image_files(&input);
+    let collected = core::collect_image_files(&input, args.recursive);
     for skipped in &collected.skipped {
         eprintln!("Warning: skipped while scanning: {}", skipped);
     }
@@ -225,7 +235,7 @@ fn main() -> Result<ExitCode> {
                     "[{}/{}] {} → {} ({:.1} MB{}) ✓",
                     i + 1,
                     total_count,
-                    display_name(path),
+                    relative_name(&input, path),
                     display_name(Path::new(&r.output_path)),
                     r.final_size_mb,
                     quality_info
@@ -240,7 +250,7 @@ fn main() -> Result<ExitCode> {
                     "[{}/{}] {} ✗ Error: {:#}",
                     i + 1,
                     total_count,
-                    display_name(path),
+                    relative_name(&input, path),
                     e
                 );
             }
@@ -281,6 +291,17 @@ mod tests {
         assert!(args.command.is_none());
         assert_eq!(args.input, Some(PathBuf::from("in")));
         assert_eq!(args.output, PathBuf::from("out"));
+    }
+
+    #[test]
+    fn subfolders_are_opt_in() {
+        let base = ["picture-tool", "-i", "in"];
+        assert!(!parse(&base).unwrap().recursive);
+        assert!(
+            parse(&[&base[..], &["--recursive"]].concat())
+                .unwrap()
+                .recursive
+        );
     }
 
     #[test]

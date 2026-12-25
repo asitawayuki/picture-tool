@@ -35,7 +35,8 @@
 //!   書くことは止められない（libdav1d のログ、`decode` の `guarded` が捕まえた panic の
 //!   既定 hook のメッセージ）。これは core の `eprintln!` ではなく、既知の制限として許容する。
 //! - **変換は元の画像ファイルを上書きしない。** 削除は `delete_originals` を
-//!   立てたときだけ。例外の 1 つが [`metadata::write_metadata`] で、これは
+//!   立てたときだけで、頼まれたとおりに作れなかった写真（Exif フレームを付けられない・HDR・
+//!   サイズ上限を超えた）の元は残して警告する。例外の 1 つが [`metadata::write_metadata`] で、これは
 //!   元ファイルのメタデータセグメントのみを差し替える（画素は再エンコード
 //!   せずバイト単位で不変。読み戻し検証つきの原子的置換）。
 //!   もう 1 つの例外が振り分け（[`sort::execute_sort`]）で、検証済みの移動（コピーを確かめ、書き込みを済ませてから受け箱の元を消す）と、
@@ -412,12 +413,15 @@ pub fn is_supported_image(path: &Path) -> bool {
 
 /// 指定フォルダー内の画像ファイルを収集
 ///
+/// `recursive` が偽なら直下だけを見る。サブフォルダーまで広げるのは、利用者が求めたときだけにする
+/// （変換は `delete_originals` で元を消すので、知らないうちに広がると取り返しがつかない）。
 /// 走査できなかったエントリは戻り値の `skipped` に載せる。
 /// シンボリックリンクは辿らない（`follow_links(false)`）。
-pub fn collect_image_files(dir: &Path) -> CollectedImages {
+pub fn collect_image_files(dir: &Path, recursive: bool) -> CollectedImages {
     let mut result = CollectedImages::default();
+    let max_depth = if recursive { usize::MAX } else { 1 };
 
-    for entry in WalkDir::new(dir).follow_links(false) {
+    for entry in WalkDir::new(dir).max_depth(max_depth).follow_links(false) {
         match entry {
             Ok(entry) => {
                 // `Path::is_file` は fs::metadata 経由でリンクを常に解決してしまうため、
@@ -495,6 +499,9 @@ fn max_bytes(config: &ProcessingConfig) -> u64 {
     (config.max_size_mb as u64).saturating_mul(1024 * 1024)
 }
 
+/// 元を残す理由のうち、Exif フレームを付けられなかったもの
+const NO_FRAME: &str = "the Exif frame was not added";
+
 /// [`process_image`] の借りない版
 fn process_image_unbudgeted(
     input_path: &Path,
@@ -516,6 +523,19 @@ fn process_image_unbudgeted(
     // core はライブラリであり stdout/stderr を持たない（GUI には届かない）。
     // 処理は続行するが利用者に伝えるべき事象はここに積み、ProcessResult で呼び出し元へ返す。
     let mut warnings = Vec::new();
+    // 頼まれたとおりの出力にならなかった理由。1 つでもあれば、`delete_originals` でも元を消さない
+    let mut shortfalls: Vec<&str> = Vec::new();
+
+    if header.format == decode::Format::Jxl
+        && decode::jxl_is_hdr(input_path)
+            .with_context(|| format!("Failed to open image: {}", input_path.display()))?
+    {
+        warnings.push(
+            "This is an HDR (PQ / HLG) JPEG XL. Its colors are shifted in the converted JPEG"
+                .to_string(),
+        );
+        shortfalls.push("the photo is HDR");
+    }
 
     // EXIF は Orientation の適用と Exif フレーム描画の両方で使うため一度だけ読む。
     let exif = match read_exif_info(input_path) {
@@ -595,6 +615,9 @@ fn process_image_unbudgeted(
                     Ok(framed) => {
                         // core は自ら出力しない。フレームを諦めた等の事象は呼び出し元へ運ぶ。
                         warnings.extend(framed.warnings);
+                        if !framed.frame_drawn {
+                            shortfalls.push(NO_FRAME);
+                        }
                         Converted::Image(framed.image)
                     }
                     Err(e) => {
@@ -602,6 +625,7 @@ fn process_image_unbudgeted(
                             "Exif frame failed, falling back to pad only: {:#}",
                             e
                         ));
+                        shortfalls.push(NO_FRAME);
                         // フレームなしの pad と同じく、キャンバスを作らずに行を都度作る経路に渡す
                         convert_aspect_ratio_pad(img, config.bg_color)
                     }
@@ -678,16 +702,24 @@ fn process_image_unbudgeted(
             "Size limit not met: {:.1} MB > {} MB even at minimum quality {}",
             final_size_mb, config.max_size_mb, encoded.quality
         ));
+        shortfalls.push("the output exceeds the size limit");
     }
 
-    // 成功時のみ元ファイルを削除
-    if config.delete_originals
-        && let Err(e) = delete_original(input_path, &output_path)
-    {
-        warnings.push(format!(
-            "The original file was kept: {}: {e:#}",
-            input_path.display()
-        ));
+    // 頼まれたとおりに作れたときだけ元ファイルを削除
+    if config.delete_originals {
+        let kept = if shortfalls.is_empty() {
+            delete_original(input_path, &output_path)
+                .err()
+                .map(|e| format!("{e:#}"))
+        } else {
+            Some(shortfalls.join(", "))
+        };
+        if let Some(reason) = kept {
+            warnings.push(format!(
+                "The original file was kept: {}: {reason}",
+                input_path.display()
+            ));
+        }
     }
 
     Ok(ProcessResult {
@@ -1458,7 +1490,7 @@ mod tests {
     // =========================================================
 
     #[test]
-    fn collect_image_files_finds_images_in_subdirectories() {
+    fn collect_image_files_goes_into_subdirectories_only_when_asked() {
         let dir = tempfile::tempdir().unwrap();
         let sub = dir.path().join("subdir");
         fs::create_dir(&sub).unwrap();
@@ -1468,14 +1500,19 @@ mod tests {
         fs::write(dir.path().join("readme.txt"), b"text").unwrap();
         fs::write(dir.path().join("._root.jpg"), b"Mac OS X").unwrap();
 
-        let files = collect_image_files(dir.path()).files;
-        assert_eq!(files.len(), 2);
+        assert_eq!(
+            collect_image_files(dir.path(), false).files,
+            [dir.path().join("root.jpg")]
+        );
+        let mut all = collect_image_files(dir.path(), true).files;
+        all.sort();
+        assert_eq!(all, [dir.path().join("root.jpg"), sub.join("nested.png")]);
     }
 
     #[test]
     fn collect_image_files_returns_empty_for_empty_dir() {
         let dir = tempfile::tempdir().unwrap();
-        let files = collect_image_files(dir.path()).files;
+        let files = collect_image_files(dir.path(), true).files;
         assert!(files.is_empty());
     }
 
@@ -1789,6 +1826,73 @@ mod tests {
             ..test_config()
         };
         let result = process_image(&input, out.path(), &config, None, None).unwrap();
+        assert_eq!(result.warnings, Vec::<String>::new());
+        assert!(!input.exists());
+    }
+
+    /// 頼まれたとおりに作れなかった写真の元は、削除オンでも残して理由を知らせる
+    fn assert_original_is_kept(input: &Path, result: &ProcessResult, reason: &str) {
+        assert!(input.exists(), "{reason}: 元を消した");
+        assert!(Path::new(&result.output_path).exists(), "{reason}");
+        let kept: Vec<_> = result
+            .warnings
+            .iter()
+            .filter(|w| w.starts_with("The original file was kept"))
+            .collect();
+        assert_eq!(kept.len(), 1, "{:?}", result.warnings);
+        assert!(kept[0].contains(reason), "{kept:?}");
+    }
+
+    #[test]
+    fn delete_originals_keeps_a_photo_over_the_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let input = dir.path().join("noise.jpg");
+        create_incompressible_image(&input, 2000, 2500);
+
+        let config = ProcessingConfig {
+            mode: ConversionMode::Quality,
+            max_size_mb: 1,
+            delete_originals: true,
+            ..test_config()
+        };
+        let result = process_image(&input, out.path(), &config, None, None).unwrap();
+        assert!(result.size_limit_exceeded, "前提が崩れている");
+        assert_original_is_kept(&input, &result, "size limit");
+    }
+
+    #[test]
+    fn delete_originals_keeps_a_photo_whose_frame_was_not_added() {
+        let assets = exif_frame::ExifAssets::load(exif_frame::AssetDirs {
+            user_logos_dir: None,
+            user_fonts_dir: None,
+            user_model_map: None,
+            user_presets_dir: None,
+        })
+        .unwrap();
+        let config = ProcessingConfig {
+            mode: ConversionMode::Pad,
+            delete_originals: true,
+            ..test_config()
+        };
+        let convert = |width, height, font_path: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("photo.jpg");
+            create_test_image(&input, width, height);
+            let mut frame = exif_frame::ExifFrameConfig::default();
+            frame.font.font_path = font_path.map(str::to_string);
+            let result =
+                process_image(&input, dir.path(), &config, Some(&frame), Some(&assets)).unwrap();
+            (dir, input, result)
+        };
+
+        // 短辺 200px 未満は帯を描けない。フォントが読めないときはフレームなしの pad になる
+        let (_small, input, result) = convert(300, 199, None);
+        assert_original_is_kept(&input, &result, "frame was not added");
+        let (_font, input, result) = convert(300, 200, Some("/nonexistent/font.ttf"));
+        assert_original_is_kept(&input, &result, "frame was not added");
+        // フレームを付けられた写真の元は消える
+        let (_ok, input, result) = convert(300, 200, None);
         assert_eq!(result.warnings, Vec::<String>::new());
         assert!(!input.exists());
     }
@@ -2573,7 +2677,7 @@ mod tests {
         create_test_image(&root.path().join("real.jpg"), 10, 10);
         std::os::unix::fs::symlink(&target, root.path().join("link.jpg")).unwrap();
 
-        let collected = collect_image_files(root.path());
+        let collected = collect_image_files(root.path(), true);
         let names: Vec<String> = collected
             .files
             .iter()
@@ -2590,7 +2694,7 @@ mod tests {
     #[test]
     fn collect_image_files_reports_unreadable_paths_as_skipped() {
         // 走査できなかったエントリが黙って消えると「件数が減った」ことに気づけない。
-        let collected = collect_image_files(Path::new("/nonexistent/folder"));
+        let collected = collect_image_files(Path::new("/nonexistent/folder"), false);
         assert!(collected.files.is_empty());
         assert!(
             !collected.skipped.is_empty(),

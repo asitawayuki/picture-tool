@@ -193,6 +193,8 @@ pub struct FontInfo {
 #[derive(Debug)]
 pub struct ExifFrameOutput {
     pub image: DynamicImage,
+    /// 帯を描いたか。写真が小さすぎて省いたときは偽
+    pub frame_drawn: bool,
     /// 描画は続行したが利用者に伝えるべき事象
     pub warnings: Vec<String>,
 }
@@ -225,6 +227,7 @@ pub fn render_exif_frame(
         // 新設されたため、気づけないと「指定したのにフレームが無い」になる（spec §8）。
         return Ok(ExifFrameOutput {
             image: DynamicImage::ImageRgba8(canvas),
+            frame_drawn: false,
             warnings: vec![format!(
                 "Exif frame skipped: the photo is {}x{} and too small to draw the bar \
                  (short side must be at least {}px)",
@@ -337,6 +340,7 @@ pub fn render_exif_frame(
 
     Ok(ExifFrameOutput {
         image: DynamicImage::ImageRgba8(canvas),
+        frame_drawn: true,
         warnings: Vec::new(),
     })
 }

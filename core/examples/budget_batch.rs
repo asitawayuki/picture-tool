@@ -135,7 +135,7 @@ fn main() -> ExitCode {
         (None, None)
     };
 
-    let files = collect_image_files(input).files;
+    let files = collect_image_files(input, true).files;
     let b = MemoryBudget::with_log(budget, limit);
     let results = process_batch_with_budget(
         &b,

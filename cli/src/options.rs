@@ -6,6 +6,7 @@
 
 use picture_tool_core::exif_frame::ExifFrameConfig;
 use picture_tool_core::{ConversionMode, ProcessResult};
+use std::path::Path;
 
 /// `--max-width` について利用者に伝えるべきこと。
 ///
@@ -45,18 +46,43 @@ pub fn resolve_exif_frame(requested: bool, mode: ConversionMode) -> (bool, Optio
     )
 }
 
-/// 名前でプリセットを選ぶ。見つからなければ既定に落として理由を返す。
-pub fn select_preset(
-    presets: Vec<ExifFrameConfig>,
-    name: &str,
-) -> (ExifFrameConfig, Option<String>) {
-    match presets.into_iter().find(|p| p.name == name) {
-        Some(found) => (found, None),
-        None => (
-            ExifFrameConfig::default(),
-            Some(format!("Preset '{}' not found, using default", name)),
-        ),
+/// 名前でプリセットを選ぶ。見つからなければ、使える名前を並べたエラーにする
+///
+/// 既定で代わりに変換しない。打ち間違いのまま全部を変換し、`--delete-originals` なら元も失う
+pub fn select_preset(presets: Vec<ExifFrameConfig>, name: &str) -> anyhow::Result<ExifFrameConfig> {
+    let mut names: Vec<String> = presets.iter().map(|p| p.name.clone()).collect();
+    names.sort();
+    presets.into_iter().find(|p| p.name == name).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Preset '{name}' not found. Available presets: {}",
+            names.join(", ")
+        )
+    })
+}
+
+/// 元ファイルを消してよいか。フレームを頼まれたのに付けられない実行では、全部の元を残す
+pub fn resolve_delete_originals(
+    requested: bool,
+    frame_requested: bool,
+    frame_applied: bool,
+) -> (bool, Option<String>) {
+    if requested && frame_requested && !frame_applied {
+        return (
+            false,
+            Some(
+                "The original files will be kept because --exif-frame was not applied.".to_string(),
+            ),
+        );
     }
+    (requested, None)
+}
+
+/// 結果の行に出す写真の名前。入力フォルダーからの相対パス（同じ名前の写真を見分けられるように）
+pub fn relative_name(input: &Path, file: &Path) -> String {
+    file.strip_prefix(input)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `--custom-text` でプリセットのテキストを上書きする。
@@ -210,24 +236,47 @@ mod tests {
 
     #[test]
     fn select_preset_returns_the_one_that_matches_the_name() {
-        let (config, warning) = select_preset(vec![preset("default"), preset("film")], "film");
+        let config = select_preset(vec![preset("default"), preset("film")], "film").unwrap();
         assert_eq!(config.name, "film");
-        assert_eq!(warning, None);
     }
 
+    /// 打ち間違いのまま既定のフレームで変換を始めない
     #[test]
-    fn select_preset_falls_back_to_the_default_and_says_which_name_was_missing() {
-        let (config, warning) = select_preset(vec![preset("default")], "nope");
-        assert_eq!(config.name, ExifFrameConfig::default().name);
-        let warning = warning.expect("要求した名前が無かったことを伝える");
-        assert!(warning.contains("nope"), "要求された名前を示す: {warning}");
+    fn a_missing_preset_is_an_error_that_lists_the_available_names() {
+        let error = select_preset(vec![preset("film"), preset("default")], "flim").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Preset 'flim' not found. Available presets: default, film"
+        );
     }
 
+    // --- --delete-originals ---
+
     #[test]
-    fn select_preset_falls_back_when_there_are_no_presets_at_all() {
-        let (config, warning) = select_preset(Vec::new(), "default");
-        assert_eq!(config.name, ExifFrameConfig::default().name);
-        assert!(warning.is_some());
+    fn originals_are_kept_when_the_requested_frame_cannot_be_applied() {
+        let (delete, warning) = resolve_delete_originals(true, true, false);
+        assert!(!delete);
+        assert!(warning.is_some(), "残すことを伝える");
+
+        // フレームを頼んでいない、または付けられるなら、頼まれたとおりに消す
+        assert_eq!(resolve_delete_originals(true, false, false), (true, None));
+        assert_eq!(resolve_delete_originals(true, true, true), (true, None));
+        assert_eq!(resolve_delete_originals(false, true, false), (false, None));
+    }
+
+    // --- 結果の行 ---
+
+    #[test]
+    fn results_name_photos_relative_to_the_input_folder() {
+        let file = Path::new("in").join("sub").join("a.jpg");
+        assert_eq!(
+            Path::new(&relative_name(Path::new("in"), &file)),
+            Path::new("sub").join("a.jpg")
+        );
+        assert_eq!(
+            relative_name(Path::new("."), &Path::new(".").join("a.jpg")),
+            "a.jpg"
+        );
     }
 
     // --- --custom-text ---

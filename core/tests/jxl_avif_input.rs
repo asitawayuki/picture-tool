@@ -89,7 +89,7 @@ fn folder_scan_includes_jxl_and_avif() {
     for name in ["exif_o6.jxl", "exif_o6.avif"] {
         std::fs::copy(fixture(name), dir.path().join(name)).unwrap();
     }
-    let mut names: Vec<_> = collect_image_files(dir.path())
+    let mut names: Vec<_> = collect_image_files(dir.path(), false)
         .files
         .iter()
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
@@ -229,6 +229,99 @@ fn truncated_jxl_and_avif_are_reported_as_errors() {
         assert!(
             process_image(&broken, out.path(), &quality_config(), None, None).is_err(),
             "{name}"
+        );
+    }
+}
+
+/// 途中で切れた JPEG XL は、デコーダが残りを黒で埋めて成功させる。箱の長さから欠けが分からない形
+/// （器なし、最後の `jxlc`・`jxlp` の長さが 0）でも失敗にし、元を消さない。
+/// 24MP を何度も開くので、形ごとにテストを分けて並列に走らせる
+fn assert_a_cut_jxl_is_never_deleted(whole: &[u8]) {
+    let config = ProcessingConfig {
+        delete_originals: true,
+        ..quality_config()
+    };
+    let convert = |bytes: &[u8]| {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("photo.jxl");
+        std::fs::write(&input, bytes).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let result = process_image(&input, out.path(), &config, None, None);
+        let outputs = std::fs::read_dir(out.path()).unwrap().count();
+        (result, input.exists(), outputs)
+    };
+
+    // 前提: 欠けていなければ変換できて、元は消える
+    let (result, kept, outputs) = convert(whole);
+    assert_eq!(result.unwrap().warnings, Vec::<String>::new());
+    assert!(!kept);
+    assert_eq!(outputs, 1);
+
+    for len in [whole.len() / 2, whole.len() - 1] {
+        let (result, kept, outputs) = convert(&whole[..len]);
+        let error = format!("{:#}", result.expect_err("切れた写真が成功した"));
+        assert!(error.contains("truncated"), "{len}: {error}");
+        assert!(kept, "{len}: 元を消した");
+        assert_eq!(outputs, 0, "{len}");
+    }
+}
+
+fn jxl_box(len: u32, kind: &[u8; 4], body: &[&[u8]]) -> Vec<u8> {
+    [&len.to_be_bytes()[..], kind, &body.concat()].concat()
+}
+
+const JXL_SIGNATURE: &[u8] = b"\0\0\0\x0CJXL \r\n\x87\n";
+
+#[test]
+fn a_cut_bare_jxl_is_never_deleted() {
+    let bare = std::fs::read(fixture("lossy_24mp.jxl")).unwrap();
+    assert_eq!(bare[..2], [0xFF, 0x0A], "前提: 器の無いフィクスチャ");
+    assert_a_cut_jxl_is_never_deleted(&bare);
+}
+
+#[test]
+fn a_cut_jxl_whose_jxlc_box_runs_to_the_end_is_never_deleted() {
+    let bare = std::fs::read(fixture("lossy_24mp.jxl")).unwrap();
+    assert_a_cut_jxl_is_never_deleted(&[JXL_SIGNATURE, &jxl_box(0, b"jxlc", &[&bare])].concat());
+}
+
+#[test]
+fn a_cut_jxl_whose_last_jxlp_box_runs_to_the_end_is_never_deleted() {
+    let bare = std::fs::read(fixture("lossy_24mp.jxl")).unwrap();
+    let (head, rest) = bare.split_at(200);
+    assert_a_cut_jxl_is_never_deleted(
+        &[
+            JXL_SIGNATURE,
+            &jxl_box(8 + 4 + 200, b"jxlp", &[&[0; 4], head]),
+            &jxl_box(0, b"jxlp", &[&[0x80, 0, 0, 1], rest]),
+        ]
+        .concat(),
+    );
+}
+
+/// HDR の JPEG XL は色がずれるので、警告して変換し、削除オンでも元を残す
+#[test]
+fn an_hdr_jxl_is_converted_with_a_warning_and_its_original_is_kept() {
+    let config = ProcessingConfig {
+        delete_originals: true,
+        ..quality_config()
+    };
+    for (name, hdr) in [
+        ("hdr_pq.jxl", true),
+        ("hdr_hlg.jxl", true),
+        ("exif_o6.jxl", false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join(name);
+        std::fs::copy(fixture(name), &input).unwrap();
+        let result = process_image(&input, dir.path(), &config, None, None).unwrap();
+        assert_is_jpeg(Path::new(&result.output_path));
+        assert_eq!(input.exists(), hdr, "{name}");
+        assert_eq!(
+            result.warnings.iter().filter(|w| w.contains("HDR")).count(),
+            if hdr { 2 } else { 0 },
+            "{name}: 色のずれと、元を残したことの 2 つを知らせる: {:?}",
+            result.warnings
         );
     }
 }
