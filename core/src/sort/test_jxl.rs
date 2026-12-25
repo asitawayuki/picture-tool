@@ -108,6 +108,31 @@ pub(crate) fn exif_with_datetime_only(date: &str) -> Vec<u8> {
     tiff_with(&[ascii(Tag::DateTime, date)])
 }
 
+/// 撮影日時のほかに、書き出した日時（`DateTime`）と時差（`OffsetTime`）を持つ TIFF
+pub(crate) fn exif_with_export_time(date: &str, exported: &str, offset: Option<&str>) -> Vec<u8> {
+    let mut fields = vec![
+        ascii(Tag::DateTime, exported),
+        ascii(Tag::DateTimeOriginal, date),
+    ];
+    fields.extend(offset.map(|offset| ascii(Tag::OffsetTime, offset)));
+    tiff_with(&fields)
+}
+
+/// `exif`（生の TIFF）を持つ小さな JPEG
+pub(crate) fn small_jpeg_with_exif(exif: &[u8]) -> Vec<u8> {
+    let jpeg = small_jpeg();
+    let len = u16::try_from(2 + 6 + exif.len()).unwrap().to_be_bytes();
+    [
+        &jpeg[..2],
+        &[0xFF, 0xE1],
+        &len,
+        b"Exif\0\0",
+        exif,
+        &jpeg[2..],
+    ]
+    .concat()
+}
+
 /// 小さな実 JPEG（SOI から EOI まで）
 pub(crate) fn small_jpeg() -> Vec<u8> {
     let img = image::RgbImage::from_pixel(4, 4, image::Rgb([200, 30, 30]));

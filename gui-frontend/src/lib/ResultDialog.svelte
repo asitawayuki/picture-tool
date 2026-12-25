@@ -54,16 +54,38 @@
   /** 品質を下限まで下げても最大サイズを満たせなかったもの */
   let oversized = $derived(results.filter((r) => r.size_limit_exceeded));
 
-  /** core が ProcessResult.warnings に積んだ事象（これまで GUI で捨てられていた） */
-  let warnings = $derived([
-    ...response.warnings.map((message) => ({ file: "", message })),
-    ...results.flatMap((r) =>
-      r.warnings.map((message) => ({ file: baseName(r.input_path), message })),
-    ),
-  ]);
+  /** 名前が使われていたので連番にしたもの。見慣れた名前のほうが古い版のことがある */
+  let renamed = $derived(results.filter((r) => r.renamed));
+
+  /** 色がずれた写真のうち、同じ写真の JPEG があるもの */
+  let paired = $derived(results.filter((r) => r.paired_jpeg !== null));
+
+  /**
+   * core が ProcessResult.warnings に積んだ事象（これまで GUI で捨てられていた）。
+   * 同じ文は 1 つにまとめて写真の名前を持たせる ── 枚数分並ぶと、ほかの警告が埋もれる
+   */
+  let warnings = $derived.by(() => {
+    const all = [
+      ...response.warnings.map((message) => ({ message, name: null })),
+      ...results.flatMap((r) =>
+        r.warnings.map((message) => ({ message, name: baseName(r.input_path) })),
+      ),
+    ];
+    const grouped: { message: string; names: string[] }[] = [];
+    for (const { message, name } of all) {
+      let group = grouped.find((g) => g.message === message);
+      if (!group) grouped.push((group = { message, names: [] }));
+      if (name !== null) group.names.push(name);
+    }
+    return grouped;
+  });
 
   let hasIssues = $derived(
-    failed.length > 0 || unprocessed.length > 0 || oversized.length > 0 || warnings.length > 0,
+    failed.length > 0 ||
+      unprocessed.length > 0 ||
+      oversized.length > 0 ||
+      renamed.length > 0 ||
+      warnings.length > 0,
   );
 </script>
 
@@ -140,11 +162,42 @@
       </Card>
     {/if}
 
+    {#if renamed.length > 0}
+      <Card level={1} title="同じ名前があったので別名にした写真 ({renamed.length})">
+        <p class="note">番号の無い名前のほうは、前に変換したものか、別の写真です。</p>
+        <ul>
+          {#each renamed as r (r.input_path)}
+            <li>{baseName(r.input_path)} → {baseName(r.output_path)}</li>
+          {/each}
+        </ul>
+      </Card>
+    {/if}
+
+    {#if paired.length > 0}
+      <Card level={1} title="色がずれた写真と同じ写真の JPEG ({paired.length})">
+        <p class="note">こちらの JPEG から変換すると、正しい色になります。</p>
+        <ul>
+          {#each paired as r (r.input_path)}
+            <li>{baseName(r.input_path)} — {r.paired_jpeg}</li>
+          {/each}
+        </ul>
+      </Card>
+    {/if}
+
     {#if warnings.length > 0}
       <Card level={1} title="警告 ({warnings.length})">
         <ul>
-          {#each warnings as w, i (i)}
-            <li>{w.file ? `${w.file} — ` : ""}{w.message}</li>
+          {#each warnings as w (w.message)}
+            <li>
+              {#if w.names.length > 1}
+                <details>
+                  <summary>{w.names.length} 枚 — {w.message}</summary>
+                  <span>{w.names.join("、")}</span>
+                </details>
+              {:else}
+                {w.names.length === 1 ? `${w.names[0]} — ` : ""}{w.message}
+              {/if}
+            </li>
           {/each}
         </ul>
       </Card>

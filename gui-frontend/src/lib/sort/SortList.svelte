@@ -81,7 +81,7 @@
                   {#if item.stale_pair}
                     <span
                       class="caution"
-                      title="JPEG XL より 1 時間を超えて古い JPEG です。前の書き出しの残りかもしれません"
+                      title="JPEG XL より 1 時間を超えて前に書き出した JPEG です。前の書き出しの残りかもしれません"
                     >
                       JPEG が古い
                     </span>

@@ -51,6 +51,10 @@ export interface ProcessResult {
   size_limit_exceeded: boolean;
   /** 元ファイルを消した。削除オンでも残した写真では false（理由は warnings） */
   original_deleted: boolean;
+  /** 名前が使われていたので連番にした */
+  renamed: boolean;
+  /** 色がずれた JPEG XL と同じ写真の JPEG（写真のフォルダーからの相対パス） */
+  paired_jpeg: string | null;
   /** 処理は成功したが利用者に伝えるべき事象（core は stderr へ出力しない） */
   warnings: string[];
 }

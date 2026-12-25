@@ -314,6 +314,70 @@ test.describe("変換の後の一覧", () => {
   });
 });
 
+test("結果で、別名にした写真・対の JPEG・同じ警告をまとめて知らせる", async ({ page }) => {
+  await installTauriStub(page, { imageCount: 12, jxlIndexes: [0, 1, 2] });
+  await page.addInitScript(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const original = internals.invoke.bind(internals);
+    internals.invoke = async (cmd: string, args: any) => {
+      const value = await original(cmd, args);
+      if (cmd !== "process_images") return value;
+      const [a, b, c, d] = value.results;
+      for (const r of [a, b, c]) r.warnings = ["HDR photo"];
+      c.warnings.push("other warning");
+      a.paired_jpeg = "jpeg/0.jpg";
+      d.renamed = true;
+      d.output_path = "/output/3_processed_1.jpg";
+      return value;
+    };
+  });
+  await clearStorageOnce(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "photos", exact: false }).first().click();
+  for (const i of [0, 1, 2, 3]) {
+    await page.getByRole("option", { name: `photo-000${i}` }).click();
+  }
+  await page.getByRole("button", { name: "フォルダーを選択..." }).click();
+  await page.getByRole("button", { name: "4 枚を変換" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "変換結果" });
+  await expect(dialog.getByText("同じ名前があったので別名にした写真 (1)")).toBeVisible();
+  await expect(dialog.getByText("3.jpg → 3_processed_1.jpg")).toBeVisible();
+  await expect(dialog.getByText("0.jxl — jpeg/0.jpg")).toBeVisible();
+  // 3 枚分の同じ警告は 1 行。開くと名前が出る
+  await expect(dialog.getByText("警告 (2)")).toBeVisible();
+  await expect(dialog.getByText("HDR photo")).toHaveCount(1);
+  await expect(dialog.getByText("2.jxl — other warning")).toBeVisible();
+  const names = dialog.getByText("0.jxl、1.jxl、2.jxl");
+  await expect(names).toBeHidden();
+  await dialog.getByText("3 枚 — HDR photo").click();
+  await expect(names).toBeVisible();
+});
+
+test("同じ名前で形式の違う写真を選ぶと、変換の前に知らせる", async ({ page }) => {
+  await installTauriStub(page, { imageCount: 12, jxlIndexes: [0] });
+  await page.addInitScript(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const original = internals.invoke.bind(internals);
+    internals.invoke = async (cmd: string, args: any) => {
+      const value = await original(cmd, args);
+      if (cmd !== "list_images") return value;
+      return value.map((img: any, i: number) =>
+        i === 1 ? { ...img, name: "photo-0000.jpg" } : img,
+      );
+    };
+  });
+  await clearStorageOnce(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "photos", exact: false }).first().click();
+  const notice = page.getByText(/同じ名前で形式の違う写真が 1 組あります/);
+  await page.getByRole("option", { name: /photo-0000\.jxl/ }).click();
+  await expect(page.getByRole("button", { name: "1 枚を変換" })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await page.getByRole("option", { name: /photo-0000\.jpg/ }).click();
+  await expect(notice).toBeVisible();
+});
+
 test.describe("変換の設定を覚える", () => {
   const saved = {
     output_folder: "/photos/out",
@@ -508,4 +572,43 @@ test.describe("元の写真と出力が混ざらないようにする", () => {
     await page.getByRole("button", { name: "フォルダーを選択..." }).click();
     await expect(left.getByText("new-out")).toHaveCount(1);
   });
+});
+
+/**
+ * 透明にして重ねた input は、位置の基準になる親が無いとスクロールする枠の外に置かれ、
+ * 押したときのフォーカスで画面全体が上へずれる（上のタブが消え、ホイールでは戻せない）。
+ * `getByText` の click はスクロールを挟むので、ずれは押す前の値と比べず 0 かどうかで見る
+ */
+test("パネルの一番下のスイッチを押しても、画面全体がずれない", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await installTauriStub(page, { imageCount: 12 });
+  await clearStorageOnce(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "photos", exact: false }).first().click();
+  await selectSegment(page, "Pad");
+  await toggleSwitch(page, "Exif フレームを付ける");
+
+  const panel = page.locator('[data-region="right"]');
+  const scroll = panel.locator(".scroll");
+  await scroll.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  // 前提条件: 中身がパネルからあふれていて、実際に下まで送った
+  expect(await scroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+
+  const box = (await panel.getByText("元ファイルを削除", { exact: true }).boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  const checkbox = panel.getByRole("checkbox", { name: "元ファイルを削除" });
+  await expect(checkbox).toBeChecked();
+  await expect(checkbox).toBeFocused();
+
+  const shifted = await page.evaluate(() =>
+    [...document.querySelectorAll("*")]
+      .filter((el) => el.scrollTop !== 0 && !el.matches(".scroll"))
+      .map((el) => `${el.tagName}.${el.className}: ${el.scrollTop}`),
+  );
+  expect(shifted).toEqual([]);
+  // 透明な input は、見えている部品の中に収まる
+  const input = (await checkbox.boundingBox())!;
+  const track = (await panel.locator(".switch", { hasText: "元ファイルを削除" }).boundingBox())!;
+  expect(input.y).toBeGreaterThanOrEqual(track.y - 1);
+  expect(input.y + input.height).toBeLessThanOrEqual(track.y + track.height + 1);
 });

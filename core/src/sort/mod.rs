@@ -19,6 +19,7 @@ mod trash;
 /// 計測用の入り口（`lib.rs` の `write_distribution_jpeg_for_measure`）
 pub(crate) use jpeg::write_distribution_jpeg;
 pub use run::{KeptPhoto, MovedPhoto, SortReport, execute_sort};
+pub(crate) use scan::JPEG_DIR;
 #[cfg(test)]
 pub(crate) mod test_jxl;
 
@@ -89,7 +90,8 @@ pub struct SortItem {
     /// `2026-11-23 23:41:00`
     pub taken_at: Option<String>,
     pub action: SortAction,
-    /// 対の JPEG が JPEG XL より 1 時間を超えて古い（前の書き出しの残りで、現像が古いかもしれない）
+    /// 対の JPEG の書き出しが JPEG XL より 1 時間を超えて前（前の書き出しの残りで、現像が古いかもしれない）。
+    /// 写真の中の日時で比べ、比べられなければ偽
     pub stale_pair: bool,
     /// 上書きすると、行き先の古い版にだけ付いている★・タイトル・コメントが外れる
     pub drops_metadata: bool,

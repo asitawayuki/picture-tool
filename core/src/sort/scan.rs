@@ -4,7 +4,7 @@
 use super::date::{self, CaptureTime};
 use super::{JpegSource, KeepReason, SortAction, SortConfig, SortItem};
 use crate::decode::{self, Format, jxl::Completeness};
-use crate::{FileStamp, metadata};
+use crate::{FileStamp, metadata, output_exif};
 use anyhow::{Context, Result, anyhow};
 use exif::{In, Tag, Value};
 use std::cmp::Ordering;
@@ -12,14 +12,13 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-/// 対の JPEG がこれを超えて古ければ、前の書き出しの残りを疑って知らせる。同じ回の書き出しでも、
+/// 対の JPEG の書き出しがこれを超えて古ければ（秒）、前の書き出しの残りを疑って知らせる。同じ回の書き出しでも、
 /// JPEG と JPEG XL を続けて別々に書き出すと数十分は離れる
-const STALE_PAIR: Duration = Duration::from_secs(60 * 60);
+const STALE_PAIR: i64 = 60 * 60;
 
 /// JPEG のサブフォルダー名と、配布用 JPEG の拡張子（行き先の名前は常にこれ）
-pub(super) const JPEG_DIR: &str = "jpeg";
+pub(crate) const JPEG_DIR: &str = "jpeg";
 pub(super) const JPEG_EXT: &str = "jpg";
 
 struct Entry {
@@ -124,6 +123,41 @@ fn jpeg_ends_with_eoi(path: &Path) -> Result<bool> {
     let mut tail = [0u8; 2];
     file.read_exact(&mut tail)?;
     Ok(tail == [0xFF, 0xD9])
+}
+
+/// 書き出した日時（Exif の `DateTime`）と、その機体の時差（`OffsetTime`）
+type ExportTime = (CaptureTime, Option<i64>);
+
+/// 写真の中の、書き出した日時。無い・読めないときは `None`
+///
+/// 更新日時は使わない。★を保存すると JPEG XL の更新日時だけが新しくなり、正しい対まで古く見える
+fn export_time(path: &Path) -> Option<ExportTime> {
+    let format = decode::sniff(path).ok()?;
+    let exif = output_exif::load(path, format).ok()??;
+    let text = |tag| match &exif.get_field(tag, In::PRIMARY)?.value {
+        Value::Ascii(values) => Some(String::from_utf8_lossy(values.first()?).into_owned()),
+        _ => None,
+    };
+    let time = date::parse_exif_datetime(&text(Tag::DateTime)?)?;
+    let offset = text(Tag::OffsetTime).and_then(|t| date::parse_exif_offset(&t));
+    Some((time, offset))
+}
+
+/// 対の JPEG の書き出しが、JPEG XL より [`STALE_PAIR`] を超えて前か。比べられないときは `false`
+fn is_stale_pair(jxl: &Path, jpeg: &Path) -> bool {
+    let (Some((jxl, jxl_offset)), Some((jpeg, jpeg_offset))) =
+        (export_time(jxl), export_time(jpeg))
+    else {
+        return false;
+    };
+    let offsets = match (jxl_offset, jpeg_offset) {
+        (Some(jxl), Some(jpeg)) => jxl - jpeg,
+        (None, None) => 0,
+        // 片方だけでは、同じ時計で比べられない
+        _ => return false,
+    };
+    // 現地時刻から時差を引くと UTC になる
+    jxl.seconds() - jpeg.seconds() - offsets > STALE_PAIR
 }
 
 /// `DateTimeOriginal`（`In::PRIMARY` の ASCII）。無い・読めない値は `None`
@@ -238,13 +272,7 @@ pub(super) fn build_items(
         // 中身を読む前に取る。読んだ後だと、間に書き直されたものを「計画どおり」と見てしまう
         let jxl_stamp = FileStamp::read(&entry.path).ok();
         let paired_jpeg_stamp = paired.and_then(|p| FileStamp::read(&p.path).ok());
-        let modified = |stamp: &Option<FileStamp>| stamp.as_ref().and_then(|s| s.modified);
-        let stale_pair = match (modified(&jxl_stamp), modified(&paired_jpeg_stamp)) {
-            (Some(jxl), Some(jpeg)) => jxl
-                .duration_since(jpeg)
-                .is_ok_and(|older| older > STALE_PAIR),
-            _ => false,
-        };
+        let stale_pair = paired.is_some_and(|p| is_stale_pair(&entry.path, &p.path));
         let mut taken_at = None;
         let mut needs_decode_check = false;
         let mut drops = false;
@@ -844,30 +872,99 @@ mod tests {
         assert_eq!(plan(&d).orphan_jpegs, ["b.jpg", "x2.JPEG", "x10.jpg"]);
     }
 
-    /// 境界は 1 時間ちょうど（印なし）と、それを 2 秒越えたところ
+    /// 境界は 1 時間ちょうど（印なし）と、それを 1 秒越えたところ
     #[test]
-    fn a_paired_jpeg_much_older_than_the_jxl_is_marked() {
+    fn a_jpeg_exported_much_earlier_than_the_jxl_is_marked() {
+        let at = |time: &'static str, offset| Some((time, offset));
+        let jst = Some("+09:00");
+        let jxl = at("2026:12:01 00:30:00", jst);
         let d = dirs();
-        let jxl_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_010_000);
-        let touch = |name: &str, time| {
-            let file = fs::File::options()
-                .write(true)
-                .open(d.inbox.join(name))
-                .unwrap();
-            file.set_modified(time).unwrap();
-        };
-        let ago = |secs| jxl_time - std::time::Duration::from_secs(secs);
-        let later = jxl_time + std::time::Duration::from_secs(7200);
-        for (stem, time) in [("hour", ago(3600)), ("old", ago(3602)), ("newer", later)] {
-            write(&d.inbox, &format!("{stem}.jxl"), &dated_jxl(DATE));
-            write(&d.inbox, &format!("{stem}.jpg"), &small_jpeg());
-            touch(&format!("{stem}.jxl"), jxl_time);
-            touch(&format!("{stem}.jpg"), time);
+        let cases = [
+            ("hour", jxl, at("2026:11:30 23:30:00", jst), false),
+            ("old", jxl, at("2026:11:30 23:29:59", jst), true),
+            ("newer", jxl, at("2026:12:01 09:00:00", jst), false),
+            // 時差の違う機体。下の 2 つは、同じ時刻と、2 時間前
+            (
+                "abroad",
+                jxl,
+                at("2026:11:30 07:30:00", Some("-08:00")),
+                false,
+            ),
+            (
+                "abroad-old",
+                jxl,
+                at("2026:11:30 05:30:00", Some("-08:00")),
+                true,
+            ),
+            (
+                "no-offset",
+                at("2026:12:01 00:30:00", None),
+                at("2026:11:30 22:00:00", None),
+                true,
+            ),
+            // 比べられないものは知らせない
+            ("one-offset", jxl, at("2026:11:30 22:00:00", None), false),
+            ("no-time", jxl, None, false),
+            ("blank", jxl, at("    :  :     :  :  ", jst), false),
+        ];
+        for (stem, jxl, jpeg, _) in cases {
+            let exif =
+                |(time, offset): (&str, Option<&str>)| exif_with_export_time(DATE, time, offset);
+            write(
+                &d.inbox,
+                &format!("{stem}.jxl"),
+                &with_metadata(jxl.map(exif), None),
+            );
+            let jpeg = jpeg.map_or_else(small_jpeg, |time| small_jpeg_with_exif(&exif(time)));
+            write(&d.inbox, &format!("{stem}.jpg"), &jpeg);
         }
         let p = plan(&d);
-        assert!(item(&d, &p, "old.jxl").stale_pair);
-        assert!(!item(&d, &p, "hour.jxl").stale_pair);
-        assert!(!item(&d, &p, "newer.jxl").stale_pair);
+        for (stem, _, _, stale) in cases {
+            let it = item(&d, &p, &format!("{stem}.jxl"));
+            assert_eq!(it.action, mv("261123", JpegSource::Paired, false), "{stem}");
+            assert_eq!(it.stale_pair, stale, "{stem}");
+        }
+    }
+
+    /// ★・タイトル・コメントの保存は、更新日時を新しくするが、書き出しの日時は変えない
+    #[test]
+    fn saving_metadata_does_not_make_the_pair_look_stale() {
+        let exported = "2026:12:01 00:30:00";
+        let exif = exif_with_export_time(DATE, exported, Some("+09:00"));
+        let d = dirs();
+        write(&d.inbox, "a.jxl", &with_metadata(Some(exif.clone()), None));
+        write(&d.inbox, "a.jpg", &small_jpeg_with_exif(&exif));
+        for name in ["a.jxl", "a.jpg"] {
+            let path = d.inbox.join(name);
+            let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+            let before = super::export_time(&path);
+            assert!(before.is_some(), "前提: {name} に書き出しの日時がある");
+            crate::metadata::write_metadata(
+                &path,
+                &crate::metadata::EditableMetadata {
+                    title: Some("t".into()),
+                    comment: Some("c".into()),
+                    rating: Some(4),
+                },
+            )
+            .unwrap();
+            assert_ne!(
+                fs::metadata(&path).unwrap().modified().unwrap(),
+                long_ago,
+                "前提: {name} の更新日時が変わる"
+            );
+            assert_eq!(super::export_time(&path), before, "{name}");
+            if name == "a.jxl" {
+                // JPEG XL だけに★を付けた、いつもの使い方
+                assert!(!item(&d, &plan(&d), "a.jxl").stale_pair);
+            }
+        }
     }
 
     fn xmp(rating: Option<u8>, title: Option<&str>) -> Vec<u8> {

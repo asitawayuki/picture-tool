@@ -77,7 +77,7 @@ const STRUCTURAL: [Tag; 13] = [
     Tag::InteropIFDPointer,
 ];
 
-/// 入力の Exif を読む。無ければ `Ok(None)`、壊れていれば `Err`
+/// 入力の Exif を読む。無ければ `Ok(None)`、壊れている・大きすぎて取り出せないときは `Err`
 ///
 /// JPEG XL は kamadak-exif のコンテナ判定が知らないので、Exif ボックスを自前で取り出す。
 /// JPEG / PNG / WebP / AVIF（HEIF として）は `read_from_container` で読める
@@ -85,7 +85,14 @@ pub(crate) fn load(path: &Path, format: decode::Format) -> Result<Option<Exif>> 
     let parsed = if format == decode::Format::Jxl {
         match decode::jxl_exif(path)? {
             Some(tiff) => Reader::new().read_raw(tiff),
-            None => return Ok(None),
+            None => {
+                // 黙って捨てると、元を消したときに撮影日などが失われる
+                anyhow::ensure!(
+                    !decode::jxl_has_exif(path)?,
+                    "the Exif box is too large or its offset is broken"
+                );
+                return Ok(None);
+            }
         }
     } else {
         Reader::new().read_from_container(&mut BufReader::new(File::open(path)?))

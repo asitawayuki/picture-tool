@@ -59,6 +59,7 @@
   import { isEditableImage } from "./lib/panels/metadataValues";
   import { parentFolder, sameFolder } from "./lib/panels/grants";
   import { isOutputName } from "./lib/browser/outputName";
+  import { sameNameCount } from "./lib/browser/sameName";
   import type { ImageEntry } from "./lib/types";
 
   // --- 状態 ---
@@ -925,6 +926,7 @@
           ? 0
           : selectableImages.length}
         convertedCount={visibleImages.length - selectableImages.length}
+        sameNameCount={sameNameCount(selectedImages.map((img) => img.name))}
         outputIsSource={convert.outputFolder !== "" &&
           sameFolder(convert.outputFolder, currentFolder)}
         onSelectVisible={selectVisible}

@@ -19,6 +19,8 @@
     selectableCount: number;
     /** 表示中のうち、変換の出力の名前なのでまとめて選ばない枚数 */
     convertedCount: number;
+    /** 選んだ写真のうち、拡張子だけが違うもの（JPEG XL と JPEG など）の組の数 */
+    sameNameCount: number;
     /** 出力先が、開いているフォルダー（元の写真の場所）と同じ */
     outputIsSource: boolean;
     onSelectVisible: () => void;
@@ -42,6 +44,7 @@
     selectedCount,
     selectableCount,
     convertedCount,
+    sameNameCount,
     outputIsSource,
     onSelectVisible,
     blocker,
@@ -221,6 +224,12 @@
           : ""}
       </Button>
     {/if}
+    {#if sameNameCount > 0}
+      <p class="same-name" role="status">
+        <span class="caution" aria-hidden="true">●</span>
+        同じ名前で形式の違う写真が {sameNameCount} 組あります。それぞれ変換され、出力は番号で分かれます
+      </p>
+    {/if}
     <BlockerLine {blocker} onAction={onBlockerAction} />
     <Button variant="filled" full disabled={blocker !== null} onclick={onProcess}>
       {selectedCount} 枚を変換
@@ -279,6 +288,11 @@
 
   .warning {
     margin: 0 0 var(--space-3);
+    font: var(--md-sys-typescale-body-sm);
+  }
+
+  .same-name {
+    margin: 0;
     font: var(--md-sys-typescale-body-sm);
   }
 

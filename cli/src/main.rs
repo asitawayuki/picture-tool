@@ -5,7 +5,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use options::{
     apply_custom_text, exclude_outputs, excluded_notice, max_width_warning, relative_name,
-    resolve_delete_originals, resolve_exif_frame, same_name_warning, select_preset, summarize,
+    resolve_delete_originals, resolve_exif_frame, result_warnings, same_name_warning,
+    select_preset, summarize,
 };
 use picture_tool_core::{self as core, BackgroundColor, ConversionMode, ProcessingConfig};
 use std::fs;
@@ -58,7 +59,7 @@ struct Args {
     #[arg(short, long, default_value = "./")]
     output: PathBuf,
 
-    /// 変換完了後に元ファイルを削除（Exif フレームを付けられない・HDR・サイズ上限を超えた写真の元は残す）
+    /// 変換完了後に元ファイルを削除（頼んだとおりに作れなかった写真の元は残す: Exif フレームを付けられない・色や Exif を保てない・サイズ上限を超えた）
     #[arg(long, default_value = "false")]
     delete_originals: bool,
 
@@ -254,10 +255,6 @@ fn main() -> Result<ExitCode> {
                     r.final_size_mb,
                     quality_info
                 );
-                // core は自ら出力しないので、警告の提示は呼び出し元の責務。
-                for warning in &r.warnings {
-                    eprintln!("  Warning: {}", warning);
-                }
             }
             Err(e) => {
                 eprintln!(
@@ -269,6 +266,11 @@ fn main() -> Result<ExitCode> {
                 );
             }
         }
+    }
+
+    // core は自ら出力しないので、警告の提示は呼び出し元の責務。
+    for warning in result_warnings(&input, &image_files, &results) {
+        eprintln!("Warning: {}", warning);
     }
 
     let duration = start.elapsed();

@@ -192,38 +192,65 @@ pub(super) fn raw_xmp(r: impl Read + Seek) -> Result<Option<Vec<u8>>> {
     find_box(r, b"xml ")
 }
 
+/// Exif の箱があるか。大きすぎる・位置の指定が壊れているなど、[`raw_exif`] が取り出さないものも数える
+pub(super) fn has_exif(mut r: impl Read + Seek) -> Result<bool> {
+    Ok(seek_box(&mut r, b"Exif")?.is_some())
+}
+
 /// 種類が `kind` の箱（または中身が `kind` の `brob`）の中身を、[`MAX_EXIF_LEN`] の上限つきで返す。
 /// 最初に見つかった 1 つだけを見る。無ければ、上限を超えれば `None`。
 /// XMP に対する上限は [`MAX_XMP_LEN`]（同じ値）
 fn find_box(mut r: impl Read + Seek, kind: &[u8; 4]) -> Result<Option<Vec<u8>>> {
-    if !starts_with_container_signature(&mut r)? {
+    let Some(found) = seek_box(&mut r, kind)? else {
+        return Ok(None);
+    };
+    let body = r.take(found.len);
+    Ok(if found.compressed {
+        read_capped(brotli_decompressor::Decompressor::new(body, 4096))?
+    } else {
+        read_capped(body)?
+    })
+}
+
+/// 見つけた箱の、中身の長さ（最後の箱で長さが無ければ `u64::MAX`）と、`brob` か
+struct FoundBox {
+    len: u64,
+    compressed: bool,
+}
+
+/// 種類が `kind` の箱（または中身が `kind` の `brob`）を探し、中身の先頭まで進む
+fn seek_box(r: &mut (impl Read + Seek), kind: &[u8; 4]) -> Result<Option<FoundBox>> {
+    if !starts_with_container_signature(r)? {
         return Ok(None);
     }
-    while let Some(header) = isobmff::read_header(&mut r)? {
+    while let Some(header) = isobmff::read_header(r)? {
         let len = header.body_len.unwrap_or(u64::MAX);
         if &header.kind == kind {
-            return Ok(read_capped(r.by_ref().take(len))?);
+            return Ok(Some(FoundBox {
+                len,
+                compressed: false,
+            }));
         }
         if &header.kind == b"brob" {
             // 本体が種類（4 バイト）より短い brob は壊れている。種類を読むと次の箱の
             // ヘッダを食うので、読まずに丸ごと飛ばす（種類が違う brob と同じ扱い）
             let Some(len) = len.checked_sub(4) else {
-                isobmff::skip(&mut r, len)?;
+                isobmff::skip(r, len)?;
                 continue;
             };
             let mut inner_kind = [0u8; 4];
             r.read_exact(&mut inner_kind)?;
             if &inner_kind != kind {
-                isobmff::skip(&mut r, len)?;
+                isobmff::skip(r, len)?;
                 continue;
             }
-            let compressed = r.by_ref().take(len);
-            return Ok(read_capped(brotli_decompressor::Decompressor::new(
-                compressed, 4096,
-            ))?);
+            return Ok(Some(FoundBox {
+                len,
+                compressed: true,
+            }));
         }
         match header.body_len {
-            Some(len) => isobmff::skip(&mut r, len)?,
+            Some(len) => isobmff::skip(r, len)?,
             None => break,
         }
     }

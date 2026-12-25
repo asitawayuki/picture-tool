@@ -7,7 +7,6 @@
 //!
 //! 出力に埋め込む sRGB の ICC も、ここで moxcms に 1 度だけ作らせる（[`srgb_icc`]）。
 
-use std::path::Path;
 use std::sync::OnceLock;
 
 use image::DynamicImage;
@@ -52,7 +51,6 @@ pub(crate) fn is_srgb(profile: &ColorProfile) -> bool {
 pub(crate) fn to_srgb(
     mut img: DynamicImage,
     icc: Option<&[u8]>,
-    path: &Path,
     warnings: &mut Vec<String>,
 ) -> DynamicImage {
     let Some(icc) = icc else {
@@ -61,10 +59,7 @@ pub(crate) fn to_srgb(
     let profile = match no_panic(|| ColorProfile::new_from_slice(icc).map_err(|e| e.to_string())) {
         Ok(p) => p,
         Err(e) => {
-            warnings.push(format!(
-                "Ignoring unreadable ICC profile in {}: {e}",
-                path.display()
-            ));
+            warnings.push(format!("Ignoring unreadable ICC profile: {e}"));
             return img;
         }
     };
@@ -73,11 +68,39 @@ pub(crate) fn to_srgb(
     }
     if let Err(e) = convert_in_place(&mut img, &profile) {
         warnings.push(format!(
-            "Ignoring ICC profile that cannot be converted to sRGB in {}: {e}",
-            path.display()
+            "Ignoring ICC profile that cannot be converted to sRGB: {e}"
         ));
     }
     img
+}
+
+/// `icc` の画素を sRGB とみなしても色が変わらないか。読めない ICC は `false`
+///
+/// [`is_srgb`] と違い階調曲線も見る。色管理をしない JPEG XL / AVIF で、出力の色が元と同じかの判定に使う。
+/// 見本の色を実際に sRGB へ変換して、8bit で 2 段までの差（ICC の表の丸め）は同じとみなす
+pub(crate) fn shows_as_srgb(icc: &[u8], gray: bool) -> bool {
+    const TOLERANCE: u8 = 2;
+    let Ok(profile) = no_panic(|| ColorProfile::new_from_slice(icc).map_err(|e| e.to_string()))
+    else {
+        return false;
+    };
+    let before = if gray {
+        DynamicImage::ImageLuma8(image::GrayImage::from_fn(256, 1, |x, _| {
+            image::Luma([x as u8])
+        }))
+    } else {
+        // 各成分を 0, 51, …, 255 の 6 段にした 216 色
+        DynamicImage::ImageRgb8(image::RgbImage::from_fn(216, 1, |x, _| {
+            image::Rgb([x / 36, x / 6 % 6, x % 6].map(|step| (step * 51) as u8))
+        }))
+    };
+    let mut after = before.clone();
+    convert_in_place(&mut after, &profile).is_ok()
+        && before
+            .as_bytes()
+            .iter()
+            .zip(after.as_bytes())
+            .all(|(a, b)| a.abs_diff(*b) <= TOLERANCE)
 }
 
 /// 変換する画素のサンプル列
@@ -195,6 +218,7 @@ fn transform_rows<T: Copy + Default>(
 mod tests {
     use super::*;
     use image::{ImageDecoder as _, ImageReader};
+    use std::path::Path;
 
     /// フィクスチャ（tests/fixtures/icc/。作り方は make_output_quality.py）に埋め込まれた ICC
     fn fixture_icc(name: &str) -> Vec<u8> {
@@ -223,6 +247,31 @@ mod tests {
         assert!(is_srgb(&parse(&fixture_icc("srgb_lrc.jpg"))));
     }
 
+    /// 階調曲線だけがリニアなものは、[`is_srgb`] は sRGB とみなすが、色は変わる
+    #[test]
+    fn shows_as_srgb_looks_at_the_curve_too() {
+        assert!(shows_as_srgb(&fixture_icc("srgb_lrc.jpg"), false));
+        assert!(shows_as_srgb(srgb_icc(), false));
+        assert!(!shows_as_srgb(&fixture_icc("adobe.png"), false));
+        assert!(!shows_as_srgb(&fixture_icc("prophoto.png"), false));
+        assert!(!shows_as_srgb(b"not an icc", false));
+
+        let mut linear = ColorProfile::new_srgb();
+        let curve = ColorProfile::new_gray_with_gamma(1.0).gray_trc;
+        linear.red_trc = curve.clone();
+        linear.green_trc = curve.clone();
+        linear.blue_trc = curve;
+        // sRGB と書いてある `cicp` は、曲線より優先される
+        linear.cicp = None;
+        assert!(is_srgb(&linear), "前提が崩れている");
+        assert!(!shows_as_srgb(&linear.encode().unwrap(), false));
+
+        let mut gray = ColorProfile::new_gray_with_gamma(1.0);
+        assert!(!shows_as_srgb(&gray.encode().unwrap(), true));
+        gray.gray_trc = ColorProfile::new_srgb().red_trc;
+        assert!(shows_as_srgb(&gray.encode().unwrap(), true));
+    }
+
     #[test]
     fn adobe_and_prophoto_are_not_srgb() {
         assert!(!is_srgb(&parse(&fixture_icc("adobe.png"))));
@@ -240,7 +289,7 @@ mod tests {
         let icc = ColorProfile::new_gray_with_gamma(1.0).encode().unwrap();
         let img = DynamicImage::ImageLuma8(image::GrayImage::from_pixel(4, 2, image::Luma([128])));
         let mut warnings = Vec::new();
-        let out = to_srgb(img, Some(&icc), Path::new("gray.png"), &mut warnings);
+        let out = to_srgb(img, Some(&icc), &mut warnings);
         assert!(warnings.is_empty(), "{warnings:?}");
         let DynamicImage::ImageLuma8(out) = out else {
             panic!("グレーのまま返っていない: {:?}", out.color());

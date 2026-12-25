@@ -1400,6 +1400,8 @@ mod tests {
             final_quality: Some(90),
             size_limit_exceeded: false,
             original_deleted: false,
+            renamed: false,
+            paired_jpeg: None,
             warnings: Vec::new(),
         }
     }

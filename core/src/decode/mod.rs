@@ -199,11 +199,12 @@ pub(crate) fn open(path: &Path, header: &Header) -> Result<DynamicImage> {
     decode(path, header, false).map(|(img, _)| img)
 }
 
-/// [`open`] と同じくデコードし、ICC の扱いで起きた事象を警告として返す
+/// [`open`] と同じくデコードし、sRGB にできなかったこと（出力の色がずれる）を警告として返す
 ///
 /// JPEG / PNG / WebP は埋め込まれた ICC を sRGB へ変換する（[`crate::color::to_srgb`]）。
 /// ICC の失敗は警告にして続け、`Err` にしない（spec 2026-10-20「付随処理の失敗」）。
-/// JPEG XL / AVIF は色管理をしない（spec「やらないこと」）ので警告は常に空。
+/// JPEG XL / AVIF は色管理をしない（spec「やらないこと」）ので、画素が sRGB と確かめられなければ
+/// 警告する。色の情報を何も持たない AVIF は、ICC の無い JPEG などと同じく sRGB とみなす。
 ///
 /// **出力 512MB の上限は [`probe`] が判定済みで、ここでは判定しない。** 代わりに、デコーダが読んだ
 /// 寸法・色型（AVIF は宣言とファイルの大きさ）が `header` と同じことを確かめる。ヘッダを 2 回読むので、
@@ -219,11 +220,35 @@ pub(crate) fn open_with_warnings(
     decode(path, header, true)
 }
 
-fn decode(
-    path: &Path,
-    header: &Header,
-    reject_truncated: bool,
-) -> Result<(DynamicImage, Vec<String>)> {
+/// 画素の色が sRGB か（色管理をしない JPEG XL / AVIF だけで調べる）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceColor {
+    Srgb,
+    /// PQ / HLG
+    Hdr,
+    /// 広色域・sRGB と違う階調曲線・読めない色の情報
+    Other,
+}
+
+impl SourceColor {
+    fn warning(self) -> Option<String> {
+        match self {
+            SourceColor::Srgb => None,
+            SourceColor::Hdr => Some(
+                "This is an HDR (PQ / HLG) photo. Its colors are shifted in the converted JPEG",
+            ),
+            SourceColor::Other => Some(
+                "The colors of this photo are not sRGB, or could not be confirmed to be. \
+                 They are shifted in the converted JPEG",
+            ),
+        }
+        .map(str::to_string)
+    }
+}
+
+/// `for_output` は、出力を書くためのデコードか。途中で切れた JPEG XL を `Err` にし、
+/// JPEG XL / AVIF の色も確かめる
+fn decode(path: &Path, header: &Header, for_output: bool) -> Result<(DynamicImage, Vec<String>)> {
     let mut warnings = Vec::new();
     let img = match header.format {
         Format::Jxl => guarded(|| {
@@ -243,9 +268,12 @@ fn decode(
             decoder.set_limits(limits)?;
             let img = DynamicImage::from_decoder(decoder)?;
             ensure!(
-                !(reject_truncated && ran_out.get()),
+                !(for_output && ran_out.get()),
                 "The JPEG XL data is truncated"
             );
+            if for_output {
+                warnings.extend(jxl_hdr::jxl_color(path)?.warning());
+            }
             Ok(img)
         }),
         Format::Avif => guarded(|| {
@@ -266,6 +294,9 @@ fn decode(
             );
             let limits = frame_size_limits(primary, alpha)?;
             let color = av1::decode(&parsed.primary_item, limits.primary)?;
+            if for_output {
+                warnings.extend(layout.color(&color).warning());
+            }
             let alpha = match (&parsed.alpha_item, limits.alpha) {
                 (Some(a), Some(limit)) => Some(av1::decode(a, limit)?),
                 _ => None,
@@ -288,19 +319,11 @@ fn decode(
                 CHANGED
             );
             let icc = decoder.icc_profile().unwrap_or_else(|e| {
-                warnings.push(format!(
-                    "Ignoring unreadable ICC profile in {}: {e}",
-                    path.display()
-                ));
+                warnings.push(format!("Ignoring unreadable ICC profile: {e}"));
                 None
             });
             let img = DynamicImage::from_decoder(decoder)?;
-            Ok(crate::color::to_srgb(
-                img,
-                icc.as_deref(),
-                path,
-                &mut warnings,
-            ))
+            Ok(crate::color::to_srgb(img, icc.as_deref(), &mut warnings))
         }),
     }
     .with_context(|| format!("Failed to open image: {}", path.display()))?;
@@ -395,6 +418,11 @@ fn reaches_eoi<R: Read + Seek>(file: &mut BufReader<R>) -> std::io::Result<()> {
 /// 無い（または上限を超えて大きい）ときは `Ok(None)`、箱が壊れているときは `Err`
 pub(crate) fn jxl_exif(path: &Path) -> Result<Option<Vec<u8>>> {
     guarded(|| jxl::raw_exif(BufReader::new(File::open(path)?)))
+}
+
+/// JPEG XL に Exif の箱があるか。[`jxl_exif`] の `None` が「無い」か「あるが取り出せない」かを見分ける
+pub(crate) fn jxl_has_exif(path: &Path) -> Result<bool> {
+    guarded(|| jxl::has_exif(BufReader::new(File::open(path)?)))
 }
 
 /// JPEG XL が途中で切れていないかを、画素を読まずに判定する

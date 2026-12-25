@@ -16,6 +16,8 @@
 //! | `nested.jxl` | コンテナの `jxlc` の中にさらにコンテナ（`brob` の Exif ＋ `jxlc`）を入れた不正なもの |
 //! | `over_limit.jxl` | 14000x13000 の単色の非可逆。出力が 546MB で、上限の 512MB を超える |
 //! | `lossy_24mp.jxl` | 6000x4000 の非可逆。左半分が赤・右半分が青 |
+//! | `wide_p3.jxl`・`linear.jxl` | 色の記述（enum）が Display P3・リニア階調のもの |
+//! | `icc_srgb.jxl`・`icc_adobe.jxl` | 色の記述が ICC（LrC の sRGB・Adobe RGB）のもの。JPEG からの可逆変換 |
 //! | `orient_N.avif` | 64x32 を 4 分割（左上=赤、右上=緑、左下=青、右下=黄）し、Exif の向き N を Pillow が `irot`/`imir` に変換して書いたもの |
 //! | `avif/*.avif` | `tests/fixtures/make_avif_decoder.py` が生成した、AVIF デコーダ差し替え用の 25 件。以下の行はその内訳 |
 //! | `avif/<主画像>[_<アルファ>].avif`（20 件） | 画素一致用で、元画像は 33x17 の非単色の図柄。名前は `p<深度>_<間引き>_<lim/full>_<行列>`（`gray<深度>_...` は 4:0:0）に、アルファ付きなら `_a<深度>` などが続く。行列・範囲・深度の全組はスクリプトの表を参照 |
@@ -299,30 +301,88 @@ fn a_cut_jxl_whose_last_jxlp_box_runs_to_the_end_is_never_deleted() {
     );
 }
 
-/// HDR の JPEG XL は色がずれるので、警告して変換し、削除オンでも元を残す
+/// `avif/base_64x32.avif` の `colr`（`nclx`）の原色と伝達関数を書き換えたもの
+fn avif_with_nclx(primaries: u8, transfer: u8) -> Vec<u8> {
+    let mut bytes = std::fs::read(fixture("avif/base_64x32.avif")).unwrap();
+    let at = bytes.windows(8).position(|w| w == b"colrnclx").unwrap() + 8;
+    assert_eq!(bytes[at..at + 4], [0, 1, 0, 13], "前提: 元は sRGB");
+    bytes[at + 1] = primaries;
+    bytes[at + 3] = transfer;
+    bytes
+}
+
+/// 色管理をしない JPEG XL / AVIF は、sRGB と確かめられなければ色がずれる。警告して変換し、
+/// 削除オンでも元を残す。sRGB のものは警告せずに元を消す
 #[test]
-fn an_hdr_jxl_is_converted_with_a_warning_and_its_original_is_kept() {
-    let config = ProcessingConfig {
-        delete_originals: true,
-        ..quality_config()
-    };
-    for (name, hdr) in [
-        ("hdr_pq.jxl", true),
-        ("hdr_hlg.jxl", true),
-        ("exif_o6.jxl", false),
+fn a_photo_that_is_not_srgb_is_converted_with_a_warning_and_its_original_is_kept() {
+    let file = |name: &str| std::fs::read(fixture(name)).unwrap();
+    let hdr = Some("HDR");
+    let other = Some("not sRGB");
+    // `colr` の無い AVIF。色はシーケンスヘッダだけにある（名前の 709 は行列。原色と伝達関数は表のとおり）
+    for (name, bytes, warning) in [
+        ("hdr_pq.jxl", file("hdr_pq.jxl"), hdr),
+        ("hdr_hlg.jxl", file("hdr_hlg.jxl"), hdr),
+        ("wide_p3.jxl", file("wide_p3.jxl"), other),
+        ("linear.jxl", file("linear.jxl"), other),
+        ("icc_adobe.jxl", file("icc_adobe.jxl"), other),
+        ("icc_srgb.jxl", file("icc_srgb.jxl"), None),
+        ("exif_o6.jxl", file("exif_o6.jxl"), None),
+        ("srgb.avif", avif_with_nclx(1, 13), None),
+        ("unspecified.avif", avif_with_nclx(2, 2), None),
+        ("p3.avif", avif_with_nclx(12, 13), other),
+        ("bt2020.avif", avif_with_nclx(9, 13), other),
+        ("pq.avif", avif_with_nclx(9, 16), hdr),
+        ("hlg.avif", avif_with_nclx(9, 18), hdr),
+        ("no_colr.avif", file("avif/p8_420_lim_unspec.avif"), None),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join(name);
-        std::fs::copy(fixture(name), &input).unwrap();
+        std::fs::write(&input, bytes).unwrap();
+        let config = ProcessingConfig {
+            delete_originals: true,
+            ..quality_config()
+        };
         let result = process_image(&input, dir.path(), &config, None, None).unwrap();
         assert_is_jpeg(Path::new(&result.output_path));
-        assert_eq!(input.exists(), hdr, "{name}");
-        assert_eq!(
-            result.warnings.iter().filter(|w| w.contains("HDR")).count(),
-            if hdr { 2 } else { 0 },
-            "{name}: 色のずれと、元を残したことの 2 つを知らせる: {:?}",
-            result.warnings
+        assert_eq!(input.exists(), warning.is_some(), "{name}");
+        let Some(warning) = warning else {
+            assert_eq!(result.warnings, Vec::<String>::new(), "{name}");
+            continue;
+        };
+        let [color, kept] = &result.warnings[..] else {
+            panic!(
+                "{name}: 色のずれと、元を残したことの 2 つを知らせる: {:?}",
+                result.warnings
+            );
+        };
+        assert!(color.contains(warning), "{name}: {color}");
+        assert!(
+            kept.starts_with("The original file was kept"),
+            "{name}: {kept}"
         );
+    }
+}
+
+/// 色がずれた JPEG XL には、同じ写真の JPEG の在り処を添える。色が正しい写真には添えない
+#[test]
+fn a_paired_jpeg_is_named_only_for_shifted_colors() {
+    for (source, jpeg, expected) in [
+        ("hdr_pq.jxl", Some("jpeg/a.jpg"), Some("jpeg/a.jpg")),
+        ("wide_p3.jxl", Some("a.jpg"), Some("a.jpg")),
+        ("hdr_pq.jxl", Some("jpeg/b.jpg"), None),
+        ("hdr_pq.jxl", None, None),
+        ("exif_o6.jxl", Some("jpeg/a.jpg"), None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let input = dir.path().join("a.jxl");
+        std::fs::copy(fixture(source), &input).unwrap();
+        if let Some(jpeg) = jpeg {
+            std::fs::create_dir_all(dir.path().join("jpeg")).unwrap();
+            std::fs::write(dir.path().join(jpeg), b"jpeg").unwrap();
+        }
+        let result = process_image(&input, out.path(), &quality_config(), None, None).unwrap();
+        assert_eq!(result.paired_jpeg.as_deref(), expected, "{source} {jpeg:?}");
     }
 }
 

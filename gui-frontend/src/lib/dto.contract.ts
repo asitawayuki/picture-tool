@@ -92,6 +92,8 @@ export const processResultCompressed: ProcessResult = {
   input_path: "/in/photo.jpg",
   original_deleted: false,
   output_path: "/out/photo.jpg",
+  paired_jpeg: null,
+  renamed: false,
   size_limit_exceeded: false,
   warnings: ["EXIF を読めませんでした"],
 };
@@ -103,6 +105,8 @@ export const processResultOverLimit: ProcessResult = {
   input_path: "/in/huge.jpg",
   original_deleted: false,
   output_path: "/out/huge.jpg",
+  paired_jpeg: "jpeg/huge.jpg",
+  renamed: true,
   size_limit_exceeded: true,
   warnings: [],
 };
@@ -128,6 +132,8 @@ export const processBatchResponse: ProcessBatchResponse = {
       input_path: "/in/photo.jpg",
       original_deleted: true,
       output_path: "/out/photo.jpg",
+      paired_jpeg: null,
+      renamed: false,
       size_limit_exceeded: false,
       warnings: [],
     },
