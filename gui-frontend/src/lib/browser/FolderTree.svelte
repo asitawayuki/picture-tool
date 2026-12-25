@@ -18,6 +18,9 @@
 
   let { tree, currentFolder, onSelectFolder }: Props = $props();
 
+  /** 1 階層の字下げ（px）。月別フォルダーの深さで、名前と右端の星が重ならない幅にする */
+  const INDENT = 12;
+
   function selectFolder(node: TreeNode) {
     // ハイライトは自分の state ではなく currentFolder（親から渡る、guarded 済みの
     // 実際の選択結果）から導く。ここで先に自分の state を動かすと、
@@ -32,18 +35,50 @@
     else selectFolder(node);
   }
 
-  /** 矢印はマウス用なので、キーボードでは → で開き ← で閉じる */
+  let container: HTMLDivElement | undefined = $state();
+
+  /** 画面に出ている行（お気に入り → ドライブ）。並びは DOM の `.tree-item` と同じ */
+  function flatten(nodes: TreeNode[]): TreeNode[] {
+    return nodes.flatMap((node) => [
+      node,
+      ...(node.expanded && node.children ? flatten(node.children) : []),
+    ]);
+  }
+  let rows = $derived(flatten([...tree.favoriteNodes, ...tree.roots]));
+
+  /** 最後にフォーカスのあった行。同じフォルダーがお気に入りにもあるので、パスでは持たない */
+  let lastFocused = $state.raw<TreeNode | null>(null);
+  /**
+   * Tab で入る行は 1 つだけ（roving tabindex）。全部の行と星で止まると、
+   * 深いツリーの先にある写真まで何十回も Tab が要る
+   */
+  let tabStop = $derived(
+    rows.find((node) => node === lastFocused) ??
+      rows.find((node) => node.entry.path === currentFolder) ??
+      rows[0],
+  );
+
+  /** ↑ ↓ Home End で行を移り、→ で開き ← で閉じる（開閉の矢印はマウス用） */
   function handleKeydown(event: KeyboardEvent, node: TreeNode) {
+    const index = rows.indexOf(node);
     if (event.key === "ArrowRight") tree.open(node);
     else if (event.key === "ArrowLeft") tree.close(node);
+    else if (event.key === "ArrowDown") focusRow(index + 1);
+    else if (event.key === "ArrowUp") focusRow(index - 1);
+    else if (event.key === "Home") focusRow(0);
+    else if (event.key === "End") focusRow(rows.length - 1);
     else return;
     event.preventDefault();
+  }
+
+  function focusRow(index: number) {
+    container?.querySelectorAll<HTMLElement>(".tree-item")[index]?.focus();
   }
 
   onMount(() => tree.init());
 </script>
 
-<div class="folder-tree">
+<div class="folder-tree" bind:this={container}>
   {#if tree.favoriteNodes.length > 0}
     <div class="section-header"><Icon name="star" size={14} />お気に入り</div>
     <div class="favorites">
@@ -69,7 +104,9 @@
   <div class="tree-row state-layer" class:selected={currentFolder === node.entry.path}>
     <button
       class="tree-item"
-      style="padding-left: {4 + depth * 16}px"
+      style="padding-left: {4 + depth * INDENT}px"
+      tabindex={node === tabStop ? 0 : -1}
+      onfocus={() => (lastFocused = node)}
       aria-expanded={node.expanded}
       title={node.entry.path}
       onclick={(e) => handleClick(e, node)}
@@ -83,6 +120,9 @@
           <Icon name="loading" size={14} />
         {:else if node.error}
           <Icon name="warning" size={14} />
+        {:else if isFavorite}
+          <!-- 登録済みの印。右端の星は名前に重なるので、載せたときだけ出す -->
+          <span class="fav-mark"><Icon name="star" size={14} filled /></span>
         {:else if node.expanded}
           <Icon name="folder-open" size={14} />
         {:else}
@@ -95,6 +135,7 @@
     <button
       class="fav-toggle"
       class:active={isFavorite}
+      tabindex={node === tabStop ? 0 : -1}
       aria-pressed={isFavorite}
       aria-label="{node.entry.name} を{isFavorite ? 'お気に入りから削除' : 'お気に入りに追加'}"
       onclick={() => tree.toggleFavorite(node.entry.path)}
@@ -104,7 +145,7 @@
   </div>
 
   {#if node.error}
-    <p class="tree-error" style="padding-left: {12 + depth * 16 + 20}px">{node.error}</p>
+    <p class="tree-error" style="padding-left: {12 + depth * INDENT + 20}px">{node.error}</p>
   {/if}
 
   {#if node.expanded && node.children}
@@ -195,9 +236,10 @@
     color: var(--md-sys-color-on-surface-variant);
     display: flex;
     line-height: 1;
-    padding: var(--space-1) var(--space-2);
+    padding: var(--space-1);
     cursor: pointer;
-    /* 常時表示だと視覚的に騒がしいので、ホバー・フォーカス・登録済みのみ見せる */
+    /* 常時表示だと名前の末尾を隠すので、ホバー・フォーカスのときだけ見せる。
+       登録済みの印はフォルダーのアイコンの位置に出す（.fav-mark） */
     opacity: 0;
   }
 
@@ -206,13 +248,14 @@
   }
 
   .tree-row:hover .fav-toggle,
-  .fav-toggle:focus-visible,
-  .fav-toggle.active {
+  .fav-toggle:focus-visible {
     opacity: 1;
   }
 
   /* spec §1-1 は warning ロールを定義しないので、登録済みの★は primary で示す */
-  .fav-toggle.active {
+  .fav-toggle.active,
+  .fav-mark {
+    display: flex;
     color: var(--md-sys-color-primary);
   }
 

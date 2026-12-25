@@ -95,8 +95,13 @@
   /** 削除の確認を出しているプリセット */
   let deletingPreset = $state<string | null>(null);
 
-  // 変換モード専用の選択。フォルダーを変えたらクリアする（spec §3-2）
+  // 変換モード専用の選択。常に今のフォルダーの写真だけを持つ（変換の対象が画面外へ広がらない）
   const selectedPaths = new SvelteSet<string>();
+  /** 離れたフォルダーの選択。戻ったら復元する。アプリを閉じるまで。画面には出さない */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const leftSelections = new Map<string, string[]>();
+  /** 開いたフォルダーで復元する選択。一覧が届いたら使い、null に戻す */
+  let selectionToRestore: string[] | null = null;
 
   /**
    * グリッドの絞り込みと並び順。**フォルダーを変えても保つ** ── 「★を付けた
@@ -332,6 +337,8 @@
   // --- ハンドラー ---
   // フォルダー連打で古い listImages の応答が新しい一覧を上書きしないようトークンで守る
   let listImagesToken = 0;
+  /** 応答が届いた最後のトークン。`listImagesToken` と違えば、一覧の応答を待っている */
+  let listSettledToken = 0;
 
   // 未保存のまま離れようとしたときに保留していた操作を実行する
   function guarded(action: () => void) {
@@ -408,6 +415,11 @@
   }
 
   async function loadFolder(path: string) {
+    // 復元の前に離れたときは、覚えてある選択がまだ正しい（空で上書きしない）
+    if (currentFolder !== "" && selectionToRestore === null) {
+      leftSelections.set(currentFolder, [...selectedPaths]);
+    }
+    selectionToRestore = leftSelections.get(path) ?? [];
     currentFolder = path;
     gridScrollTop = 0;
     // 前のフォルダーの写真を出し続けない（spec §2）
@@ -417,8 +429,8 @@
     focusedPath = null;
     samplePath = null;
     editingPath = null;
-    // 選択は常に現在のフォルダー内に閉じる。SelectionList を廃止したので
-    // 画面外の選択を可視化・解除する窓口がもう無い（spec §3-2 / §5-1）
+    // 選択は常に現在のフォルダー内に閉じる。画面外の選択を可視化・解除する窓口が
+    // 無いので、前のフォルダーの分は変換の対象にしない（spec §3-2 / §5-1）
     selectedPaths.clear();
     // 前のフォルダーの一覧は応答を待たずに消す。残しておくと、待っている間に
     // 押した写真が新しいフォルダーの選択・編集対象として持ち越される
@@ -432,9 +444,7 @@
     try {
       const result = await listImages(path);
       if (token !== listImagesToken) return;
-      thumbnails.dropChanged(result);
-      images = result;
-      loadingFolder = false;
+      adoptImages(result);
     } catch (e) {
       if (token !== listImagesToken) return;
       images = [];
@@ -444,8 +454,19 @@
     }
   }
 
+  function adoptImages(result: ImageEntry[]) {
+    thumbnails.dropChanged(result);
+    images = result;
+    loadingFolder = false;
+    listSettledToken = listImagesToken;
+    if (selectionToRestore === null) return;
+    const present = new Set(result.map((img) => img.path));
+    for (const path of selectionToRestore) if (present.has(path)) selectedPaths.add(path);
+    selectionToRestore = null;
+  }
+
   /**
-   * 変換の後に一覧を読み直す。元ファイルを消す設定なら写真が減り、
+   * 一覧を読み直す（変換・振り分けの後、窓に戻ったとき、フォルダーの押し直し）。元ファイルを消す設定なら写真が減り、
    * 出力先が同じフォルダーなら増える。フォルダーは変わっていないので、
    * 残っている写真の選択・フォーカスは保ち、消えた写真の分だけ外す
    */
@@ -457,9 +478,16 @@
     try {
       const result = await listImages(currentFolder);
       if (token !== listImagesToken) return;
-      thumbnails.dropChanged(result);
-      images = result;
-      loadingFolder = false;
+      // 入力中の写真が外で改名・削除されても、入力は消さない。写し取れるように画面へ残す
+      const lost =
+        metadata.isDirty && !result.some((img) => img.path === editingPath) ? editingImage : null;
+      if (lost !== null) {
+        result.push(lost);
+        toast.warning(
+          `${lost.name} はフォルダーからなくなりました。入力した内容は、写真を移るまで残します。`,
+        );
+      }
+      adoptImages(result);
       const present = new Set(result.map((img) => img.path));
       // 1 枚表示に出していた写真が消えたか。**消す前の `loupePath` で見る。** 消した後に
       // `loupePath === null` で判定すると、フレーム・振り分けへ移っている間（出す写真が
@@ -484,6 +512,7 @@
     } catch (e) {
       if (token !== listImagesToken) return;
       loadingFolder = false;
+      listSettledToken = token;
       toast.error(`フォルダーを読み直せませんでした: ${describeError(e)}`);
     }
   }
@@ -498,6 +527,15 @@
     guarded(() => void loadFolder(path));
   }
 
+  /**
+   * 窓に戻ったら読み直す（LrC などで書き出してから戻ってきたとき）。変換・振り分けの間は、
+   * 作りかけのファイルを拾うので読まない（終わったときに読み直す）
+   */
+  function handleWindowFocus() {
+    if (loadingFolder || loadFailed || convert.processing || sort.running) return;
+    void refreshFolder();
+  }
+
   function handleVisibleRangeChange(start: number, end: number) {
     thumbnails.setVisibleRange(start, end);
   }
@@ -507,6 +545,33 @@
     if (selectedPaths.has(image.path)) selectedPaths.delete(image.path);
     else selectedPaths.add(image.path);
     handleFocus(image);
+  }
+
+  /** 最後に触った写真から押した写真までを、画面の並びで選択に足す */
+  function handleSelectRange(image: ImageEntry) {
+    const to = visibleImages.findIndex((img) => img.path === image.path);
+    const anchor = visibleImages.findIndex((img) => img.path === focusedPath);
+    const from = anchor < 0 ? to : anchor;
+    for (const img of visibleImages.slice(Math.min(from, to), Math.max(from, to) + 1)) {
+      selectedPaths.add(img.path);
+    }
+    handleFocus(image);
+  }
+
+  function selectVisible() {
+    for (const img of visibleImages) selectedPaths.add(img.path);
+  }
+
+  /** 変換の一覧では、Ctrl+A を「画面の文字を選ぶ」ではなく「写真をすべて選ぶ」にする */
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
+    if (event.key.toLowerCase() !== "a" || mode !== "convert" || showLoupe) return;
+    const target = event.target as Element;
+    if (target.closest?.("input:not([type=range], [type=checkbox], [type=radio]), textarea"))
+      return;
+    if (document.querySelector('[aria-modal="true"]')) return;
+    event.preventDefault();
+    selectVisible();
   }
 
   /**
@@ -646,6 +711,8 @@
         const savedPath = metadata.path!;
         const stars = metadata.values.rating === 0 ? null : metadata.values.rating;
         images = images.map((img) => (img.path === savedPath ? { ...img, rating: stars } : img));
+        // 読み直しの応答を待っていたら、保存前の★が載って戻りうるので、読み直しをやり直す
+        if (listSettledToken !== listImagesToken) void refreshFolder();
       }
       return didSave;
     } catch (e) {
@@ -674,6 +741,8 @@
     return true;
   }
 </script>
+
+<svelte:window onfocus={handleWindowFocus} onkeydown={handleWindowKeydown} />
 
 <AppShell
   {mode}
@@ -798,6 +867,7 @@
             onVisibleRangeChange={handleVisibleRangeChange}
             bind:scrollTop={gridScrollTop}
             onToggleSelect={handleToggleSelect}
+            onSelectRange={handleSelectRange}
             onFocus={handleFocus}
             onOpenLoupe={handleOpenLoupe}
             {pendingReveal}
@@ -819,6 +889,10 @@
         config={convert.config}
         outputFolder={convert.outputFolder}
         selectedCount={selectedPaths.size}
+        selectableCount={showLoupe || selectedPaths.size - hiddenSelected === visibleImages.length
+          ? 0
+          : visibleImages.length}
+        onSelectVisible={selectVisible}
         blocker={convertBlock}
         bind:exifFrameEnabled={convert.exifFrameEnabled}
         presetNames={presets.presets.map((p) => p.name)}

@@ -4,6 +4,7 @@
   import {
     computeGridMetrics,
     computeVisibleRange,
+    rovingTileIndex,
     scrollTopKeepingAnchor,
     scrollTopToReveal,
     tileLabel,
@@ -29,6 +30,8 @@
     onRequestThumbnail: (path: string, size: number, kind: RequestKind, index: number) => void;
     onVisibleRangeChange: (start: number, end: number) => void;
     onToggleSelect: (image: ImageEntry) => void;
+    /** Shift を押しながらのクリックと Space。最後に触った写真からここまでを選ぶ */
+    onSelectRange: (image: ImageEntry) => void;
     onFocus: (image: ImageEntry) => void;
     /** 未保存の変更があるメタデータの編集対象 */
     unsavedPath: string | null;
@@ -58,6 +61,7 @@
     onRequestThumbnail,
     onVisibleRangeChange,
     onToggleSelect,
+    onSelectRange,
     onFocus,
     unsavedPath,
     scrollTop = $bindable(),
@@ -157,15 +161,8 @@
     focusedPath === null ? -1 : images.findIndex((img) => img.path === focusedPath),
   );
 
-  /**
-   * roving tabindex。可視の 1 枚だけ tabindex="0"。
-   * フォーカス中のタイルが描画範囲の外なら、範囲の先頭を代役にする。
-   */
-  let rovingIndex = $derived(
-    focusedIndex >= range.startIndex && focusedIndex <= range.endIndex
-      ? focusedIndex
-      : range.startIndex,
-  );
+  /** roving tabindex。見えている 1 枚だけ tabindex="0"（規則は `rovingTileIndex`） */
+  let rovingIndex = $derived(rovingTileIndex(metrics, focusedIndex, scrollTop, viewportHeight));
 
   // 可視範囲が変わるたびにキューへ通知する。可視範囲の持ち主はグリッド側
   // であり、キューがスクロール状態を二重に持つ理由が無い（spec §4-2）
@@ -227,10 +224,11 @@
     }
   });
 
-  function activate(image: ImageEntry) {
+  function activate(image: ImageEntry, extend: boolean) {
     if (selectionMode === "multi") {
       // 選択のトグル ＋ focusedPath の移動を同時に行う（spec §3-2）
-      onToggleSelect(image);
+      if (extend) onSelectRange(image);
+      else onToggleSelect(image);
     } else {
       onFocus(image);
     }
@@ -238,18 +236,23 @@
 
   function moveFocus(delta: number) {
     if (images.length === 0) return;
-    const from = focusedIndex < 0 ? range.startIndex : focusedIndex;
-    const next = Math.min(images.length - 1, Math.max(0, from + delta));
+    // 枠の見えている写真から動かす。スクロールで離れた後に、触った写真の位置へ引き戻さない
+    const next = Math.min(images.length - 1, Math.max(0, rovingIndex + delta));
     onFocus(images[next]);
     scrollIndexIntoView(next);
   }
 
-  // scrollTopToReveal（gridMetrics.ts）と同一算術。moveFocus はキーボード操作の
-  // たびに scroller.scrollTop を直接書き、revealPath は $bindable な scrollTop に
-  // 代入する ── 経路は 2 つだが計算はここ 1 箇所に寄せる（裁定 C4）
+  // state も同じ turn で揃える。`onscroll` を待つと、その間は枠（`rovingIndex`）が
+  // 古い位置で決まり、続けて押したキーが別の写真から数え始める
   function scrollIndexIntoView(index: number) {
     if (!scroller || metrics.rowHeight <= 0) return;
     scroller.scrollTop = scrollTopToReveal(metrics, index, scroller.scrollTop, viewportHeight);
+    scrollTop = scroller.scrollTop;
+  }
+
+  /** PageUp / PageDown で動く枚数。画面に収まる行の数だけ進む */
+  function pageStep(): number {
+    return metrics.columns * Math.max(1, Math.floor(viewportHeight / metrics.rowHeight));
   }
 
   /**
@@ -292,9 +295,9 @@
 
   function handleKeydown(event: KeyboardEvent) {
     // Space と Enter は、フォーカスの枠が見えているタイルに効かせる。写真に触る前や、
-    // 触った写真が描画範囲の外へ出た後は、枠は `focusedIndex` と別のタイルにある
+    // 触った写真が画面の外へ出た後は、枠は `focusedIndex` と別のタイルにある
     const tile = (event.target as HTMLElement).closest<HTMLElement>("[data-index]");
-    const index = tile ? Number(tile.dataset.index) : focusedIndex;
+    const index = tile ? Number(tile.dataset.index) : rovingIndex;
     const current = images[index] ?? null;
     switch (event.key) {
       case "ArrowRight":
@@ -313,6 +316,15 @@
         event.preventDefault();
         moveFocus(-metrics.columns);
         break;
+      // 既定の動作に任せると、写真だけが流れて枠が置いていかれる
+      case "PageDown":
+        event.preventDefault();
+        moveFocus(pageStep());
+        break;
+      case "PageUp":
+        event.preventDefault();
+        moveFocus(-pageStep());
+        break;
       case "Home":
         event.preventDefault();
         moveFocus(-images.length);
@@ -324,7 +336,7 @@
       case " ":
         // Space はクリックと同じ（spec §4-1）
         event.preventDefault();
-        if (current) activate(current);
+        if (current) activate(current, event.shiftKey);
         break;
       case "Enter":
         // Enter は 1 枚表示（spec §2）
@@ -399,7 +411,7 @@
             // 挙動が違う（出荷先は WebKitGTK）。上の $effect が「グリッド内に
             // フォーカスがある」を前提にしているので、ここで確実に入れておく
             e.currentTarget.focus({ preventScroll: true });
-            activate(image);
+            activate(image, e.shiftKey);
           }}
           ondblclick={(e) => {
             e.preventDefault();
@@ -456,6 +468,9 @@
 
   .grid {
     position: relative;
+    /* Shift+クリックの範囲選択で、ファイル名の文字まで反転させない */
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   /* 位置と大きさは gridMetrics.ts が決める（中身の高さに任せない） */
@@ -476,14 +491,15 @@
     overflow: hidden;
   }
 
-  .tile.selected {
-    border-color: var(--md-sys-color-primary);
+  /* 最後に触った写真。変換では、選択を外した写真や見ただけの写真にも付くので、
+     選択と違う色にする。情報では触った写真＝選択なので、下の選択の色になる（spec §4-3） */
+  .tile.focused {
+    border-color: var(--md-sys-color-outline);
+    box-shadow: var(--md-sys-elevation-shadow-2);
   }
 
-  /* メタデータモードのフォーカスは太いアウトラインで示す（spec §4-3） */
-  .tile.focused {
+  .tile.selected {
     border-color: var(--md-sys-color-primary);
-    box-shadow: var(--md-sys-elevation-shadow-2);
   }
 
   /* 高さは行の残り（JS が 4:5 になるよう行の高さを決めている） */

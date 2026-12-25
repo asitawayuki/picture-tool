@@ -80,6 +80,25 @@ test("初期の幅で、月別フォルダーの名前が最後まで読める",
   const [shown, natural] = await name.evaluate((el) => [el.clientWidth, el.scrollWidth]);
   expect(natural).toBeGreaterThan(0);
   expect(shown).toBeGreaterThanOrEqual(natural);
+
+  // 登録しても、載せても、星が名前に重ならない
+  const item = row("/home/photo/Pictures/2026-08");
+  const star = item.locator("xpath=..").locator(".fav-toggle").last();
+  await item.hover();
+  await star.click();
+  await expect(star).toHaveAttribute("aria-pressed", "true");
+  await expect(item.last().locator(".fav-mark")).toBeVisible();
+  const nameEnd = await name.last().evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect().right;
+  });
+  // お気に入りに 1 行増えて行がずれるので、載せ直す
+  await item.last().hover();
+  await expect(star).toHaveCSS("opacity", "1");
+  expect((await star.boundingBox())!.x).toBeGreaterThanOrEqual(nameEnd);
+  await page.mouse.move(800, 400);
+  await expect(star).toHaveCSS("opacity", "0");
 });
 
 test.describe("フォルダーの切り替え", () => {

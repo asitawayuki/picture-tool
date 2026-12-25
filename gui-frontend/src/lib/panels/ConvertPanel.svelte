@@ -15,6 +15,9 @@
     config: ProcessingConfig;
     outputFolder: string;
     selectedCount: number;
+    /** 「表示中の N 枚を選ぶ」の N（絞り込み後の枚数）。選ぶものが残っていなければ 0 */
+    selectableCount: number;
+    onSelectVisible: () => void;
     /** 押せない理由。null なら押せる（App の `convertBlocker`） */
     blocker: Blocker | null;
     exifFrameEnabled: boolean;
@@ -33,6 +36,8 @@
     config = $bindable(),
     outputFolder,
     selectedCount,
+    selectableCount,
+    onSelectVisible,
     blocker,
     exifFrameEnabled = $bindable(),
     presetNames,
@@ -199,6 +204,13 @@
 
   <!-- 主ボタンはパネル最下部に固定（spec §5-1） -->
   <div class="action">
+    <!-- 選択の操作だが、一覧のヘッダーには置かない。初期の窓幅でも空きが無く、
+         サイズのスライダーと絞り込みが畳まれる -->
+    {#if selectableCount > 0}
+      <Button variant="text" full onclick={onSelectVisible}>
+        表示中の {selectableCount} 枚を選ぶ
+      </Button>
+    {/if}
     <BlockerLine {blocker} onAction={onBlockerAction} />
     <Button variant="filled" full disabled={blocker !== null} onclick={onProcess}>
       {selectedCount} 枚を変換
