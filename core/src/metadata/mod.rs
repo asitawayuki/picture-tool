@@ -1712,4 +1712,37 @@ mod tests {
             "{error}"
         );
     }
+
+    /// 題に未定義の実体参照を含む XMP（XML としては読み進められるが、値は読めない）
+    fn packet_with_unreadable_title() -> String {
+        jxl::testing::packet(
+            "",
+            "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">朝&nbsp;散歩</rdf:li></rdf:Alt></dc:title>",
+        )
+    }
+
+    /// 既存の JPEG に XMP を入れて書き戻す
+    fn install_xmp(path: &std::path::Path, packet: &str) {
+        let mut jpeg = Jpeg::from_bytes(Bytes::from(std::fs::read(path).unwrap())).unwrap();
+        xmp::install(&mut jpeg, packet).unwrap();
+        std::fs::write(path, jpeg.encoder().bytes()).unwrap();
+    }
+
+    /// 読めなかった題は欄に出ていないので、★を付けただけの保存で消してはならない
+    #[test]
+    fn rating_a_photo_with_an_unreadable_title_does_not_erase_the_title() {
+        const REASON: &str = "定義されていない実体参照";
+        let error = assert_refused(
+            &jxl::testing::lrc_like(Some(&packet_with_unreadable_title())),
+            &stars(4),
+        );
+        assert!(error.contains(REASON), "{error}");
+
+        let (_dir, path) = scratch("exif-only.jpg");
+        install_xmp(&path, &packet_with_unreadable_title());
+        let before = std::fs::read(&path).unwrap();
+        let error = format!("{:#}", write_metadata(&path, &stars(4)).unwrap_err());
+        assert!(error.contains(REASON), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "ファイルが変わった");
+    }
 }

@@ -344,7 +344,12 @@ pub(super) fn patch(packet: &str, values: &EditableMetadata) -> Result<String> {
     // **★を付けない保存では、他アプリが付けた除外（`xmp:Rating="-1"`）を残す。**
     // UI は除外を表示も編集もできない（読むと★なしになる）ので、★が空のままの
     // 保存は「除外を外す」意思ではない。★を付けたときだけ★で置き換える
-    let keep_rejection = !matches!(values.rating, Some(1..=5)) && read(packet)?.rejected;
+    //
+    // **`read` は★の有無によらず必ず通す。** 4 プロパティの値を読めないパケット（未定義の
+    // 実体参照など）は下のループでは中身を見ずに捨てられるので、ここで止めないと、
+    // 欄に出せなかった題やコメントが保存で黙って消える
+    let current = read(packet)?;
+    let keep_rejection = !matches!(values.rating, Some(1..=5)) && current.rejected;
     let mut reader = NsReader::from_str(packet);
     let mut writer = Writer::new(Vec::new());
     let mut stack: Vec<Frame> = Vec::new();
