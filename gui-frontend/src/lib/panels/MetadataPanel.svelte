@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import Icon from "../ui/Icon.svelte";
   import Button from "../ui/Button.svelte";
   import Section from "../ui/Section.svelte";
@@ -26,7 +27,8 @@
     /** 1 枚表示ではサムネイルが写真そのものなので出さない（Task 7） */
     showThumbnail: boolean;
     onSave: () => void | Promise<unknown>;
-    onSaveAndNext: () => void | Promise<unknown>;
+    /** 次の写真へ移り、続けて欄にフォーカスを置いてよければ true */
+    onSaveAndNext: () => Promise<boolean>;
     thumbnailFor: (path: string, size: number) => string | undefined;
     onRequestThumbnail: (path: string, size: number, kind: RequestKind, index: number) => void;
   }
@@ -48,6 +50,42 @@
 
   // 保存できるかは理由の式（blocker）と同じ判定から導く
   let canSave = $derived(blocker === null);
+  // 変更が無ければ保存せずに送るだけなので、保存できない写真（PNG・未許可など）からも進める
+  let canGoNext = $derived(hasNext && !draft.saving && (canSave || !draft.isDirty));
+  // 保存できないと分かっている写真には入力させない
+  let locked = $derived(
+    !editable || draft.loading || !draft.loaded || draft.saving || draft.unwritable !== null,
+  );
+
+  // --- 次の写真へ送った後のフォーカス ---
+  let fields = $state<HTMLElement>();
+  let nextButton = $state<HTMLElement>();
+  const FIELD = "input, textarea, [role=slider]";
+  /** 最後に触っていた欄（`FIELD` の並びの番号）。無ければタイトル */
+  let lastField = 0;
+  let focusPending = $state(false);
+
+  function rememberField(event: Event) {
+    const field = (event.target as Element).closest(FIELD);
+    const at = field === null ? -1 : [...fields!.querySelectorAll(FIELD)].indexOf(field);
+    if (at >= 0) lastField = at;
+  }
+
+  async function goNext() {
+    if (await press("saveAndNext", onSaveAndNext)) focusPending = true;
+  }
+
+  // 読み込みの間は欄が無効でフォーカスを受けないので、読み終わるのを待つ
+  $effect(() => {
+    if (!focusPending || draft.loading || draft.path !== (editable ? image?.path : null)) return;
+    focusPending = false;
+    const canType = !locked;
+    void tick().then(() => {
+      const all = fields?.querySelectorAll<HTMLElement>(FIELD) ?? [];
+      const field = canType ? (all[lastField] ?? all[0]) : undefined;
+      (field ?? nextButton?.querySelector("button"))?.focus();
+    });
+  });
 
   /**
    * このパネルの中で最後に押した保存ボタン。保存中の文言を替えるのはこのボタンだけ
@@ -56,10 +94,10 @@
    */
   let pressed = $state<"save" | "saveAndNext" | null>(null);
 
-  async function press(which: "save" | "saveAndNext", action: () => void | Promise<unknown>) {
+  async function press<T>(which: "save" | "saveAndNext", action: () => T | Promise<T>): Promise<T> {
     pressed = which;
     try {
-      await action();
+      return await action();
     } finally {
       pressed = null;
     }
@@ -149,33 +187,42 @@
         {#each draft.warnings as warning, index (index)}
           <p class="warning">{warning}</p>
         {/each}
+        {#each draft.notices as notice, index (index)}
+          <p class="warning">{notice}</p>
+        {/each}
       </div>
 
-      <Section id="metadata.text" title="タイトルとコメント">
-        <TextField
-          bind:value={draft.values.title}
-          label="タイトル"
-          placeholder="未設定"
-          disabled={!editable || draft.loading || draft.saving}
-        />
-        <div class="sub">
+      <!-- ★はマウスで押してもフォーカスを受けない（Rating.svelte）ので、押した欄も覚える -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="fields"
+        bind:this={fields}
+        onfocusin={rememberField}
+        onpointerdown={rememberField}
+      >
+        <Section id="metadata.text" title="タイトルとコメント">
           <TextField
-            bind:value={draft.values.comment}
-            label="コメント"
-            multiline
-            rows={4}
+            bind:value={draft.values.title}
+            label="タイトル"
             placeholder="未設定"
-            disabled={!editable || draft.loading || draft.saving}
+            disabled={locked}
           />
-        </div>
-      </Section>
+          <div class="sub">
+            <TextField
+              bind:value={draft.values.comment}
+              label="コメント"
+              multiline
+              rows={4}
+              placeholder="未設定"
+              disabled={locked}
+            />
+          </div>
+        </Section>
 
-      <Section id="metadata.rating" title="レーティング">
-        <Rating
-          bind:value={draft.values.rating}
-          disabled={!editable || draft.loading || draft.saving}
-        />
-      </Section>
+        <Section id="metadata.rating" title="レーティング">
+          <Rating bind:value={draft.values.rating} disabled={locked} />
+        </Section>
+      </div>
 
       <!-- 撮影情報（読み取り専用。既定で閉） -->
       <Section id="metadata.exif" title="撮影情報">
@@ -195,14 +242,15 @@
     <!-- 連続して付けていく作業が主なので、次へ送りを主ボタンに置く（spec §5-2） -->
     <div class="action">
       <BlockerLine {blocker} onAction={onBlockerAction} />
-      <Button
-        variant="filled"
-        full
-        disabled={!canSave || !hasNext}
-        onclick={() => press("saveAndNext", onSaveAndNext)}
-      >
-        {draft.saving && pressed === "saveAndNext" ? "保存しています…" : "保存して次の写真へ"}
-      </Button>
+      <div bind:this={nextButton}>
+        <Button variant="filled" full disabled={!canGoNext} onclick={goNext}>
+          {#if draft.saving && pressed === "saveAndNext"}
+            保存しています…
+          {:else}
+            {draft.isDirty ? "保存して次の写真へ" : "次の写真へ"}
+          {/if}
+        </Button>
+      </div>
       <Button variant="outlined" full disabled={!canSave} onclick={() => press("save", onSave)}>
         {draft.saving && pressed === "save" ? "保存しています…" : "保存"}
       </Button>
@@ -238,6 +286,12 @@
     flex-direction: column;
     gap: var(--space-3);
     padding: var(--space-3);
+  }
+
+  .fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
   }
 
   .sub {

@@ -122,12 +122,18 @@ export async function readImageMetadata(path: string): Promise<MetadataRead> {
   return invoke("read_image_metadata", { path });
 }
 
-/** 保存し、**保存直後の実際の中身**を返す。戻り値をそのまま「保存済みの値」に使える */
+/**
+ * 保存し、**保存直後の実際の中身**を返す。戻り値をそのまま「保存済みの値」に使える。
+ *
+ * `baseline` は読んだ時点の値。Rust は `baseline` から変わった項目だけを書き、
+ * 残りはいまファイルにある値（ほかのアプリが後から付けた★など）を残す
+ */
 export async function writeImageMetadata(
   path: string,
+  baseline: EditableMetadata,
   metadata: EditableMetadata,
 ): Promise<MetadataRead> {
-  return invoke("write_image_metadata", { path, metadata });
+  return invoke("write_image_metadata", { path, baseline, metadata });
 }
 
 /**

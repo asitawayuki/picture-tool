@@ -260,7 +260,21 @@ export const metadataRead: MetadataRead = {
     rating: 4,
     title: "夕暮れの港",
   },
+  notices: [],
+  unwritable: null,
   warnings: ["コメントに、他のアプリが書いた別の値があります（XMP dc:description を採用。ほかに Exif XPComment = 「古い注」）。保存すると揃います"],
+};
+
+/** 保存できないと分かっている写真（理由は warnings に混ぜない） */
+export const metadataReadUnwritable: MetadataRead = {
+  metadata: {
+    comment: null,
+    rating: null,
+    title: null,
+  },
+  notices: [],
+  unwritable: "この JPEG XL はメタデータを入れる器（コンテナ）を持たないため保存できません",
+  warnings: [],
 };
 
 /** 変換モードの綴り（serde の rename_all を固定する） */

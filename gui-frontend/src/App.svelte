@@ -219,8 +219,10 @@
           canWrite: canWriteEditing,
           loading: metadata.loading,
           loaded: metadata.loaded,
+          unwritable: metadata.unwritable,
           saving: metadata.saving,
           dirty: metadata.isDirty,
+          mismatched: metadata.warnings.length > 0,
         }),
   );
   // フレームの「保存」の可否と理由も 1 つの式から導く（D-3）。変更が無ければ無効
@@ -238,12 +240,10 @@
   let headerSavePressed = $state(false);
   // 「次へ」は**画面に出ている並び**を辿る。絞り込みの外へ飛ぶと、送った先が
   // グリッドに無い（選択枠も付かない）状態になる。編集中の写真が絞り込みで
-  // 隠れている場合は index が -1 になり、次が無い扱いになる
-  let nextImagePath = $derived.by(() => {
-    if (editingPath === null) return null;
-    const index = visibleImages.findIndex((img) => img.path === editingPath);
-    return index >= 0 && index + 1 < visibleImages.length ? visibleImages[index + 1].path : null;
-  });
+  // 隠れている場合（「未評価だけ」で★を保存した直後など）は、並び順で後ろの写真へ進む
+  let nextImagePath = $derived(
+    editingPath === null ? null : neighborPath(images, visibleImages, gridSort, editingPath, 1),
+  );
 
   // 編集対象が変わったら読み込む
   $effect(() => {
@@ -353,6 +353,15 @@
     resumeLeave();
   }
 
+  /**
+   * 保存した写真から離れるときに、その保存の知らせを通知で出す。
+   * パネルの知らせは写真を移ると消えるので、読む機会が無い
+   */
+  function announceNotices() {
+    const name = editingImage?.name ?? "";
+    for (const notice of metadata.notices) toast.warning(`${name}: ${notice}`);
+  }
+
   async function handleSaveAndLeave() {
     // await をまたぐ前に「いま同意を取ろうとしている」保留アクションを固定する
     // （Task 15 裁定 T3）。`resumeLeave()` のように await 後の pendingLeave を
@@ -363,6 +372,7 @@
     // **失敗したらダイアログは閉じない。** 閉じてしまうと「移動しなかった」ことが
     // トーストからしか分からず、未保存の変更を抱えたまま元の画面に戻される
     if (!didSave) return;
+    announceNotices();
     pendingLeave = null;
     action?.();
   }
@@ -462,6 +472,13 @@
       if (focusedPath !== null && !present.has(focusedPath)) focusedPath = null;
       if (samplePath !== null && !present.has(samplePath)) samplePath = null;
       if (editingPath !== null && !present.has(editingPath)) editingPath = null;
+      // 一覧の★だけが新しくなり、パネルが古い値のまま残らないようにする
+      // （写真が消えていれば読むものが無い）
+      if (editingPath !== null) {
+        metadata.reload().catch((e) => {
+          toast.error(`メタデータを読み直せませんでした: ${describeError(e)}`);
+        });
+      }
       // 出していた写真が消えたときだけ一覧へ戻す（絞り込みで外れただけなら出し続ける。spec §2-1）
       if (shownRemoved) viewMode = "grid";
     } catch (e) {
@@ -637,9 +654,13 @@
     }
   }
 
+  /** 変更があれば保存してから、無ければそのまま、次の写真へ移る。移れたら true */
   async function handleSaveAndNext(): Promise<boolean> {
     const next = nextImagePath;
-    if (!(await handleSaveMetadata())) return false;
+    if (metadata.isDirty) {
+      if (!(await handleSaveMetadata())) return false;
+      announceNotices();
+    }
     editingPath = next;
     // **グリッドの選択も動かし、スクロールも追従させる。**
     // 単一選択モードの `aria-selected` と太枠は `focusedPath` で決まる
@@ -819,7 +840,12 @@
         hasNext={nextImagePath !== null}
         showThumbnail={!showLoupe}
         onSave={async () => focusLoupeAfterSave(await handleSaveMetadata())}
-        onSaveAndNext={async () => focusLoupeAfterSave(await handleSaveAndNext())}
+        onSaveAndNext={async () => {
+          const moved = await handleSaveAndNext();
+          focusLoupeAfterSave(moved);
+          // 1 枚表示では本体へ戻す（→ で次へ進めるように）ので、欄へは移さない
+          return moved && !showLoupe;
+        }}
         thumbnailFor={thumbnails.get}
         onRequestThumbnail={thumbnails.request}
       />
@@ -936,7 +962,10 @@
 {#if pendingLeave !== null}
   <UnsavedChangesDialog
     name={editingImage?.name ?? ""}
-    canSave={canWriteEditing && editingIsEditable && metadata.loaded}
+    canSave={canWriteEditing &&
+      editingIsEditable &&
+      metadata.loaded &&
+      metadata.unwritable === null}
     saving={metadata.saving}
     onCancel={() => (pendingLeave = null)}
     onDiscard={handleDiscardAndLeave}

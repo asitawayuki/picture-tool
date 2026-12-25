@@ -1056,14 +1056,18 @@ fn approve_metadata_root(state: &ProcessingState, dir: PathBuf) {
 /// 戻り値を保存済みの値としてそのまま使えるので、フロント側が
 /// 「送った値」と「ファイルの中身」を取り違えることが無い。
 /// 食い違いの警告も、書き込みで揃った結果が返る。
+///
+/// `baseline` は編集画面が読んだ時点の値。**変えた項目だけを書く**ために要る
+/// （`core::metadata::write_metadata_since`）。
 #[tauri::command]
 pub async fn write_image_metadata(
     state: tauri::State<'_, ProcessingState>,
     path: String,
+    baseline: core::metadata::EditableMetadata,
     metadata: core::metadata::EditableMetadata,
 ) -> Result<core::metadata::MetadataRead, String> {
     let file = metadata_target(&state, &path)?;
-    tokio::task::spawn_blocking(move || save_and_read_back(&file, &metadata))
+    tokio::task::spawn_blocking(move || save_and_read_back(&file, &baseline, &metadata))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1074,17 +1078,19 @@ pub async fn write_image_metadata(
 /// **保存失敗は文脈のチェーン全体（`{e:#}`）で文字列化する。** `to_string()` だと
 /// 最上位の「メタデータを保存できませんでした…」しか届かず、なぜ止めたか
 /// （「既存の Exif が保存で失われるか変わるため」等）が利用者に見えない。
-/// 保存が返した警告（MakerNote の位置の変化）は、読み戻した結果の `warnings` に足す ──
-/// フロントは保存後の `warnings` をそのまま表示している（`metadataDraft.svelte.ts`）
+/// 保存が返した知らせ（MakerNote の位置の変化など）は、読み戻した結果の `notices` に入れる。
+/// `warnings` に混ぜない ── フロントは `warnings` があれば「保存すると揃う」とみなす
 fn save_and_read_back(
     file: &Path,
+    baseline: &core::metadata::EditableMetadata,
     metadata: &core::metadata::EditableMetadata,
 ) -> Result<core::metadata::MetadataRead, String> {
-    let saved = core::metadata::write_metadata(file, metadata).map_err(|e| format!("{e:#}"))?;
+    let notices = core::metadata::write_metadata_since(file, baseline, metadata)
+        .map_err(|e| format!("{e:#}"))?;
     // **読み戻しも入口を通す。** ここだけ経路が違うと、★の書き戻しの
     // 「値の出所」（絞り込み spec §5）がグリッドの★と別経路になる
     let mut read = core::metadata::read_metadata_fast(file).map_err(|e| format!("{e:#}"))?;
-    read.warnings.extend(saved);
+    read.notices = notices;
     Ok(read)
 }
 
@@ -1573,6 +1579,7 @@ mod tests {
 
         let error = save_and_read_back(
             &path,
+            &core::metadata::EditableMetadata::default(),
             &core::metadata::EditableMetadata {
                 rating: Some(3),
                 ..Default::default()
@@ -1588,10 +1595,10 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), bytes, "元ファイルが変わった");
     }
 
-    /// **保存が返した警告は、保存後に返す `warnings` に載る。**
-    /// フロントは保存後の `warnings` だけを表示するので、ここで落とすと利用者に届かない
+    /// **保存が返した知らせは `notices` に載り、`warnings` には混ざらない。**
+    /// `warnings` に混ざると、フロントが「保存すると揃う」とみなして保存ボタンを出し続ける
     #[test]
-    fn a_save_warning_reaches_the_returned_warnings() {
+    fn a_save_notice_reaches_the_returned_notices() {
         use little_exif::exif_tag::ExifTag;
         use little_exif::filetype::FileExtension;
         use little_exif::metadata::Metadata;
@@ -1609,6 +1616,7 @@ mod tests {
 
         let read = save_and_read_back(
             &path,
+            &core::metadata::EditableMetadata::default(),
             &core::metadata::EditableMetadata {
                 title: Some("Harbor at dusk".into()),
                 ..Default::default()
@@ -1618,10 +1626,37 @@ mod tests {
 
         assert_eq!(read.metadata.title.as_deref(), Some("Harbor at dusk"));
         assert!(
-            read.warnings.iter().any(|w| w.contains("MakerNote")),
+            read.notices.iter().any(|w| w.contains("MakerNote")),
             "{:?}",
-            read.warnings
+            read.notices
         );
+        assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+    }
+
+    /// 開いた後にほかのアプリが付けた★が、題だけの保存で消えず、応答にも載る
+    #[test]
+    fn saving_a_title_keeps_a_rating_written_since_the_photo_was_opened() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("photo.jpg");
+        write_real_jpeg(&path);
+        let opened = core::metadata::read_metadata_fast(&path).unwrap().metadata;
+        core::metadata::write_metadata(
+            &path,
+            &core::metadata::EditableMetadata {
+                rating: Some(5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let titled = core::metadata::EditableMetadata {
+            title: Some("港".into()),
+            ..opened.clone()
+        };
+        let read = save_and_read_back(&path, &opened, &titled).unwrap();
+
+        assert_eq!(read.metadata.title.as_deref(), Some("港"));
+        assert_eq!(read.metadata.rating, Some(5));
     }
 
     // --- 振り分け: 上書きの確認文面 ---

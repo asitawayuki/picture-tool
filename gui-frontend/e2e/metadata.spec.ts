@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { clearStorageOnce, installTauriStub } from "./stub";
+import { expect, test, type Page } from "@playwright/test";
+import { clearStorageOnce, installTauriStub, type StubOptions } from "./stub";
 
 /**
  * spec §5-2（メタデータパネル）と §3-2（editingPath と focusedPath の分離）。
@@ -42,7 +42,7 @@ test.describe("メタデータモード", () => {
       ["タイトルとコメント", panel.getByRole("button", { name: "タイトルとコメント" })],
       ["レーティング", panel.getByRole("button", { name: "レーティング" })],
       ["撮影情報", panel.getByRole("button", { name: "撮影情報" })],
-      ["フッター（保存して次の写真へ）", panel.getByRole("button", { name: "保存して次の写真へ" })],
+      ["フッター（次の写真へ）", panel.getByRole("button", { name: "次の写真へ", exact: true })],
       ["フッター（保存）", panel.getByRole("button", { name: "保存", exact: true })],
     ];
     for (const [name, loc] of targets) {
@@ -69,7 +69,7 @@ test.describe("メタデータモード", () => {
     const panel = page.locator('[data-region="right"]');
     await expect(panel.getByText("グリッドで写真を 1 枚選んでください")).toBeVisible();
     await expect(panel.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
-    await expect(panel.getByRole("button", { name: "保存して次の写真へ" })).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: "次の写真へ" })).toHaveCount(0);
   });
 
   test("grant link sits in the footer at 1440×800", async ({ page }) => {
@@ -288,10 +288,10 @@ test.describe("メタデータモード", () => {
     ).toBeVisible();
   });
 
-  test("節を畳んでいても、保存できない理由の警告が見える（spec §読み取り）", async ({ page }) => {
+  test("節を畳んでいても、保存できない理由が見える（spec §読み取り）", async ({ page }) => {
     const reason =
       "この JPEG XL は JPEG から可逆変換したもので、メタデータを書き込むと元の JPEG に戻せなくなるため保存できません";
-    await installTauriStub(page, { imageCount: 4, jxlIndexes: [1], metadataWarnings: [reason] });
+    await installTauriStub(page, { imageCount: 4, jxlIndexes: [1], unwritable: { 1: reason } });
     await page.goto("/");
     await page.getByRole("button", { name: "photos", exact: false }).first().click();
     const grid = page.getByRole("listbox", { name: "写真" });
@@ -311,6 +311,8 @@ test.describe("メタデータモード", () => {
     await expect(panel.getByLabel("タイトル")).toBeHidden();
 
     await expect(panel.getByText(reason)).toBeVisible();
+    // 許可しても保存できないので、許可は求めない
+    await expect(panel.getByRole("button", { name: "許可する…" })).toHaveCount(0);
   });
 
   test("「保存して次の写真へ」は編集対象を 1 つ進める", async ({ page }) => {
@@ -318,6 +320,141 @@ test.describe("メタデータモード", () => {
     await page.getByLabel("タイトル").fill("一枚目");
     await page.getByRole("button", { name: "保存して次の写真へ" }).click();
     await expect(page.locator('[data-region="right"]').getByText("photo-0001.jpg")).toBeVisible();
+  });
+
+  test.describe("連続して付けていく作業", () => {
+    test("送った先でも、直前に触っていた欄にフォーカスがある", async ({ page }) => {
+      const panel = page.locator('[data-region="right"]');
+      await panel.getByRole("button", { name: "許可する…" }).click();
+      const next = panel.getByRole("button", { name: "保存して次の写真へ" });
+
+      await page.getByLabel("コメント").fill("一枚目");
+      await next.click();
+      await expect(panel.getByText("photo-0001.jpg")).toBeVisible();
+      await expect(page.getByLabel("コメント")).toBeFocused();
+
+      // ★はマウスで押してもフォーカスを受けないが、触った欄として覚える
+      await page.getByRole("slider", { name: "レーティング" }).getByText("★").nth(1).click();
+      await next.click();
+      await expect(panel.getByText("photo-0002.jpg")).toBeVisible();
+      await expect(page.getByRole("slider", { name: "レーティング" })).toBeFocused();
+    });
+
+    test("直す所が無い写真は、書き込まずに次へ送れる（未許可でも）", async ({ page }) => {
+      const panel = page.locator('[data-region="right"]');
+      // 前提条件: 許可していない
+      await expect(panel.getByRole("button", { name: "許可する…" })).toBeVisible();
+
+      await panel.getByRole("button", { name: "次の写真へ", exact: true }).click();
+      await expect(panel.getByText("photo-0001.jpg")).toBeVisible();
+      await expect(page.getByLabel("タイトル")).toBeFocused();
+      expect(await page.evaluate(() => (window as any).__writeMetadataRequests ?? [])).toEqual([]);
+
+      // 変更を付けると保存を伴うボタンに戻り、未許可なので押せない
+      await page.getByLabel("タイトル").fill("港");
+      await expect(panel.getByRole("button", { name: "保存して次の写真へ" })).toBeDisabled();
+    });
+  });
+
+  test.describe("ほかのアプリが書き換えた写真", () => {
+    const editOutside = (page: Page) =>
+      page.evaluate(() =>
+        (window as any).__editOutside("/photos/0.jpg", { rating: 5, comment: "LrC の注" }),
+      );
+
+    test("開いたまま題だけ直して保存しても、後から付いた★とコメントは残る", async ({ page }) => {
+      await page
+        .locator('[data-region="right"]')
+        .getByRole("button", { name: "許可する…" })
+        .click();
+      const rating = page.getByRole("slider", { name: "レーティング" });
+      await expect(rating).toHaveAttribute("aria-valuenow", "0"); // 前提条件
+      await editOutside(page);
+
+      await page.getByLabel("タイトル").fill("港");
+      await page.getByRole("button", { name: "保存", exact: true }).click();
+
+      await expect(rating).toHaveAttribute("aria-valuenow", "5");
+      await expect(page.getByLabel("コメント")).toHaveValue("LrC の注");
+      await expect(page.getByLabel("タイトル")).toHaveValue("港");
+    });
+
+    test("フォルダーを押し直すとパネルも新しい値になる。入力中なら入力を残す", async ({ page }) => {
+      const folder = page.getByRole("button", { name: "photos", exact: false }).first();
+      await editOutside(page);
+      await folder.click();
+      await expect(page.getByLabel("コメント")).toHaveValue("LrC の注");
+
+      await page.getByLabel("コメント").fill("書きかけ");
+      await page.evaluate(() =>
+        (window as any).__editOutside("/photos/0.jpg", { rating: 2, comment: "別の注" }),
+      );
+      await folder.click();
+      // 一覧の読み直しが終わったこと（★2 になる）を待ってから、入力が残っているのを見る
+      const tile = page.getByRole("listbox", { name: "写真" }).getByRole("option").first();
+      await expect(tile.getByText("★★", { exact: true })).toBeVisible();
+      await expect(page.getByLabel("コメント")).toHaveValue("書きかけ");
+    });
+  });
+
+  /** beforeEach とは別の条件で貼り直し、先頭の写真を情報モードで開く */
+  async function openFirst(page: Page, options: StubOptions) {
+    await installTauriStub(page, { imageCount: 4, ...options });
+    await page.goto("/");
+    await page.getByRole("button", { name: "photos", exact: false }).first().click();
+    await page.getByRole("listbox", { name: "写真" }).getByRole("option").first().click();
+    await page
+      .getByRole("navigation", { name: "モード" })
+      .getByRole("button", { name: "情報" })
+      .click();
+    return page.locator('[data-region="right"]');
+  }
+
+  test("保存できない写真は欄も無効で、次へは送れる", async ({ page }) => {
+    const panel = await openFirst(page, { unwritable: { 0: "壊れているため保存できません" } });
+    await expect(panel.getByText("壊れているため保存できません")).toBeVisible();
+    await expect(page.getByLabel("タイトル")).toBeDisabled();
+    await expect(page.getByLabel("コメント")).toBeDisabled();
+    await expect(page.getByRole("slider", { name: "レーティング" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await expect(panel.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+
+    await panel.getByRole("button", { name: "次の写真へ", exact: true }).click();
+    await expect(panel.getByText("photo-0001.jpg")).toBeVisible();
+    await expect(page.getByLabel("タイトル")).toBeEnabled();
+  });
+
+  test("「保存すると揃います」の写真は、変更が無くても保存できて警告が消える", async ({ page }) => {
+    const warning = "他のアプリが書いた別の値があります。保存すると揃います";
+    const panel = await openFirst(page, { metadataWarnings: [warning] });
+    await panel.getByRole("button", { name: "許可する…" }).click();
+    await expect(panel.getByText(warning)).toBeVisible();
+    const save = panel.getByRole("button", { name: "保存", exact: true });
+    await save.click();
+    await expect(panel.getByText(warning)).toHaveCount(0);
+    await expect(save).toBeDisabled();
+  });
+
+  test("保存の知らせは、留まればパネルに、次へ送れば写真の名前付きの通知に出る", async ({
+    page,
+  }) => {
+    const notice = "IPTC に別の値が残っています";
+    const panel = await openFirst(page, { saveNotices: [notice] });
+    const toasts = page.getByRole("region", { name: "通知" });
+    await panel.getByRole("button", { name: "許可する…" }).click();
+    await page.getByLabel("タイトル").fill("a");
+    await panel.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(panel.getByText(notice)).toBeVisible();
+    await expect(toasts.getByText(notice)).toHaveCount(0);
+    // 食い違いではないので、保存ボタンは出し続けない
+    await expect(panel.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+
+    await page.getByLabel("タイトル").fill("b");
+    await panel.getByRole("button", { name: "保存して次の写真へ" }).click();
+    await expect(toasts.getByText(`photo-0000.jpg: ${notice}`)).toBeVisible();
+    await expect(panel.getByText(notice)).toHaveCount(0);
   });
 
   test("タイトル・コメント・★は編集でき、未保存として見える（spec §5-2）", async ({ page }) => {
