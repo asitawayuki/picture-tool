@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from "../ui/Icon.svelte";
   import { onMount } from "svelte";
-  import type { createFolderTree, TreeNode } from "./folderTree.svelte";
+  import type { createFolderTree, TreeNode } from "./folderTreeState.svelte";
 
   interface Props {
     /** 開閉とお気に入り（App が持つ） */
