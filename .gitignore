@@ -1,5 +1,7 @@
 # Rust
 /target
+# Windows のビルドの設定と libdav1d（scripts/setup-windows.ps1 が作る）
+/.cargo/
 
 # フロントエンド
 gui-frontend/node_modules/

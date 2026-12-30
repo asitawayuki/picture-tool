@@ -1,11 +1,17 @@
 .PHONY: build build-cli build-gui build-frontend dev test test-core lint lint-css lint-frontend deny fmt typecheck test-frontend check clean install release
 
-# Windows では libdav1d をシステムから探さず、dav1d-sys に内部ビルドさせる（README「Windows での AVIF デコーダのビルド」）。
-# .cargo/config.toml の [env] は OS で分岐できず Linux の動的リンクと両立しないので、ここで Windows のときだけ設定する。
-# シェルで別の値を設定していればそちらを優先する（?=）
+# 下の .cargo/config.toml の規則が先に来るので、既定のターゲットを明示する
+.DEFAULT_GOAL := build
+
+# Windows では libdav1d を scripts/setup-windows.ps1 が静的ライブラリにし、その場所を .cargo/config.toml
+# （git 管理外）に書く（README「Windows での AVIF デコーダのビルド」）。cargo を呼ぶターゲットの前提にして、
+# 初回とスクリプトの更新後に自動で走らせる。ほかの OS では空
 ifeq ($(OS),Windows_NT)
-export SYSTEM_DEPS_DAV1D_BUILD_INTERNAL ?= always
+SETUP := .cargo/config.toml
 endif
+
+.cargo/config.toml: scripts/setup-windows.ps1
+	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
 
 # ローカルに固定インストールした Tauri CLI（gui-frontend の devDependency）
 TAURI := $(CURDIR)/gui-frontend/node_modules/.bin/tauri
@@ -14,11 +20,11 @@ TAURI := $(CURDIR)/gui-frontend/node_modules/.bin/tauri
 build: build-cli build-gui
 
 # CLIバイナリのビルド
-build-cli:
+build-cli: $(SETUP)
 	cargo build -p picture-tool
 
 # GUIアプリのビルド（フロントエンド含む）
-build-gui: build-frontend
+build-gui: $(SETUP) build-frontend
 	cargo build -p picture-tool-gui
 
 # フロントエンドのビルド
@@ -26,19 +32,19 @@ build-frontend:
 	cd gui-frontend && bun run build
 
 # GUI開発サーバー起動
-dev:
+dev: $(SETUP)
 	cd gui && $(TAURI) dev
 
 # 全テスト実行（core / cli / gui）
-test:
+test: $(SETUP)
 	cargo test --workspace
 
 # coreライブラリのテストのみ
-test-core:
+test-core: $(SETUP)
 	cargo test -p picture-tool-core -- --nocapture
 
 # Rust の lint（CI と同じ条件）
-lint:
+lint: $(SETUP)
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets -- -D warnings
 
@@ -78,7 +84,7 @@ install:
 # リリースビルド（CLI バイナリ + GUI のバンドル/インストーラ）
 # GUI は `tauri build` を通す。cargo build だけだとバンドルが作られず、
 # 「release」という名前と実態が食い違っていた（S6-L16）。
-release: build-frontend
+release: $(SETUP) build-frontend
 	cargo build --release -p picture-tool
 	cd gui && $(TAURI) build
 

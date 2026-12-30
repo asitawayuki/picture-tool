@@ -6,7 +6,7 @@
   import { createTheme } from "./lib/shell/theme.svelte";
   import type { AppMode } from "./lib/shell/modes";
   import FolderTree from "./lib/browser/FolderTree.svelte";
-  import { createFolderTree } from "./lib/browser/folderTree.svelte";
+  import { createFolderTree } from "./lib/browser/folderTreeState.svelte";
   import PhotoGrid from "./lib/browser/PhotoGrid.svelte";
   import GridHeader from "./lib/browser/GridHeader.svelte";
   import CenterEmpty from "./lib/browser/CenterEmpty.svelte";
