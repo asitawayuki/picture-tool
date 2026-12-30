@@ -457,9 +457,11 @@ mod tests {
     fn skipped_files_are_named() {
         let input = Path::new("in");
         assert_eq!(excluded_notice(input, &[]), None);
-        let notice = excluded_notice(input, &paths(&["in/a", "in/b", "in/s/c", "in/d"])).unwrap();
-        assert!(notice.starts_with("Skipped 4 file(s)"), "{notice}");
+        // 走査で得るパスと同じく OS の区切りでつなぐ（Windows の表示は `s\c`）
         let c = Path::new("s").join("c");
+        let files = [Path::new("a"), Path::new("b"), &c, Path::new("d")].map(|p| input.join(p));
+        let notice = excluded_notice(input, &files).unwrap();
+        assert!(notice.starts_with("Skipped 4 file(s)"), "{notice}");
         assert!(
             notice.ends_with(&format!(": a, b, {}, ...", c.display())),
             "{notice}"

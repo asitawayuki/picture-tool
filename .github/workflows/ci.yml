@@ -140,4 +140,5 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: cargo test
-        run: cargo test --workspace
+        # Windows でしか出ない失敗を 1 回の実行で全部見る
+        run: cargo test --workspace --no-fail-fast
