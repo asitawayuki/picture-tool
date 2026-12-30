@@ -51,9 +51,10 @@ jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
 # avif-decode（rav1d）から差し替えた。**rav1d を依存に戻さない**: rav1d は `dav1d_open` などを
 # 同じ名前の C ABI で公開しており、同居するとリンカーが黙って rav1d 側を使う
 # （`cargo tree -p picture-tool-core -i rav1d` が空であること）。
-# Linux はシステムの libdav1d（1.3 以上）を pkg-config で動的リンクする。Windows と CI は
-# `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always` で内部ビルドし、x86/x86_64 のアセンブリのため
-# **そのビルドに nasm が要る**（README）
+# Linux はシステムの libdav1d（1.3 以上）を pkg-config で動的リンクする。Windows は
+# scripts/setup-windows.ps1 が作る静的ライブラリ、CI の Linux は
+# `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always` の内部ビルドを使う。どちらも x86/x86_64 のアセンブリのため
+# **ビルドに nasm が要る**（README）
 dav1d = "0.12"
 # YUV→RGB 変換（core/src/decode/yuv.rs）。**SIMD を切ってスカラー経路に固定する**: SIMD 経路は
 # 実行する CPU で出力が変わり（AVX2 とスカラーで 8bit 最大 2 階調）、画素一致を照合できない。

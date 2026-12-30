@@ -23,50 +23,33 @@ Instagram投稿用の画像一括変換ツール。写真を4:5アスペクト�
 - [libdav1d](https://code.videolan.org/videolan/dav1d) 1.3以降（AVIF の AV1 デコーダ。C 製）。入手方法は OS で異なる
   - Linux: システムの libdav1d の開発パッケージを動的リンクする。Fedora は `sudo dnf install libdav1d-devel`、
     Ubuntu は 24.04 以降で `sudo apt install libdav1d-dev`（Debian 12 の dav1d は 1.0 で要件を満たさない）
-  - Windows: dav1d を git clone して meson / ninja で静的ビルドする（下の「Windows での AVIF デコーダのビルド」）
+  - Windows: `scripts/setup-windows.ps1` が静的ライブラリを作る（下の「Windows での AVIF デコーダのビルド」）
   - macOS: `brew install dav1d`（動的リンク。**未検証**）
-- [NASM](https://nasm.us/)（**Windows のみ**。libdav1d を内部ビルドするときにアセンブリのビルドで使う。Linux / macOS はシステムの libdav1d を動的リンクするので不要）
-  - Windows: `winget install NASM.NASM`（インストーラは PATH を通さないので、`nasm.exe` のあるフォルダーを PATH に追加する）
+- [NASM](https://nasm.us/)（**Windows のみ**。libdav1d のアセンブリのビルドで使う。Linux / macOS はシステムの libdav1d を動的リンクするので不要）
+  - Windows: `winget install NASM.NASM`（PATH に足さなくてよい。スクリプトが既定の場所から見つける）
 - [Bun](https://bun.sh/)（フロントエンドビルド用）
 - Tauri v2の[システム依存](https://v2.tauri.app/start/prerequisites/)（GUI使用時）
 
 #### Windows での AVIF デコーダのビルド
 
-Windows では、`dav1d-sys` クレートが libdav1d を内部でビルドします。dav1d を git clone し、meson と ninja で静的ライブラリにします。
-この手順は Windows 11 の実機で確かめました（2026-11-07。`make release` と `jxl_avif_input` が通ることを確認）。
-Developer Command Prompt で開く必要はありません。meson が MSVC を自分で見つけます。
-ビルドには次が要ります。
-
-- meson、ninja、git、NASM（上記）、C コンパイラ（MSVC）
-  - meson と ninja の導入例: `uv tool install meson` と `uv tool install ninja`（`pip install meson ninja` でもよい）
-- **pkg-config の実行ファイル**。内部ビルドの最後で pkg-config を呼ぶためです。Windows の標準環境には無いので、別途導入します
-  - 例: `winget install bloodrock.pkg-config-lite`。PATH は新しいシェルから有効になります
-- **ビルド時のネットワーク接続**（`code.videolan.org` から dav1d を取得する）
-
-内部ビルドには環境変数 `SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always` が要ります。
-`make`（`make release` など）は Windows ではこれを自動で設定します。
-`cargo` を直接実行するときは、**ビルドのたびに**ビルドするシェルで設定します。
-PowerShell の例:
+Windows では、最初に一度だけ次を実行します（`make` を使う場合は自動で走るので不要です）。
 
 ```powershell
-$env:SYSTEM_DEPS_DAV1D_BUILD_INTERNAL = "always"
-cargo build --release
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup-windows.ps1
 ```
 
-`.cargo/config.toml` の `[env]` には置きません。`[env]` は OS で分岐できず、Linux の動的リンクと両立しないためです。
+libdav1d 1.5.5 を静的ライブラリとして `.cargo/` の下に作り、その場所を `.cargo/config.toml` に書きます
+（どちらも git 管理外）。以後は `cargo` も `make` も、環境変数や PATH の設定なしでビルドできます。
 
-`dav1d-sys` の build.rs が panic して `The pkg-config command could not be found` と出たときは、まず次の 2 つを確かめてください。
-環境変数が設定されていない（この場合はシステムの dav1d を探しに行く）か、pkg-config が PATH に無いかのどちらかです。
+最初の実行には次が要ります。足りないものがあれば、スクリプトが導入コマンドを表示して止まります。
 
-CI（`windows-2022`）で分かった注意点（2026-11-30）:
-- **Visual Studio 2026（MSVC 14.52）では dav1d 1.5.4 がビルドできない**（`include/compat/msvc/stdatomic.h` が
-  `'__has_include_next' is not defined` で止まる）。Visual Studio 2022 の MSVC を使う
-- PATH に MinGW の gcc があると meson がそれを選び、Rust（MSVC）とのリンクで `___chkstk_ms` などが未解決になる。
-  そのときは MSVC の開発者環境で `CC=cl` を設定してビルドする（CI はこの形）
+- MSVC（Visual Studio 2022 か 2026 の「C++ によるデスクトップ開発」）。Developer Command Prompt で開く必要はありません
+- git、NASM（上記）、meson、ninja（`uv tool install meson` と `uv tool install ninja`）
+- ネットワーク接続（`code.videolan.org` から dav1d を取得する）
 
-ビルドが「pkg-config が dav1d を見つけない」という趣旨のエラーで止まったときは、その表示を信用せず、
-**ビルドログを遡って git や meson の失敗を探してください**。`dav1d-sys` のビルドスクリプトは外部コマンドの
-終了コードを見ないため、git clone や meson が失敗しても先へ進み、最後にこの見当違いのエラーで止まります。
+`dav1d-sys` クレートの内部ビルド（`SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always`）は Windows では使いません。
+クレートが固定している dav1d 1.5.4 が Visual Studio 2026（MSVC 14.52）でコンパイルできず、
+失敗しても「dav1d.lib が無い」という見当違いのエラーになるためです。
 
 ### インストール
 
